@@ -1701,6 +1701,23 @@ async fn read_office_media(
 }
 
 #[tauri::command]
+async fn search_office_preview(
+    session_id: String,
+    query: wasabipad_core::OfficeSearchQuery,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<wasabipad_core::OfficeSearchOutcome, String> {
+    access::require_viewer_or_main(&window)?;
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<office_preview::OfficeSessionStore>()
+            .search(&label, &session_id, &query)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 fn release_office_session(
     session_id: String,
     window: tauri::WebviewWindow,
@@ -2041,6 +2058,7 @@ fn main() {
             read_office_preview,
             read_office_sheet_range,
             read_office_media,
+            search_office_preview,
             release_office_session,
             read_git_history,
             read_git_branches,

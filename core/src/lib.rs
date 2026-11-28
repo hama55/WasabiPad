@@ -46,13 +46,15 @@ pub use office_preview::{
     office_kind_for_extension, office_kind_for_path, parse_office_document, ExcelCell,
     ExcelMergeRange, ExcelRow, ExcelSheetMeta, ExcelSheetVisibility, OfficeBlock, OfficeContent,
     OfficeError, OfficeExcelSheetChunk, OfficeExcelWorkbook, OfficeKind, OfficeNoteItem,
-    OfficePowerPointPresentation, OfficePreview, OfficeSlide, OfficeTableCell, OfficeTableRow,
-    OfficeTextRun, OfficeWordDocument, ParsedOfficeDocument, MAX_OFFICE_FILE_BYTES,
+    OfficePowerPointPresentation, OfficePreview, OfficeSearchMatch, OfficeSearchOutcome,
+    OfficeSearchQuery, OfficeSearchScope, OfficeSearchTarget, OfficeSlide, OfficeSlideBounds,
+    OfficeSlideElement, OfficeTableCell, OfficeTableRow, OfficeTextRun, OfficeWordDocument,
+    ParsedOfficeDocument, WordPageLayout, MAX_OFFICE_FILE_BYTES,
 };
 pub use preview_cache::PreviewCache;
 pub use protocol::{
-    EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST, EVENT_VIEWER_UPDATE,
-    EVENT_WORKSPACE_SEARCH_BATCH,
+    EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST, EVENT_VIEWER_FIND,
+    EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
 };
 pub use settings::{app_data_root, load as load_settings, update as update_setting};
 pub use sqlite_preview::{

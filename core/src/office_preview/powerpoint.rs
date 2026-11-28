@@ -8,15 +8,105 @@ use super::xml_util::{
 };
 use super::zip_package::{find_rel_target, load_media_block, OfficeZipPackage, RelTarget};
 use super::{
-    OfficeBlock, OfficeError, OfficePowerPointPresentation, OfficeSlide, OfficeTableCell,
-    OfficeTableRow, OfficeTextRun, MAX_OFFICE_XML_ENTRY_BYTES,
+    OfficeBlock, OfficeError, OfficePowerPointPresentation, OfficeSlide, OfficeSlideBounds,
+    OfficeSlideElement, OfficeTableCell, OfficeTableRow, OfficeTextRun, MAX_OFFICE_XML_ENTRY_BYTES,
+    PPT_DEFAULT_SLIDE_HEIGHT_EMU, PPT_DEFAULT_SLIDE_WIDTH_EMU,
 };
+
+#[derive(Clone, Copy, Debug)]
+struct RawXfrm {
+    x: i64,
+    y: i64,
+    cx: i64,
+    cy: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SlideTransform {
+    offset_x: f64,
+    offset_y: f64,
+    scale_x: f64,
+    scale_y: f64,
+}
+
+impl SlideTransform {
+    fn identity() -> Self {
+        Self {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }
+    }
+
+    fn compose_group(
+        self,
+        grp: RawXfrm,
+        ch: RawXfrm,
+    ) -> Option<Self> {
+        if grp.cx <= 0 || grp.cy <= 0 || ch.cx <= 0 || ch.cy <= 0 {
+            return None;
+        }
+        let next_sx = self.scale_x * (grp.cx as f64 / ch.cx as f64);
+        let next_sy = self.scale_y * (grp.cy as f64 / ch.cy as f64);
+        let next_ox = self.offset_x + (grp.x as f64) * self.scale_x - (ch.x as f64) * next_sx;
+        let next_oy = self.offset_y + (grp.y as f64) * self.scale_y - (ch.y as f64) * next_sy;
+        Some(Self {
+            offset_x: next_ox,
+            offset_y: next_oy,
+            scale_x: next_sx,
+            scale_y: next_sy,
+        })
+    }
+
+    fn apply(self, raw: RawXfrm) -> Option<OfficeSlideBounds> {
+        if raw.cx <= 0 || raw.cy <= 0 {
+            return None;
+        }
+        let width_emu = (raw.cx as f64 * self.scale_x).round() as i64;
+        let height_emu = (raw.cy as f64 * self.scale_y).round() as i64;
+        if width_emu <= 0 || height_emu <= 0 {
+            return None;
+        }
+        Some(OfficeSlideBounds {
+            x_emu: (self.offset_x + raw.x as f64 * self.scale_x).round() as i64,
+            y_emu: (self.offset_y + raw.y as f64 * self.scale_y).round() as i64,
+            width_emu,
+            height_emu,
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct PlaceholderBoundsMap {
+    by_idx: HashMap<String, RawXfrm>,
+    by_type: HashMap<String, RawXfrm>,
+    master_path: Option<String>,
+}
+
+impl PlaceholderBoundsMap {
+    fn lookup(&self, ph_type: Option<&str>, ph_idx: Option<&str>) -> Option<RawXfrm> {
+        if let Some(idx) = ph_idx {
+            if let Some(xfrm) = self.by_idx.get(idx) {
+                return Some(*xfrm);
+            }
+        }
+        if let Some(ty) = ph_type {
+            if let Some(xfrm) = self.by_type.get(ty) {
+                return Some(*xfrm);
+            }
+        }
+        None
+    }
+}
 
 struct PptContext<'a> {
     pkg: &'a mut OfficeZipPackage,
     deadline: &'a ParseDeadline,
     media: HashMap<String, Vec<u8>>,
     media_id_by_path: HashMap<String, String>,
+    layout_cache: HashMap<String, PlaceholderBoundsMap>,
+    master_cache: HashMap<String, PlaceholderBoundsMap>,
 }
 
 impl<'a> PptContext<'a> {
@@ -29,6 +119,40 @@ impl<'a> PptContext<'a> {
             alt,
         )
     }
+
+    fn resolve_placeholder_bounds(
+        &mut self,
+        slide_rels: &HashMap<String, RelTarget>,
+        ph_type: Option<&str>,
+        ph_idx: Option<&str>,
+    ) -> Result<Option<RawXfrm>, OfficeError> {
+        let Some(layout_rel) = slide_rels
+            .values()
+            .find(|r| !r.external && r.rel_type.ends_with("/slideLayout"))
+        else {
+            return Ok(None);
+        };
+        let layout_path = layout_rel.target.clone();
+        if !self.layout_cache.contains_key(&layout_path) {
+            let map = parse_placeholder_map(self.pkg, &layout_path, true, self.deadline)?;
+            self.layout_cache.insert(layout_path.clone(), map);
+        }
+        let (hit, master_path) = {
+            let map = &self.layout_cache[&layout_path];
+            (map.lookup(ph_type, ph_idx), map.master_path.clone())
+        };
+        if hit.is_some() {
+            return Ok(hit);
+        }
+        let Some(master_path) = master_path else {
+            return Ok(None);
+        };
+        if !self.master_cache.contains_key(&master_path) {
+            let map = parse_placeholder_map(self.pkg, &master_path, false, self.deadline)?;
+            self.master_cache.insert(master_path.clone(), map);
+        }
+        Ok(self.master_cache[&master_path].lookup(ph_type, ph_idx))
+    }
 }
 
 pub(crate) fn parse_powerpoint(
@@ -40,13 +164,16 @@ pub(crate) fn parse_powerpoint(
 
     let pres_rels = pkg.read_rels(&pres_path, deadline)?;
     let pres_bytes = pkg.read_entry(&pres_path, MAX_OFFICE_XML_ENTRY_BYTES)?;
-    let slide_paths = parse_slide_paths(&pres_bytes, &pres_rels, deadline)?;
+    let (slide_paths, slide_width_emu, slide_height_emu) =
+        parse_presentation_meta(&pres_bytes, &pres_rels, deadline)?;
 
     let mut ctx = PptContext {
         pkg,
         deadline,
         media: HashMap::new(),
         media_id_by_path: HashMap::new(),
+        layout_cache: HashMap::new(),
+        master_cache: HashMap::new(),
     };
     let mut slides = Vec::with_capacity(slide_paths.len());
     for (idx, slide_path) in slide_paths.iter().enumerate() {
@@ -71,32 +198,49 @@ pub(crate) fn parse_powerpoint(
     }
 
     Ok((
-        OfficePowerPointPresentation { slides },
+        OfficePowerPointPresentation {
+            slide_width_emu,
+            slide_height_emu,
+            slides,
+        },
         ctx.media,
         Vec::new(),
     ))
 }
 
-fn parse_slide_paths(
+fn parse_presentation_meta(
     bytes: &[u8],
     pres_rels: &HashMap<String, RelTarget>,
     deadline: &ParseDeadline,
-) -> Result<Vec<String>, OfficeError> {
+) -> Result<(Vec<String>, u64, u64), OfficeError> {
     let xml = decode_xml_bytes(bytes);
     let mut reader = Reader::from_str(xml.as_ref());
     let mut buf = Vec::new();
     let mut out = Vec::new();
+    let mut width_emu = PPT_DEFAULT_SLIDE_WIDTH_EMU;
+    let mut height_emu = PPT_DEFAULT_SLIDE_HEIGHT_EMU;
     loop {
         deadline.check()?;
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 let qname = e.name();
-                if local_name(qname.as_ref()) == b"sldId" {
+                let name = local_name(qname.as_ref());
+                if name == b"sldId" {
                     if let Some(rid) = attr_rel_id(e, &reader) {
                         if let Some(rel) = pres_rels.get(&rid) {
                             if !rel.external {
                                 out.push(rel.target.clone());
                             }
+                        }
+                    }
+                } else if name == b"sldSz" {
+                    if let (Some(cx), Some(cy)) = (
+                        attr_value(e, &reader, b"cx").and_then(|v| v.parse::<u64>().ok()),
+                        attr_value(e, &reader, b"cy").and_then(|v| v.parse::<u64>().ok()),
+                    ) {
+                        if cx > 0 && cy > 0 {
+                            width_emu = cx;
+                            height_emu = cy;
                         }
                     }
                 }
@@ -107,7 +251,137 @@ fn parse_slide_paths(
         }
         buf.clear();
     }
-    Ok(out)
+    Ok((out, width_emu, height_emu))
+}
+
+fn parse_placeholder_map(
+    pkg: &mut OfficeZipPackage,
+    part_path: &str,
+    read_master_rel: bool,
+    deadline: &ParseDeadline,
+) -> Result<PlaceholderBoundsMap, OfficeError> {
+    let mut map = PlaceholderBoundsMap::default();
+    if read_master_rel {
+        let rels = pkg.read_rels(part_path, deadline)?;
+        map.master_path = rels
+            .values()
+            .find(|r| !r.external && r.rel_type.ends_with("/slideMaster"))
+            .map(|r| r.target.clone());
+    }
+    let Some(bytes) = pkg.read_entry_optional(part_path, MAX_OFFICE_XML_ENTRY_BYTES)? else {
+        return Ok(map);
+    };
+    let xml = decode_xml_bytes(&bytes);
+    let mut reader = Reader::from_str(xml.as_ref());
+    let mut buf = Vec::new();
+    let mut in_sp = false;
+    let mut sp_depth = 0usize;
+    let mut in_xfrm = false;
+    let mut ph_type: Option<String> = None;
+    let mut ph_idx: Option<String> = None;
+    let mut off: Option<(i64, i64)> = None;
+    let mut ext: Option<(i64, i64)> = None;
+
+    loop {
+        deadline.check()?;
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                let qname = e.name();
+                let name = local_name(qname.as_ref());
+                if name == b"sp" && !in_sp {
+                    in_sp = true;
+                    sp_depth = 0;
+                    in_xfrm = false;
+                    ph_type = None;
+                    ph_idx = None;
+                    off = None;
+                    ext = None;
+                } else if in_sp {
+                    sp_depth += 1;
+                    if name == b"ph" {
+                        ph_type = attr_value(e, &reader, b"type");
+                        ph_idx = attr_value(e, &reader, b"idx");
+                    } else if name == b"xfrm" {
+                        in_xfrm = true;
+                    } else if in_xfrm && name == b"off" {
+                        off = parse_xy(e, &reader);
+                    } else if in_xfrm && name == b"ext" {
+                        ext = parse_cxcy(e, &reader);
+                    }
+                }
+            }
+            Ok(Event::Empty(ref e)) if in_sp => {
+                let qname = e.name();
+                let name = local_name(qname.as_ref());
+                if name == b"ph" {
+                    ph_type = attr_value(e, &reader, b"type");
+                    ph_idx = attr_value(e, &reader, b"idx");
+                } else if in_xfrm && name == b"off" {
+                    off = parse_xy(e, &reader);
+                } else if in_xfrm && name == b"ext" {
+                    ext = parse_cxcy(e, &reader);
+                }
+            }
+            Ok(Event::End(ref e)) if in_sp => {
+                let qname = e.name();
+                let name = local_name(qname.as_ref());
+                if name == b"xfrm" {
+                    in_xfrm = false;
+                }
+                if sp_depth == 0 && name == b"sp" {
+                    in_sp = false;
+                    if let (Some((x, y)), Some((cx, cy))) = (off, ext) {
+                        if cx > 0 && cy > 0 {
+                            let xfrm = RawXfrm { x, y, cx, cy };
+                            if let Some(idx) = ph_idx.take() {
+                                map.by_idx.entry(idx).or_insert(xfrm);
+                            }
+                            if let Some(ty) = ph_type.take() {
+                                map.by_type.entry(ty).or_insert(xfrm);
+                            }
+                        }
+                    }
+                } else {
+                    sp_depth = sp_depth.saturating_sub(1);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(map)
+}
+
+fn parse_xy(e: &BytesStart<'_>, reader: &Reader<&[u8]>) -> Option<(i64, i64)> {
+    Some((
+        attr_value(e, reader, b"x")?.parse::<i64>().ok()?,
+        attr_value(e, reader, b"y")?.parse::<i64>().ok()?,
+    ))
+}
+
+fn parse_cxcy(e: &BytesStart<'_>, reader: &Reader<&[u8]>) -> Option<(i64, i64)> {
+    Some((
+        attr_value(e, reader, b"cx")?.parse::<i64>().ok()?,
+        attr_value(e, reader, b"cy")?.parse::<i64>().ok()?,
+    ))
+}
+
+fn push_slide_element(
+    elements: &mut Vec<OfficeSlideElement>,
+    bounds: Option<OfficeSlideBounds>,
+    blocks: Vec<OfficeBlock>,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    let element_index = elements.len();
+    elements.push(OfficeSlideElement {
+        element_index,
+        bounds,
+        blocks,
+    });
 }
 
 fn parse_slide(
@@ -121,8 +395,9 @@ fn parse_slide(
     let mut buf = Vec::new();
     let mut hidden = false;
     let mut title = String::new();
-    let mut blocks = Vec::new();
+    let mut elements = Vec::new();
     let mut depth = 0usize;
+    let root_transform = Some(SlideTransform::identity());
 
     loop {
         ctx.deadline.check()?;
@@ -140,24 +415,52 @@ fn parse_slide(
                             hidden = true;
                         }
                     }
+                    b"grpSp" => {
+                        parse_group_shape(
+                            &mut reader,
+                            rels,
+                            ctx,
+                            depth,
+                            root_transform,
+                            &mut title,
+                            &mut elements,
+                        )?;
+                        depth = depth.saturating_sub(1);
+                    }
                     b"sp" => {
-                        parse_shape(&mut reader, rels, ctx, depth, &mut title, &mut blocks)?;
+                        let (bounds, blocks) = parse_shape(
+                            &mut reader,
+                            rels,
+                            ctx,
+                            depth,
+                            root_transform,
+                            &mut title,
+                        )?;
+                        push_slide_element(&mut elements, bounds, blocks);
                         depth = depth.saturating_sub(1);
                     }
                     b"pic" => {
-                        if let Some(block) = parse_picture(&mut reader, rels, ctx, depth)? {
-                            blocks.push(block);
+                        if let Some((bounds, block)) =
+                            parse_picture(&mut reader, rels, ctx, depth, root_transform)?
+                        {
+                            push_slide_element(&mut elements, bounds, vec![block]);
                         }
                         depth = depth.saturating_sub(1);
                     }
                     b"graphicFrame" => {
-                        parse_graphic_frame(&mut reader, rels, ctx, depth, &mut blocks)?;
+                        let (bounds, blocks) =
+                            parse_graphic_frame(&mut reader, rels, ctx, depth, root_transform)?;
+                        push_slide_element(&mut elements, bounds, blocks);
                         depth = depth.saturating_sub(1);
                     }
                     b"oleObj" => {
-                        blocks.push(OfficeBlock::Unsupported {
-                            label: "[埋め込みオブジェクト (未対応要素)]".to_string(),
-                        });
+                        push_slide_element(
+                            &mut elements,
+                            None,
+                            vec![OfficeBlock::Unsupported {
+                                label: "[埋め込みオブジェクト (未対応要素)]".to_string(),
+                            }],
+                        );
                     }
                     _ => {}
                 }
@@ -165,9 +468,13 @@ fn parse_slide(
             Ok(Event::Empty(ref e)) => {
                 let qname = e.name();
                 if local_name(qname.as_ref()) == b"oleObj" {
-                    blocks.push(OfficeBlock::Unsupported {
-                        label: "[埋め込みオブジェクト (未対応要素)]".to_string(),
-                    });
+                    push_slide_element(
+                        &mut elements,
+                        None,
+                        vec![OfficeBlock::Unsupported {
+                            label: "[埋め込みオブジェクト (未対応要素)]".to_string(),
+                        }],
+                    );
                 }
             }
             Ok(Event::End(_)) => depth = depth.saturating_sub(1),
@@ -182,9 +489,149 @@ fn parse_slide(
         slide_number,
         title,
         hidden,
-        blocks,
+        elements,
         notes: Vec::new(),
     })
+}
+
+fn parse_group_shape(
+    reader: &mut Reader<&[u8]>,
+    rels: &HashMap<String, RelTarget>,
+    ctx: &mut PptContext<'_>,
+    base_depth: usize,
+    parent_transform: Option<SlideTransform>,
+    slide_title: &mut String,
+    elements: &mut Vec<OfficeSlideElement>,
+) -> Result<(), OfficeError> {
+    let mut buf = Vec::new();
+    let mut depth = 0usize;
+    let mut in_grp_sp_pr = false;
+    let mut in_grp_xfrm = false;
+    let mut grp_off: Option<(i64, i64)> = None;
+    let mut grp_ext: Option<(i64, i64)> = None;
+    let mut ch_off: Option<(i64, i64)> = None;
+    let mut ch_ext: Option<(i64, i64)> = None;
+    let mut child_transform = parent_transform;
+
+    loop {
+        ctx.deadline.check()?;
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                if base_depth + depth + 1 > MAX_OFFICE_XML_DEPTH {
+                    return Err(OfficeError::InvalidPackage);
+                }
+                let qname = e.name();
+                let name = local_name(qname.as_ref());
+                match name {
+                    b"grpSpPr" if depth == 0 => {
+                        in_grp_sp_pr = true;
+                        depth += 1;
+                    }
+                    b"xfrm" if in_grp_sp_pr => {
+                        in_grp_xfrm = true;
+                        depth += 1;
+                    }
+                    b"off" if in_grp_xfrm => {
+                        grp_off = parse_xy(e, reader);
+                        depth += 1;
+                    }
+                    b"ext" if in_grp_xfrm => {
+                        grp_ext = parse_cxcy(e, reader);
+                        depth += 1;
+                    }
+                    b"chOff" if in_grp_xfrm => {
+                        ch_off = parse_xy(e, reader);
+                        depth += 1;
+                    }
+                    b"chExt" if in_grp_xfrm => {
+                        ch_ext = parse_cxcy(e, reader);
+                        depth += 1;
+                    }
+                    b"grpSp" => {
+                        parse_group_shape(
+                            reader,
+                            rels,
+                            ctx,
+                            base_depth + depth + 1,
+                            child_transform,
+                            slide_title,
+                            elements,
+                        )?;
+                    }
+                    b"sp" => {
+                        let (bounds, blocks) = parse_shape(
+                            reader,
+                            rels,
+                            ctx,
+                            base_depth + depth + 1,
+                            child_transform,
+                            slide_title,
+                        )?;
+                        push_slide_element(elements, bounds, blocks);
+                    }
+                    b"pic" => {
+                        if let Some((bounds, block)) = parse_picture(
+                            reader,
+                            rels,
+                            ctx,
+                            base_depth + depth + 1,
+                            child_transform,
+                        )? {
+                            push_slide_element(elements, bounds, vec![block]);
+                        }
+                    }
+                    b"graphicFrame" => {
+                        let (bounds, blocks) = parse_graphic_frame(
+                            reader,
+                            rels,
+                            ctx,
+                            base_depth + depth + 1,
+                            child_transform,
+                        )?;
+                        push_slide_element(elements, bounds, blocks);
+                    }
+                    _ => depth += 1,
+                }
+            }
+            Ok(Event::Empty(ref e)) if in_grp_xfrm => {
+                let qname = e.name();
+                match local_name(qname.as_ref()) {
+                    b"off" => grp_off = parse_xy(e, reader),
+                    b"ext" => grp_ext = parse_cxcy(e, reader),
+                    b"chOff" => ch_off = parse_xy(e, reader),
+                    b"chExt" => ch_ext = parse_cxcy(e, reader),
+                    _ => {}
+                }
+            }
+            Ok(Event::End(ref e)) => {
+                let qname = e.name();
+                let name = local_name(qname.as_ref());
+                if depth == 0 && name == b"grpSp" {
+                    break;
+                }
+                if name == b"xfrm" && in_grp_xfrm {
+                    in_grp_xfrm = false;
+                    child_transform = match (parent_transform, grp_off, grp_ext, ch_off, ch_ext) {
+                        (Some(pt), Some((gx, gy)), Some((gcx, gcy)), Some((cx, cy)), Some((ccx, ccy))) => {
+                            pt.compose_group(
+                                RawXfrm { x: gx, y: gy, cx: gcx, cy: gcy },
+                                RawXfrm { x: cx, y: cy, cx: ccx, cy: ccy },
+                            )
+                        }
+                        _ => None,
+                    };
+                } else if name == b"grpSpPr" && in_grp_sp_pr {
+                    in_grp_sp_pr = false;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return Err(OfficeError::InvalidPackage),
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(())
 }
 
 fn parse_shape(
@@ -192,12 +639,19 @@ fn parse_shape(
     rels: &HashMap<String, RelTarget>,
     ctx: &mut PptContext<'_>,
     base_depth: usize,
+    transform: Option<SlideTransform>,
     slide_title: &mut String,
-    out: &mut Vec<OfficeBlock>,
-) -> Result<(), OfficeError> {
+) -> Result<(Option<OfficeSlideBounds>, Vec<OfficeBlock>), OfficeError> {
     let mut buf = Vec::new();
     let mut is_title = false;
     let mut is_slide_num = false;
+    let mut ph_type: Option<String> = None;
+    let mut ph_idx: Option<String> = None;
+    let mut in_sp_pr = false;
+    let mut in_xfrm = false;
+    let mut off: Option<(i64, i64)> = None;
+    let mut ext: Option<(i64, i64)> = None;
+    let mut out = Vec::new();
     let mut depth = 0usize;
 
     loop {
@@ -210,11 +664,25 @@ fn parse_shape(
                     return Err(OfficeError::InvalidPackage);
                 }
                 if name == b"ph" {
-                    match attr_value(e, reader, b"type").as_deref() {
+                    ph_type = attr_value(e, reader, b"type");
+                    ph_idx = attr_value(e, reader, b"idx");
+                    match ph_type.as_deref() {
                         Some("title") | Some("ctrTitle") => is_title = true,
-                        Some("sldNum") | Some("ftr") | Some("dt") => is_slide_num = true,
+                        Some("sldNum") | Some("ftr") | Some("dt") | Some("hdr") => is_slide_num = true,
                         _ => {}
                     }
+                    depth += 1;
+                } else if name == b"spPr" && depth == 0 {
+                    in_sp_pr = true;
+                    depth += 1;
+                } else if name == b"xfrm" && in_sp_pr {
+                    in_xfrm = true;
+                    depth += 1;
+                } else if name == b"off" && in_xfrm {
+                    off = parse_xy(e, reader);
+                    depth += 1;
+                } else if name == b"ext" && in_xfrm {
+                    ext = parse_cxcy(e, reader);
                     depth += 1;
                 } else if name == b"txBody" {
                     let parsed = parse_text_body(reader, rels, ctx.deadline, base_depth + depth + 1, is_title)?;
@@ -232,18 +700,31 @@ fn parse_shape(
             }
             Ok(Event::Empty(ref e)) => {
                 let qname = e.name();
-                if local_name(qname.as_ref()) == b"ph" {
-                    match attr_value(e, reader, b"type").as_deref() {
+                let name = local_name(qname.as_ref());
+                if name == b"ph" {
+                    ph_type = attr_value(e, reader, b"type");
+                    ph_idx = attr_value(e, reader, b"idx");
+                    match ph_type.as_deref() {
                         Some("title") | Some("ctrTitle") => is_title = true,
-                        Some("sldNum") | Some("ftr") | Some("dt") => is_slide_num = true,
+                        Some("sldNum") | Some("ftr") | Some("dt") | Some("hdr") => is_slide_num = true,
                         _ => {}
                     }
+                } else if name == b"off" && in_xfrm {
+                    off = parse_xy(e, reader);
+                } else if name == b"ext" && in_xfrm {
+                    ext = parse_cxcy(e, reader);
                 }
             }
             Ok(Event::End(ref e)) => {
                 let qname = e.name();
-                if depth == 0 && local_name(qname.as_ref()) == b"sp" {
+                let name = local_name(qname.as_ref());
+                if depth == 0 && name == b"sp" {
                     break;
+                }
+                if name == b"xfrm" && in_xfrm {
+                    in_xfrm = false;
+                } else if name == b"spPr" && in_sp_pr {
+                    in_sp_pr = false;
                 }
                 depth = depth.saturating_sub(1);
             }
@@ -253,7 +734,25 @@ fn parse_shape(
         }
         buf.clear();
     }
-    Ok(())
+
+    if is_slide_num || out.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    let raw_xfrm = match (off, ext) {
+        (Some((x, y)), Some((cx, cy))) => Some(RawXfrm { x, y, cx, cy }),
+        _ => {
+            if ph_type.is_some() || ph_idx.is_some() {
+                ctx.resolve_placeholder_bounds(rels, ph_type.as_deref(), ph_idx.as_deref())?
+            } else {
+                None
+            }
+        }
+    };
+    let bounds = match (transform, raw_xfrm) {
+        (Some(t), Some(raw)) => t.apply(raw),
+        _ => None,
+    };
+    Ok((bounds, out))
 }
 
 fn extract_plain_text(blocks: &[OfficeBlock]) -> Option<String> {
@@ -278,10 +777,15 @@ fn parse_picture(
     rels: &HashMap<String, RelTarget>,
     ctx: &mut PptContext<'_>,
     base_depth: usize,
-) -> Result<Option<OfficeBlock>, OfficeError> {
+    transform: Option<SlideTransform>,
+) -> Result<Option<(Option<OfficeSlideBounds>, OfficeBlock)>, OfficeError> {
     let mut buf = Vec::new();
     let mut alt = String::new();
     let mut blip_rid: Option<String> = None;
+    let mut in_sp_pr = false;
+    let mut in_xfrm = false;
+    let mut off: Option<(i64, i64)> = None;
+    let mut ext: Option<(i64, i64)> = None;
     let mut depth = 0usize;
 
     loop {
@@ -291,21 +795,33 @@ fn parse_picture(
                 if base_depth + depth + 1 > MAX_OFFICE_XML_DEPTH {
                     return Err(OfficeError::InvalidPackage);
                 }
-                depth += 1;
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
-                if name == b"cNvPr" {
+                if name == b"spPr" && depth == 0 {
+                    in_sp_pr = true;
+                } else if name == b"xfrm" && in_sp_pr {
+                    in_xfrm = true;
+                } else if name == b"off" && in_xfrm {
+                    off = parse_xy(e, reader);
+                } else if name == b"ext" && in_xfrm {
+                    ext = parse_cxcy(e, reader);
+                } else if name == b"cNvPr" {
                     alt = attr_value(e, reader, b"descr")
                         .or_else(|| attr_value(e, reader, b"name"))
                         .unwrap_or_default();
                 } else if name == b"blip" {
                     blip_rid = attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"link"));
                 }
+                depth += 1;
             }
             Ok(Event::Empty(ref e)) => {
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
-                if name == b"cNvPr" {
+                if name == b"off" && in_xfrm {
+                    off = parse_xy(e, reader);
+                } else if name == b"ext" && in_xfrm {
+                    ext = parse_cxcy(e, reader);
+                } else if name == b"cNvPr" {
                     alt = attr_value(e, reader, b"descr")
                         .or_else(|| attr_value(e, reader, b"name"))
                         .unwrap_or_default();
@@ -315,8 +831,14 @@ fn parse_picture(
             }
             Ok(Event::End(ref e)) => {
                 let qname = e.name();
-                if depth == 0 && local_name(qname.as_ref()) == b"pic" {
+                let name = local_name(qname.as_ref());
+                if depth == 0 && name == b"pic" {
                     break;
+                }
+                if name == b"xfrm" && in_xfrm {
+                    in_xfrm = false;
+                } else if name == b"spPr" && in_sp_pr {
+                    in_sp_pr = false;
                 }
                 depth = depth.saturating_sub(1);
             }
@@ -327,23 +849,34 @@ fn parse_picture(
         buf.clear();
     }
 
+    let bounds = match (transform, off, ext) {
+        (Some(t), Some((x, y)), Some((cx, cy))) => t.apply(RawXfrm { x, y, cx, cy }),
+        _ => None,
+    };
+
     if let Some(rid) = blip_rid {
         if let Some(rel) = rels.get(&rid) {
             if !rel.external {
-                return Ok(Some(ctx.load_media_block(&rel.target, alt)?));
+                return Ok(Some((bounds, ctx.load_media_block(&rel.target, alt)?)));
             }
-            return Ok(Some(OfficeBlock::Unsupported {
-                label: "[外部リンク画像 (オフライン非表示)]".to_string(),
-            }));
+            return Ok(Some((
+                bounds,
+                OfficeBlock::Unsupported {
+                    label: "[外部リンク画像 (オフライン非表示)]".to_string(),
+                },
+            )));
         }
     }
-    Ok(Some(OfficeBlock::Unsupported {
-        label: if alt.is_empty() {
-            "[画像 (未対応または参照欠落)]".to_string()
-        } else {
-            format!("[画像: {alt} (未対応または参照欠落)]")
+    Ok(Some((
+        bounds,
+        OfficeBlock::Unsupported {
+            label: if alt.is_empty() {
+                "[画像 (未対応または参照欠落)]".to_string()
+            } else {
+                format!("[画像: {alt} (未対応または参照欠落)]")
+            },
         },
-    }))
+    )))
 }
 
 fn parse_graphic_frame(
@@ -351,12 +884,16 @@ fn parse_graphic_frame(
     rels: &HashMap<String, RelTarget>,
     ctx: &mut PptContext<'_>,
     base_depth: usize,
-    out: &mut Vec<OfficeBlock>,
-) -> Result<(), OfficeError> {
+    transform: Option<SlideTransform>,
+) -> Result<(Option<OfficeSlideBounds>, Vec<OfficeBlock>), OfficeError> {
     let mut buf = Vec::new();
     let mut depth = 0usize;
     let mut has_chart = false;
     let mut smartart_dm_rid: Option<String> = None;
+    let mut in_xfrm = false;
+    let mut off: Option<(i64, i64)> = None;
+    let mut ext: Option<(i64, i64)> = None;
+    let mut out = Vec::new();
 
     loop {
         ctx.deadline.check()?;
@@ -372,7 +909,13 @@ fn parse_graphic_frame(
                         out.push(tbl);
                     }
                 } else {
-                    if name == b"chart" {
+                    if name == b"xfrm" && depth == 0 {
+                        in_xfrm = true;
+                    } else if name == b"off" && in_xfrm {
+                        off = parse_xy(e, reader);
+                    } else if name == b"ext" && in_xfrm {
+                        ext = parse_cxcy(e, reader);
+                    } else if name == b"chart" {
                         has_chart = true;
                     } else if name == b"relIds" {
                         smartart_dm_rid = attr_value(e, reader, b"dm");
@@ -383,7 +926,11 @@ fn parse_graphic_frame(
             Ok(Event::Empty(ref e)) => {
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
-                if name == b"chart" {
+                if name == b"off" && in_xfrm {
+                    off = parse_xy(e, reader);
+                } else if name == b"ext" && in_xfrm {
+                    ext = parse_cxcy(e, reader);
+                } else if name == b"chart" {
                     has_chart = true;
                 } else if name == b"relIds" {
                     smartart_dm_rid = attr_value(e, reader, b"dm");
@@ -391,8 +938,12 @@ fn parse_graphic_frame(
             }
             Ok(Event::End(ref e)) => {
                 let qname = e.name();
-                if depth == 0 && local_name(qname.as_ref()) == b"graphicFrame" {
+                let name = local_name(qname.as_ref());
+                if depth == 0 && name == b"graphicFrame" {
                     break;
+                }
+                if name == b"xfrm" && in_xfrm {
+                    in_xfrm = false;
                 }
                 depth = depth.saturating_sub(1);
             }
@@ -427,7 +978,11 @@ fn parse_graphic_frame(
             }
         }
     }
-    Ok(())
+    let bounds = match (transform, off, ext) {
+        (Some(t), Some((x, y)), Some((cx, cy))) => t.apply(RawXfrm { x, y, cx, cy }),
+        _ => None,
+    };
+    Ok((bounds, out))
 }
 
 fn parse_smartart_texts(bytes: &[u8], deadline: &ParseDeadline) -> Result<Vec<OfficeBlock>, OfficeError> {
@@ -1039,14 +1594,105 @@ mod tests {
         assert_eq!(s1.title, "表紙タイトル");
         assert!(!s1.hidden);
         assert_eq!(s1.notes, vec!["発表メモ1".to_string()]);
-        assert!(s1.blocks.iter().any(|b| matches!(b, OfficeBlock::Paragraph { runs } if runs[0].text == "グループ内テキスト")));
-        assert!(s1.blocks.iter().any(|b| matches!(b, OfficeBlock::Image { mime_type, .. } if mime_type == "image/png")));
-        assert!(s1.blocks.iter().any(|b| matches!(b, OfficeBlock::Table { rows } if rows.len() == 1)));
-        assert!(s1.blocks.iter().any(|b| matches!(b, OfficeBlock::ListItem { runs, .. } if runs[0].text == "工程A")));
-        assert!(s1.blocks.iter().any(|b| matches!(b, OfficeBlock::Unsupported { label } if label.contains("グラフ"))));
+        let all_blocks: Vec<&OfficeBlock> = s1.elements.iter().flat_map(|e| e.blocks.iter()).collect();
+        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::Paragraph { runs } if runs[0].text == "グループ内テキスト")));
+        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::Image { mime_type, .. } if mime_type == "image/png")));
+        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::Table { rows } if rows.len() == 1)));
+        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::ListItem { runs, .. } if runs[0].text == "工程A")));
+        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::Unsupported { label } if label.contains("グラフ"))));
 
         let s2 = &presentation.slides[1];
         assert!(s2.hidden);
         assert_eq!(s2.slide_number, 2);
+    }
+
+    // Feature: PowerPoint スライドサイズ・要素座標・グループ座標変換・レイアウト継承
+    // Scenario: p:sldSz、直接xfrm、grpSpアフィン変換、slideLayout継承座標を抽出する
+    // Given: sldSz(9144000x6858000)、タイトル(レイアウト継承)、グループ内図形(2倍スケール)を含む .pptx
+    // When: parse_office_document(..., OfficeKind::PowerPoint) を実行する
+    // Then: スライドサイズと各要素の変換後 bounds が正しく設定される
+    #[test]
+    fn powerpoint_extracts_slide_size_group_transforms_and_layout_bounds() {
+        let root_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>"#;
+        let pres_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rSlide1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+        let pres = br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rSlide1"/></p:sldIdLst>
+  <p:sldSz cx="9144000" cy="6858000"/>
+</p:presentation>"#;
+        let slide1_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rLayout" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+</Relationships>"#;
+        let layout1 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp>
+      <p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="457200" y="274638"/><a:ext cx="8229600" cy="1143000"/></a:xfrm></p:spPr>
+    </p:sp>
+  </p:spTree></p:cSld>
+</p:sldLayout>"#;
+        let slide1 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp>
+      <p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+      <p:txBody><a:p><a:r><a:t>Inherited Title</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:grpSp>
+      <p:grpSpPr><a:xfrm>
+        <a:off x="1000" y="2000"/><a:ext cx="2000" cy="4000"/>
+        <a:chOff x="100" y="200"/><a:chExt cx="1000" cy="2000"/>
+      </a:xfrm></p:grpSpPr>
+      <p:sp>
+        <p:spPr><a:xfrm><a:off x="150" y="300"/><a:ext cx="500" cy="500"/></a:xfrm></p:spPr>
+        <p:txBody><a:p><a:r><a:t>Scaled Child</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+    </p:grpSp>
+  </p:spTree></p:cSld>
+</p:sld>"#;
+        let zip = build_stored_zip(&[
+            ("_rels/.rels", root_rels),
+            ("ppt/_rels/presentation.xml.rels", pres_rels),
+            ("ppt/presentation.xml", pres),
+            ("ppt/slides/_rels/slide1.xml.rels", slide1_rels),
+            ("ppt/slideLayouts/slideLayout1.xml", layout1),
+            ("ppt/slides/slide1.xml", slide1),
+        ]);
+        let parsed = parse_office_document(&zip, OfficeKind::PowerPoint).unwrap();
+        let OfficeContent::PowerPoint { presentation } = &parsed.initial_content else {
+            panic!("expected PowerPoint");
+        };
+        assert_eq!(presentation.slide_width_emu, 9_144_000);
+        assert_eq!(presentation.slide_height_emu, 6_858_000);
+        let elems = &presentation.slides[0].elements;
+        assert_eq!(elems.len(), 2);
+        assert_eq!(
+            elems[0].bounds,
+            Some(OfficeSlideBounds {
+                x_emu: 457_200,
+                y_emu: 274_638,
+                width_emu: 8_229_600,
+                height_emu: 1_143_000,
+            })
+        );
+        // scale = (2, 2); x = 1000 + (150 - 100)*2 = 1100, y = 2000 + (300 - 200)*2 = 2200
+        assert_eq!(
+            elems[1].bounds,
+            Some(OfficeSlideBounds {
+                x_emu: 1_100,
+                y_emu: 2_200,
+                width_emu: 1_000,
+                height_emu: 1_000,
+            })
+        );
     }
 }

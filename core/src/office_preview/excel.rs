@@ -1,6 +1,35 @@
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
+
+const MAX_COL_WIDTH_RANGES: usize = 2048;
+
+#[derive(Clone, Copy)]
+struct ColWidthRange {
+    min_col: usize,
+    max_col: usize,
+    width_px: Option<u32>,
+}
+
+fn excel_col_width_to_px(width: f64) -> Option<u32> {
+    if !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    Some(((width * 8.0 + 12.0).round() as i64).clamp(24, 600) as u32)
+}
+
+pub(crate) fn col_index_to_letters(mut col: usize) -> String {
+    let mut chars = Vec::new();
+    loop {
+        chars.push((b'A' + (col % 26) as u8) as char);
+        if col < 26 {
+            break;
+        }
+        col = col / 26 - 1;
+    }
+    chars.into_iter().rev().collect()
+}
 
 use super::xml_util::{
     attr_rel_id, attr_value, decode_xml_bytes, local_name, resolve_general_ref, text_content,
@@ -38,6 +67,160 @@ pub(crate) struct ExcelParsedState {
 }
 
 impl ExcelParsedState {
+    pub(crate) fn sheets(&self) -> &[ExcelSheetMeta] {
+        &self.sheets
+    }
+
+    pub(crate) fn visit_sheet_cells<F>(
+        &self,
+        sheet_index: usize,
+        deadline: &ParseDeadline,
+        mut on_cell: F,
+    ) -> Result<(), OfficeError>
+    where
+        F: FnMut(usize, usize, &ExcelCell) -> ControlFlow<()>,
+    {
+        let Some(sheet_path) = self.sheet_paths.get(sheet_index).and_then(|p| p.as_deref()) else {
+            return Ok(());
+        };
+        let mut pkg = OfficeZipPackage::open(&self.zip_bytes)?;
+        let raw = pkg.read_entry(sheet_path, MAX_OFFICE_SHEET_XML_BYTES)?;
+        let xml = decode_xml_bytes(&raw);
+        let mut reader = Reader::from_str(xml.as_ref());
+        let mut buf = Vec::new();
+
+        let mut current_row_idx: usize = 0;
+        let mut in_row = false;
+        let mut next_col_idx: usize = 0;
+        let mut in_c = false;
+        let mut c_col: usize = 0;
+        let mut c_type = String::new();
+        let mut c_style_idx: Option<usize> = None;
+        let mut in_v = false;
+        let mut in_f = false;
+        let mut in_is = false;
+        let mut in_is_t = false;
+        let mut c_val = String::new();
+        let mut c_formula: Option<String> = None;
+        let mut depth = 0usize;
+
+        loop {
+            deadline.check()?;
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::Start(ref e)) => {
+                    depth += 1;
+                    if depth > MAX_OFFICE_XML_DEPTH {
+                        return Err(OfficeError::InvalidPackage);
+                    }
+                    let qname = e.name();
+                    let name = local_name(qname.as_ref());
+                    match name {
+                        b"row" => {
+                            in_row = true;
+                            current_row_idx = attr_value(e, &reader, b"r")
+                                .and_then(|v| v.parse::<usize>().ok())
+                                .and_then(|n| n.checked_sub(1))
+                                .unwrap_or(current_row_idx);
+                            next_col_idx = 0;
+                        }
+                        b"c" if in_row => {
+                            in_c = true;
+                            let parsed_ref =
+                                attr_value(e, &reader, b"r").and_then(|r| parse_cell_ref(&r));
+                            c_col = parsed_ref.map(|(_, col)| col).unwrap_or(next_col_idx);
+                            next_col_idx = c_col + 1;
+                            c_type = attr_value(e, &reader, b"t").unwrap_or_default();
+                            c_style_idx = attr_value(e, &reader, b"s").and_then(|v| v.parse().ok());
+                            c_val.clear();
+                            c_formula = None;
+                        }
+                        b"v" if in_c => in_v = true,
+                        b"f" if in_c => {
+                            in_f = true;
+                            c_formula = Some(String::new());
+                        }
+                        b"is" if in_c => in_is = true,
+                        b"t" if in_is => in_is_t = true,
+                        _ => {}
+                    }
+                }
+                Ok(Event::Empty(ref e)) => {
+                    if in_row && local_name(e.name().as_ref()) == b"c" {
+                        let parsed_ref =
+                            attr_value(e, &reader, b"r").and_then(|r| parse_cell_ref(&r));
+                        let col = parsed_ref.map(|(_, col)| col).unwrap_or(next_col_idx);
+                        next_col_idx = col + 1;
+                    }
+                }
+                Ok(Event::Text(ref e)) => {
+                    if in_v || in_is_t {
+                        if let Some(t) = text_content(e) {
+                            c_val.push_str(&t);
+                        }
+                    } else if in_f {
+                        if let Some(t) = text_content(e) {
+                            if let Some(f) = c_formula.as_mut() {
+                                f.push_str(&t);
+                            }
+                        }
+                    }
+                }
+                Ok(Event::GeneralRef(ref e)) => {
+                    if let Some(t) = resolve_general_ref(e) {
+                        if in_v || in_is_t {
+                            c_val.push_str(&t);
+                        } else if in_f {
+                            if let Some(f) = c_formula.as_mut() {
+                                f.push_str(&t);
+                            }
+                        }
+                    }
+                }
+                Ok(Event::End(ref e)) => {
+                    depth = depth.saturating_sub(1);
+                    let qname = e.name();
+                    let name = local_name(qname.as_ref());
+                    match name {
+                        b"v" => in_v = false,
+                        b"f" => in_f = false,
+                        b"is" => {
+                            in_is = false;
+                            in_is_t = false;
+                        }
+                        b"t" if in_is => in_is_t = false,
+                        b"c" if in_c => {
+                            in_c = false;
+                            if let Some(cell) = build_excel_cell(
+                                c_col,
+                                &c_type,
+                                &c_val,
+                                c_formula.take(),
+                                c_style_idx,
+                                &self.shared_strings,
+                                &self.styles,
+                                self.date1904,
+                            ) {
+                                if on_cell(current_row_idx, c_col, &cell).is_break() {
+                                    break;
+                                }
+                            }
+                        }
+                        b"row" if in_row => {
+                            in_row = false;
+                            current_row_idx += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Event::Eof) => break,
+                Err(_) => return Err(OfficeError::InvalidPackage),
+                _ => {}
+            }
+            buf.clear();
+        }
+        Ok(())
+    }
+
     pub(crate) fn read_sheet_range(
         &self,
         sheet_index: usize,
@@ -60,6 +243,8 @@ impl ExcelParsedState {
                 col_count: 0,
                 total_rows: 0,
                 total_cols: 0,
+                default_col_width: None,
+                col_widths: Vec::new(),
                 rows: Vec::new(),
                 merges: Vec::new(),
                 warnings: vec!["このシートはグラフシート等のため表データを表示できません".to_string()],
@@ -116,6 +301,8 @@ pub(crate) fn parse_excel(
             col_count: 0,
             total_rows: 0,
             total_cols: 0,
+            default_col_width: None,
+            col_widths: Vec::new(),
             rows: Vec::new(),
             merges: Vec::new(),
             warnings: Vec::new(),
@@ -432,6 +619,8 @@ fn parse_worksheet_chunk(
 
     let mut total_rows = 0usize;
     let mut total_cols = 0usize;
+    let mut default_col_width: Option<u32> = None;
+    let mut col_width_ranges: Vec<ColWidthRange> = Vec::new();
     let mut rows_out: Vec<ExcelRow> = Vec::new();
     let mut merges: Vec<ExcelMergeRange> = Vec::new();
     let mut has_drawing = false;
@@ -507,6 +696,39 @@ fn parse_worksheet_chunk(
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 match name {
+                    b"sheetFormatPr" => {
+                        let raw_w = attr_value(e, &reader, b"defaultColWidth")
+                            .or_else(|| attr_value(e, &reader, b"baseColWidth"))
+                            .and_then(|v| v.parse::<f64>().ok());
+                        if let Some(w) = raw_w.and_then(excel_col_width_to_px) {
+                            default_col_width = Some(w);
+                        }
+                    }
+                    b"col" => {
+                        if col_width_ranges.len() < MAX_COL_WIDTH_RANGES {
+                            if let (Some(min_1), Some(max_1)) = (
+                                attr_value(e, &reader, b"min").and_then(|v| v.parse::<usize>().ok()),
+                                attr_value(e, &reader, b"max").and_then(|v| v.parse::<usize>().ok()),
+                            ) {
+                                if min_1 >= 1 && max_1 >= min_1 {
+                                    let hidden = attr_value(e, &reader, b"hidden")
+                                        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                                    let raw_w = attr_value(e, &reader, b"width")
+                                        .and_then(|v| v.parse::<f64>().ok());
+                                    let width_px = if hidden && raw_w.is_none_or(|w| w <= 0.0) {
+                                        None
+                                    } else {
+                                        raw_w.and_then(excel_col_width_to_px)
+                                    };
+                                    col_width_ranges.push(ColWidthRange {
+                                        min_col: min_1 - 1,
+                                        max_col: (max_1 - 1).min(16_384),
+                                        width_px,
+                                    });
+                                }
+                            }
+                        }
+                    }
                     b"mergeCell" => {
                         if let Some(range) = attr_value(e, &reader, b"ref").and_then(|r| parse_merge_range(&r)) {
                             total_rows = total_rows.max(range.end_row + 1);
@@ -607,14 +829,28 @@ fn parse_worksheet_chunk(
     }
     let truncated = row_end < total_rows || col_end < total_cols;
 
+    let out_col_count = col_count.min(total_cols.saturating_sub(col_start));
+    let mut col_widths = Vec::with_capacity(out_col_count);
+    for offset in 0..out_col_count {
+        let abs_col = col_start + offset;
+        let width_px = col_width_ranges
+            .iter()
+            .rev()
+            .find(|r| abs_col >= r.min_col && abs_col <= r.max_col)
+            .and_then(|r| r.width_px);
+        col_widths.push(width_px);
+    }
+
     Ok(OfficeExcelSheetChunk {
         sheet_index,
         row_start,
         row_count: row_count.min(total_rows.saturating_sub(row_start)),
         col_start,
-        col_count: col_count.min(total_cols.saturating_sub(col_start)),
+        col_count: out_col_count,
         total_rows,
         total_cols,
+        default_col_width,
+        col_widths,
         rows: rows_out,
         merges,
         warnings,

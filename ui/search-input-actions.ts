@@ -3,7 +3,16 @@ import { showMenu } from "./menu";
 import { createMenuIcon, MENU_ICON } from "./menu-icons";
 import { MENU_LABELS } from "./menu-labels";
 
-export function addSearchInputActions(input: HTMLInputElement, onError: (error: unknown) => void | Promise<void>) {
+export interface SearchInputActionsOptions {
+  allowTauriClipboard?: boolean;
+}
+
+export function addSearchInputActions(
+  input: HTMLInputElement,
+  onError: (error: unknown) => void | Promise<void>,
+  options: SearchInputActionsOptions = {},
+) {
+  const allowTauriClipboard = options.allowTauriClipboard !== false;
   const field = document.createElement("span");
   field.className = "search-input-field";
   input.replaceWith(field);
@@ -23,7 +32,7 @@ export function addSearchInputActions(input: HTMLInputElement, onError: (error: 
     input.focus();
     changed();
   });
-  input.addEventListener("contextmenu", event => {
+  if (allowTauriClipboard) input.addEventListener("contextmenu", event => {
     event.preventDefault();
     event.stopPropagation();
     input.focus();

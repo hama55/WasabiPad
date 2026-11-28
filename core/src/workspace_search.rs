@@ -581,7 +581,7 @@ impl Sink for Collector<'_> {
 
 // インデントを落とし、一致が見える位置から切り出す。
 // 返り値の2つめは preview 上での一致開始位置 (char index)。
-fn preview_around(text: &str, byte_col: usize) -> (String, usize) {
+pub(crate) fn preview_around(text: &str, byte_col: usize) -> (String, usize) {
     let indent = text.len() - text.trim_start().len();
     let body = &text[indent.min(byte_col)..];
     let offset = byte_col - indent.min(byte_col);

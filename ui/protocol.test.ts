@@ -52,6 +52,7 @@ describe("Feature: 共有プロトコル定数", () => {
       workspaceSearchBatch: "workspace-search-batch",
       documentLoadProgress: "document-load-progress",
       viewerUpdate: "viewer-update",
+      viewerFind: "viewer-find",
     });
     expect(isArchiveFormat("7Z")).toBe(true);
     expect(isArchiveFormat("txt")).toBe(false);

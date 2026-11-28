@@ -26,6 +26,7 @@ type ClosestTarget = EventTarget & { closest?: (selector: string) => Element | n
 export interface FindCommandActions {
   openEditorSearch: () => void;
   focusWorkspaceSearch: () => void;
+  openPreviewFind?: () => void;
 }
 
 export function createCommandRegistry(deps: CommandDependencies): CommandRegistry {
@@ -54,6 +55,10 @@ export function runFindForTarget(
   const element = target as ClosestTarget | null;
   if (element?.closest?.(".fv-tree") || element?.closest?.(".ws-search")) {
     actions.focusWorkspaceSearch();
+    return;
+  }
+  if (element?.closest?.("#preview-pane") || element?.closest?.(".preview-pane")) {
+    actions.openPreviewFind?.();
     return;
   }
   if (element?.closest?.(".ve-find")) return;

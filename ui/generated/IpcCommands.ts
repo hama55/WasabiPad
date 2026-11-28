@@ -87,6 +87,7 @@ export const IPC_COMMANDS = {
   readOfficePreview: "read_office_preview",
   readOfficeSheetRange: "read_office_sheet_range",
   readOfficeMedia: "read_office_media",
+  searchOfficePreview: "search_office_preview",
   releaseOfficeSession: "release_office_session",
   probeSqlitePreview: "probe_sqlite_preview",
   readSqlitePreview: "read_sqlite_preview",

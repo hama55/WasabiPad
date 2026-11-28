@@ -8,6 +8,7 @@ import {
   readOfficeMedia,
   readOfficePreview,
   readOfficeSheetRange,
+  searchOfficePreview,
   readSqlitePreview,
   releaseOfficeSession,
   readGitHistory,
@@ -241,6 +242,7 @@ let imageZoom = DEFAULT_IMAGE_ZOOM;
 let disposeImagePan: (() => void) | null = null;
 let disposeSqlitePreview: (() => void) | null = null;
 let disposeOfficePreview: (() => void) | null = null;
+let activeOfficeController: OfficePreviewController | null = null;
 let releaseActiveExternalHtmlPreview: (() => void) | null = null;
 let releaseActivePdfPreview: (() => void) | null = null;
 let gitPreview: ReturnType<typeof createGitPreviewController> | null = null;
@@ -268,6 +270,7 @@ let markdownSoftBreaks = getSetting("markdownSoftBreaks");
 let markdownLineHeight = getSetting("markdownLineHeight");
 let markdownHeadingUnderlines = getSetting("markdownHeadingUnderlines");
 const viewerUpdateListener = createAsyncUnlisten();
+const viewerFindListener = createAsyncUnlisten();
 const viewerDomListeners = new AbortController();
 let windowControls: WindowControls | null = null;
 let viewerLayoutCoordinator: WindowLayoutCoordinator | null = null;
@@ -540,6 +543,7 @@ function disposeViewer() {
   disposeSqlitePreview = null;
   disposeOfficePreview?.();
   disposeOfficePreview = null;
+  activeOfficeController = null;
   videoPreview?.dispose();
   videoPreview = null;
   content.classList.remove("viewer-loading");
@@ -551,6 +555,7 @@ function disposeViewer() {
   viewerLayoutCoordinator = null;
   try {
     viewerUpdateListener.dispose();
+    viewerFindListener.dispose();
   } catch (error) {
     console.error("ビュー更新の購読解除に失敗しました", error);
   }
@@ -688,8 +693,25 @@ actionButtons.replaceChildren(delimiterActionButton, autoWidthButton, chartActio
 
 function bindViewerControls() {
   document.addEventListener("keydown", (event) => {
-    if (isFindShortcut(event)) event.preventDefault();
+    if (isFindShortcut(event)) {
+      event.preventDefault();
+      if (activeOfficeController) {
+        event.stopPropagation();
+        activeOfficeController.openFind();
+      }
+    }
   }, { capture: true, signal: viewerDomListeners.signal });
+  if (isInlineViewer) {
+    window.addEventListener("focus", () => {
+      postToParent({ type: INLINE_PREVIEW_MESSAGES.FOCUS_MESSAGE });
+    }, { signal: viewerDomListeners.signal });
+    document.addEventListener("focusin", () => {
+      postToParent({ type: INLINE_PREVIEW_MESSAGES.FOCUS_MESSAGE });
+    }, { signal: viewerDomListeners.signal });
+    window.addEventListener("blur", () => {
+      postToParent({ type: INLINE_PREVIEW_MESSAGES.BLUR_MESSAGE });
+    }, { signal: viewerDomListeners.signal });
+  }
   setFullscreenButton(false);
   fontButton.addEventListener("click", () => runViewerOperation("フォントを変更できませんでした", promptFont), {
     signal: viewerDomListeners.signal,
@@ -1431,6 +1453,7 @@ async function renderSqlite(
   disposeSqlitePreview = null;
   disposeOfficePreview?.();
   disposeOfficePreview = null;
+  activeOfficeController = null;
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];
@@ -1523,6 +1546,7 @@ async function renderOffice(
   const generation = beginRender();
   disposeOfficePreview?.();
   disposeOfficePreview = null;
+  activeOfficeController = null;
   disposeSqlitePreview?.();
   disposeSqlitePreview = null;
   disposeImagePan?.();
@@ -1554,14 +1578,22 @@ async function renderOffice(
         readPreview: readOfficePreview,
         readSheetRange: readOfficeSheetRange,
         readMedia: readOfficeMedia,
+        searchOffice: searchOfficePreview,
         releaseSession: releaseOfficeSession,
         openExternalUrl,
       },
     );
-    disposeOfficePreview = controller.dispose;
+    activeOfficeController = controller;
+    disposeOfficePreview = () => {
+      controller?.dispose();
+      if (activeOfficeController === controller) activeOfficeController = null;
+    };
     return await controller.load();
   } finally {
-    if (generation !== renderGeneration) controller?.dispose();
+    if (generation !== renderGeneration) {
+      controller?.dispose();
+      if (activeOfficeController === controller) activeOfficeController = null;
+    }
     finishRender(generation);
   }
 }
@@ -1833,6 +1865,9 @@ async function start() {
           archiveAssetSession.clearCachedAssets();
           gitPreview?.dispose();
           gitPreview = null;
+          disposeOfficePreview?.();
+          disposeOfficePreview = null;
+          activeOfficeController = null;
           disposeSqlitePreview?.();
           disposeSqlitePreview = null;
           videoPreview?.dispose();
@@ -1937,11 +1972,18 @@ async function start() {
           previewCloseButton.focus();
           return;
         }
+        if (event.data?.type === INLINE_PREVIEW_MESSAGES.FIND_MESSAGE) {
+          activeOfficeController?.openFind();
+          return;
+        }
       }, { signal: viewerDomListeners.signal });
       postToParent({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });
     } else {
       viewerUpdateListener.set(await listen<ViewerPayload>(EVENT_NAMES.viewerUpdate, (event) => {
         runViewerOperation("ビューを更新できませんでした", () => renderPayload(event.payload));
+      }));
+      viewerFindListener.set(await listen(EVENT_NAMES.viewerFind, () => {
+        activeOfficeController?.openFind();
       }));
       await renderPayload(await takeViewerPayload(win!.label));
     }

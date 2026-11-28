@@ -6,7 +6,8 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasabipad_core::{
-    OfficeExcelSheetChunk, OfficePreview, ParsedOfficeDocument, MAX_OFFICE_FILE_BYTES,
+    OfficeExcelSheetChunk, OfficePreview, OfficeSearchOutcome, OfficeSearchQuery,
+    ParsedOfficeDocument, MAX_OFFICE_FILE_BYTES,
 };
 
 use crate::access;
@@ -117,6 +118,20 @@ impl OfficeSessionStore {
         )
     }
 
+    pub(crate) fn search(
+        &self,
+        caller_label: &str,
+        session_id: &str,
+        query: &OfficeSearchQuery,
+    ) -> Result<OfficeSearchOutcome, String> {
+        self.with_session(
+            caller_label,
+            session_id,
+            "Officeプレビューセッションが見つかりません。再読み込みしてください",
+            |doc| doc.search(query).map_err(|e| e.to_string()),
+        )
+    }
+
     pub(crate) fn release(&self, caller_label: &str, session_id: &str) -> Result<(), String> {
         let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(idx) = guard.iter().position(|s| s.id == session_id) {
@@ -159,13 +174,14 @@ pub(crate) fn read_office_file_bytes(path: &Path) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use wasabipad_core::{OfficeContent, OfficeKind, OfficeWordDocument};
+    use wasabipad_core::{OfficeContent, OfficeKind, OfficeWordDocument, WordPageLayout};
 
     fn dummy_doc(media: HashMap<String, Vec<u8>>) -> ParsedOfficeDocument {
         ParsedOfficeDocument::new_for_test(
             OfficeKind::Word,
             OfficeContent::Word {
                 document: OfficeWordDocument {
+                    page_layout: WordPageLayout::default(),
                     blocks: Vec::new(),
                     footnotes: Vec::new(),
                     endnotes: Vec::new(),
@@ -188,6 +204,16 @@ mod tests {
         let preview = store.insert("main".to_string(), dummy_doc(media));
 
         assert!(store.read_media("viewer-2", &preview.session_id, "img1").is_err());
+        let q = OfficeSearchQuery {
+            pattern: "test".to_string(),
+            match_case: false,
+            whole_word: false,
+            use_regex: false,
+            scope: wasabipad_core::OfficeSearchScope::All,
+            active_sheet_index: None,
+        };
+        assert!(store.search("viewer-2", &preview.session_id, &q).is_err());
+        assert!(store.search("main", &preview.session_id, &q).is_ok());
         assert!(store.release("viewer-2", &preview.session_id).is_err());
         assert_eq!(
             store.read_media("main", &preview.session_id, "img1").unwrap(),

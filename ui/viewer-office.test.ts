@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { OfficeExcelSheetChunk, OfficePreview } from "./api";
+import type { OfficeExcelSheetChunk, OfficePreview, OfficeSearchOutcome } from "./api";
+import { runFindForTarget } from "./commands";
 import { createOfficePreviewController, isAllowedOfficeExternalUrl, type OfficePreviewPorts } from "./viewer-office";
 
 function makeHosts() {
@@ -15,6 +18,12 @@ function makePorts(overrides: Partial<OfficePreviewPorts> = {}): OfficePreviewPo
     readPreview: vi.fn(),
     readSheetRange: vi.fn(),
     readMedia: vi.fn(),
+    searchOffice: vi.fn().mockResolvedValue({
+      matches: [],
+      totalMatches: 0,
+      truncated: false,
+      patternError: null,
+    } satisfies OfficeSearchOutcome),
     releaseSession: vi.fn().mockResolvedValue(undefined),
     openExternalUrl: vi.fn().mockResolvedValue(undefined),
     createObjectUrl: vi.fn((_bytes, mime) => `blob:mock/${mime}`),
@@ -22,6 +31,16 @@ function makePorts(overrides: Partial<OfficePreviewPorts> = {}): OfficePreviewPo
     ...overrides,
   };
 }
+
+const DEFAULT_WORD_LAYOUT = {
+  widthPx: 794,
+  heightPx: 1123,
+  marginTopPx: 96,
+  marginRightPx: 96,
+  marginBottomPx: 96,
+  marginLeftPx: 96,
+  landscape: false,
+};
 
 describe("Feature: OfficeプレビューUI", () => {
   afterEach(() => document.body.replaceChildren());
@@ -37,11 +56,11 @@ describe("Feature: OfficeプレビューUI", () => {
     expect(isAllowedOfficeExternalUrl("file:///C:/secret.txt")).toBe(false);
   });
 
-  // Scenario: Word の見出し・画像・リンク・脚注を描画し破棄時にセッションとBlob URLを解放する
-  // Given: Word 構造化データと画像バイナリを返すポート
+  // Scenario: Word の用紙幅フレーム・見出し・画像・リンク・脚注を描画し破棄時にセッションとBlob URLを解放する
+  // Given: Word 構造化データ（用紙レイアウト付き）と画像バイナリを返すポート
   // When: load() で表示し、HTTPSリンクをクリックして dispose() する
-  // Then: DOM に安全に描画され、外部ブラウザ起動・Blob URL 解放・セッション解放が呼ばれる
-  it("Scenario: Word描画・外部リンク起動・破棄時リソース解放を行う", async () => {
+  // Then: 用紙幅 CSS 変数が設定され、DOM に安全に描画され、外部ブラウザ起動・Blob URL 解放・セッション解放が呼ばれる
+  it("Scenario: Word用紙幅フレーム描画・外部リンク起動・破棄時リソース解放を行う", async () => {
     const { host, summary } = makeHosts();
     const preview: OfficePreview = {
       sessionId: "sess-word-1",
@@ -50,6 +69,7 @@ describe("Feature: OfficeプレビューUI", () => {
       content: {
         kind: "word",
         document: {
+          pageLayout: { ...DEFAULT_WORD_LAYOUT, widthPx: 1123, heightPx: 794, landscape: true },
           blocks: [
             { kind: "heading", level: 1, runs: [{ text: "仕様書", bold: true, italic: false, underline: false, strike: false, linkUrl: null, noteRef: null }] },
             {
@@ -81,6 +101,8 @@ describe("Feature: OfficeプレビューUI", () => {
     await controller.load();
     await Promise.resolve();
 
+    const page = host.querySelector<HTMLElement>(".office-word-page")!;
+    expect(page.style.getPropertyValue("--office-page-width")).toBe("1123px");
     expect(host.querySelector("h1")?.textContent).toBe("仕様書");
     const links = host.querySelectorAll<HTMLAnchorElement>("a.office-link");
     expect(links).toHaveLength(1);
@@ -95,11 +117,11 @@ describe("Feature: OfficeプレビューUI", () => {
     expect(ports.releaseSession).toHaveBeenCalledWith("sess-word-1");
   });
 
-  // Scenario: Excel の非表示シート切替と200行チャンク段階読込を行う
-  // Given: 2シート（うち1つ非表示）と450行のシートを返すポート
-  // When: 次の200行と非表示シートタブをクリックする
-  // Then: readSheetRange が正しいオフセット・シート番号で呼ばれDOMが更新される
-  it("Scenario: Excelシート切替と段階読込チャンク遷移を行う", async () => {
+  // Scenario: Excel の非表示シート切替・段階読込・初期列幅反映・D&Dリサイズ・自動幅調整を行う
+  // Given: 2シート（うち1つ非表示）と初期列幅 colWidths=[180, null] を含むワークブック
+  // When: 列境界をドラッグ・ダブルクリックし、チャンク移動・シート切替を行う
+  // Then: 初期幅が反映され、ドラッグ後の幅がチャンク遷移でも維持され、自動幅調整で結合セルを除外する
+  it("Scenario: Excelシート切替・段階読込・列幅D&D調整と自動幅調整を行う", async () => {
     const { host, summary } = makeHosts();
     const initialChunk: OfficeExcelSheetChunk = {
       sheetIndex: 0,
@@ -109,7 +131,17 @@ describe("Feature: OfficeプレビューUI", () => {
       colCount: 2,
       totalRows: 450,
       totalCols: 2,
-      rows: [{ rowIndex: 0, cells: [{ col: 0, text: "A1値", formula: null, isUncachedFormula: false, wrapText: false, bold: true, align: null }] }],
+      defaultColWidth: 110,
+      colWidths: [180, null],
+      rows: [
+        {
+          rowIndex: 0,
+          cells: [
+            { col: 0, text: "A1値", formula: null, isUncachedFormula: false, wrapText: false, bold: true, align: null },
+            { col: 1, text: "B1", formula: null, isUncachedFormula: false, wrapText: false, bold: false, align: null },
+          ],
+        },
+      ],
       merges: [],
       warnings: [],
       truncated: false,
@@ -127,6 +159,8 @@ describe("Feature: OfficeプレビューUI", () => {
       colCount: 1,
       totalRows: 1,
       totalCols: 1,
+      defaultColWidth: null,
+      colWidths: [null],
       rows: [{ rowIndex: 0, cells: [{ col: 0, text: "秘密シート値", formula: null, isUncachedFormula: false, wrapText: false, bold: false, align: null }] }],
       merges: [],
       warnings: [],
@@ -162,25 +196,41 @@ describe("Feature: OfficeプレビューUI", () => {
     );
 
     await controller.load();
-    const tabs = host.querySelectorAll<HTMLButtonElement>(".office-sheet-tab");
-    expect(tabs[1].textContent).toContain("(非表示)");
+    const cols = host.querySelectorAll<HTMLTableColElement>("colgroup col[data-excel-col]");
+    expect(cols[0].style.width).toBe("180px");
+    expect(cols[1].style.width).toBe("110px");
 
+    const handle0 = host.querySelector<HTMLElement>('thead th[data-excel-col="0"] .office-col-resize-handle')!;
+    handle0.dispatchEvent(new MouseEvent("pointerdown", { button: 0, clientX: 100, bubbles: true }));
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 140 }));
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    expect(cols[0].style.width).toBe("220px");
+
+    // チャンク遷移後もシート0の調整列幅を維持する
     const nextBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "次の200行")!;
     nextBtn.click();
     await vi.waitFor(() => expect(host.textContent).toContain("A201値"));
     expect(readSheetRange).toHaveBeenCalledWith("sess-xls-1", 0, 200, 200, 0, 100);
+    expect(host.querySelector<HTMLTableColElement>('colgroup col[data-excel-col="0"]')?.style.width).toBe("220px");
 
+    // ダブルクリックで自動幅調整する
+    const handle0After = host.querySelector<HTMLElement>('thead th[data-excel-col="0"] .office-col-resize-handle')!;
+    handle0After.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(Number.parseInt(host.querySelector<HTMLTableColElement>('colgroup col[data-excel-col="0"]')?.style.width ?? "0", 10)).toBeGreaterThanOrEqual(48);
+
+    const tabs = host.querySelectorAll<HTMLButtonElement>(".office-sheet-tab");
+    expect(tabs[1].textContent).toContain("(非表示)");
     tabs[1].click();
     await vi.waitFor(() => expect(host.textContent).toContain("秘密シート値"));
     expect(readSheetRange).toHaveBeenCalledWith("sess-xls-1", 1, 0, 200, 0, 100);
     controller.dispose();
   });
 
-  // Scenario: PowerPoint の目次・スライドカード・非表示マーク・発表者ノートを描画する
-  // Given: 2スライド（うち1つ非表示・発表者ノート付き）を返すポート
-  // When: load() を実行する
-  // Then: 上部目次とスライドカード・発表者ノートが描画される
-  it("Scenario: PowerPoint目次・カード一覧・発表者ノートを描画する", async () => {
+  // Scenario: PowerPoint のスライド座標配置・自動フォールバック・テキスト表示切替と検索ハイライト維持
+  // Given: 座標ありスライド1と座標欠損スライド2を含む PowerPoint と検索結果
+  // When: load() し、検索を実行してから「テキスト表示」へ切り替える
+  // Then: スライド1は座標ステージ、スライド2はフォールバック描画され、切替後も検索ハイライトが維持される
+  it("Scenario: PowerPoint座標配置・自動フォールバック・テキスト表示切替を行う", async () => {
     const { host, summary } = makeHosts();
     const preview: OfficePreview = {
       sessionId: "sess-ppt-1",
@@ -189,26 +239,56 @@ describe("Feature: OfficeプレビューUI", () => {
       content: {
         kind: "powerPoint",
         presentation: {
+          slideWidthEmu: 12_192_000,
+          slideHeightEmu: 6_858_000,
           slides: [
             {
               slideNumber: 1,
               title: "導入",
               hidden: false,
-              blocks: [{ kind: "heading", level: 2, runs: [{ text: "導入", bold: true, italic: false, underline: false, strike: false, linkUrl: null, noteRef: null }] }],
+              elements: [
+                {
+                  elementIndex: 0,
+                  bounds: { xEmu: 1_219_200, yEmu: 685_800, widthEmu: 9_753_600, heightEmu: 1_371_600 },
+                  blocks: [{ kind: "heading", level: 2, runs: [{ text: "導入タイトル", bold: true, italic: false, underline: false, strike: false, linkUrl: null, noteRef: null }] }],
+                },
+              ],
               notes: ["スピーカー用メモ"],
             },
             {
               slideNumber: 2,
               title: "",
               hidden: true,
-              blocks: [],
+              elements: [
+                {
+                  elementIndex: 0,
+                  bounds: null,
+                  blocks: [{ kind: "paragraph", runs: [{ text: "座標なし本文", bold: false, italic: false, underline: false, strike: false, linkUrl: null, noteRef: null }] }],
+                },
+              ],
               notes: [],
             },
           ],
         },
       },
     };
-    const ports = makePorts({ readPreview: vi.fn().mockResolvedValue(preview) });
+    const searchOffice = vi.fn().mockResolvedValue({
+      matches: [
+        {
+          index: 0,
+          location: "スライド 1: 導入",
+          preview: "導入タイトル",
+          matchStart: 0,
+          matchLen: 2,
+          hidden: false,
+          target: { kind: "block", targetId: "ppt:0:e0:b0", charStart: 0, charLen: 2 },
+        },
+      ],
+      totalMatches: 1,
+      truncated: false,
+      patternError: null,
+    } satisfies OfficeSearchOutcome);
+    const ports = makePorts({ readPreview: vi.fn().mockResolvedValue(preview), searchOffice });
     const controller = createOfficePreviewController(
       host,
       summary,
@@ -218,9 +298,139 @@ describe("Feature: OfficeプレビューUI", () => {
 
     await controller.load();
     expect(host.querySelectorAll(".office-ppt-toc-item")).toHaveLength(2);
-    expect(host.querySelectorAll(".office-slide-card")).toHaveLength(2);
+    expect(host.querySelectorAll(".office-ppt-stage")).toHaveLength(1);
+    expect(host.querySelectorAll(".office-slide-header")[1].textContent).toContain("テキスト表示フォールバック");
     expect(host.querySelector(".office-slide-notes")?.textContent).toContain("スピーカー用メモ");
-    expect(host.querySelectorAll(".office-slide-header")[1].textContent).toContain("非表示");
+
+    // 検索実行後、テキスト表示へ切り替えてもハイライトを維持
+    controller.openFind();
+    const input = host.querySelector<HTMLInputElement>(".office-find-input")!;
+    input.value = "導入";
+    input.dispatchEvent(new Event("input"));
+    await vi.waitFor(() => expect(host.querySelectorAll("mark.office-search-hit")).toHaveLength(1));
+
+    const textBtn = host.querySelector<HTMLButtonElement>('[data-ppt-mode="text"]')!;
+    textBtn.click();
+    expect(host.querySelectorAll(".office-ppt-stage")).toHaveLength(0);
+    expect(host.querySelectorAll("mark.office-search-hit")).toHaveLength(1);
+    controller.dispose();
+  });
+
+  // Scenario: Officeプレビュー検索で「すべて検索」フローティングパネルから Excel 別シート・未読込チャンクへジャンプする
+  // Given: 2シートの Excel と「全シート」検索でシート2の行250がヒットするポート
+  // When: 検索バーを開き、全シートへ切替えて「すべて検索」結果行をクリックする
+  // Then: フローティングパネルに非表示バッジ付きで表示され、クリックでシート2の該当チャンクへ遷移・ハイライトされる
+  it("Scenario: Officeプレビュー検索でExcel全シート切替・すべて検索パネルから未読込チャンクへジャンプする", async () => {
+    const { host, summary } = makeHosts();
+    const initialChunk: OfficeExcelSheetChunk = {
+      sheetIndex: 0,
+      rowStart: 0,
+      rowCount: 1,
+      colStart: 0,
+      colCount: 1,
+      totalRows: 1,
+      totalCols: 1,
+      defaultColWidth: null,
+      colWidths: [null],
+      rows: [{ rowIndex: 0, cells: [{ col: 0, text: "Sheet1", formula: null, isUncachedFormula: false, wrapText: false, bold: false, align: null }] }],
+      merges: [],
+      warnings: [],
+      truncated: false,
+    };
+    const targetChunk: OfficeExcelSheetChunk = {
+      sheetIndex: 1,
+      rowStart: 200,
+      rowCount: 100,
+      colStart: 0,
+      colCount: 2,
+      totalRows: 300,
+      totalCols: 2,
+      defaultColWidth: null,
+      colWidths: [null, null],
+      rows: [{ rowIndex: 249, cells: [{ col: 1, text: "FoundDeep", formula: null, isUncachedFormula: false, wrapText: false, bold: false, align: null }] }],
+      merges: [],
+      warnings: [],
+      truncated: false,
+    };
+    const preview: OfficePreview = {
+      sessionId: "sess-xls-search",
+      officeKind: "excel",
+      warnings: [],
+      content: {
+        kind: "excel",
+        workbook: {
+          sheets: [
+            { index: 0, name: "Sheet1", visibility: "visible" },
+            { index: 1, name: "HiddenSheet", visibility: "hidden" },
+          ],
+          initialSheet: initialChunk,
+        },
+      },
+    };
+    const searchOffice = vi.fn().mockResolvedValue({
+      matches: [
+        {
+          index: 0,
+          location: "HiddenSheet!B250",
+          preview: "FoundDeep",
+          matchStart: 0,
+          matchLen: 9,
+          hidden: true,
+          target: {
+            kind: "excelCell",
+            sheetIndex: 1,
+            sheetName: "HiddenSheet",
+            row: 249,
+            col: 1,
+            cellRef: "B250",
+            charStart: 0,
+            charLen: 9,
+          },
+        },
+      ],
+      totalMatches: 1,
+      truncated: false,
+      patternError: null,
+    } satisfies OfficeSearchOutcome);
+    const readSheetRange = vi.fn().mockResolvedValue(targetChunk);
+    const ports = makePorts({
+      readPreview: vi.fn().mockResolvedValue(preview),
+      readSheetRange,
+      searchOffice,
+    });
+    const controller = createOfficePreviewController(
+      host,
+      summary,
+      { sourcePath: "C:\\doc\\search.xlsx", archivePath: null, archiveEntry: null, effectiveExtension: null },
+      ports,
+    );
+
+    await controller.load();
+    controller.openFind();
+    const scopeBtn = host.querySelector<HTMLButtonElement>(".office-find-scope")!;
+    scopeBtn.click();
+    expect(scopeBtn.dataset.officeSearchScope).toBe("all");
+
+    const input = host.querySelector<HTMLInputElement>(".office-find-input")!;
+    input.value = "FoundDeep";
+    input.dispatchEvent(new Event("input"));
+    await vi.waitFor(() => expect(searchOffice).toHaveBeenCalled());
+
+    // 入力直後の Enter で1件目をスキップせず 1/1 へジャンプする
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(host.querySelector(".office-find-count")?.textContent).toBe("1 / 1"));
+
+    const allBtn = host.querySelector<HTMLButtonElement>(".office-find-all")!;
+    allBtn.click();
+    await vi.waitFor(() => expect(document.querySelector(".office-search-result")).not.toBeNull());
+    expect(document.querySelector(".office-search-hidden-badge")?.textContent).toBe("非表示");
+
+    document.querySelector<HTMLButtonElement>(".office-search-result")!.click();
+    await vi.waitFor(() => expect(readSheetRange).toHaveBeenCalledWith("sess-xls-search", 1, 200, 200, 0, 100));
+    await vi.waitFor(() => expect(host.querySelector("mark.office-search-hit-active")?.textContent).toBe("FoundDeep"));
+
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(host.querySelector<HTMLElement>(".office-findbar")?.hidden).toBe(true);
     controller.dispose();
   });
 
@@ -244,5 +454,36 @@ describe("Feature: OfficeプレビューUI", () => {
     expect(host.querySelector(".office-error-message")?.textContent).toContain("パスワードで保護");
     expect(summary.classList.contains("warning")).toBe(true);
     controller.dispose();
+  });
+
+  // Scenario: プレビューペインへのフォーカス時に正規検索がプレビュー検索へ振り分けられる
+  // Given: #preview-pane 内の要素
+  // When: runFindForTarget を呼ぶ
+  // Then: openPreviewFind が呼ばれ、エディタ検索・ファイルツリー検索は呼ばれない
+  it("Scenario: プレビューペインでのCtrl+FをopenPreviewFindへ振り分ける", () => {
+    const pane = document.createElement("div");
+    pane.id = "preview-pane";
+    const child = document.createElement("iframe");
+    pane.appendChild(child);
+    document.body.appendChild(pane);
+    const openEditorSearch = vi.fn();
+    const focusWorkspaceSearch = vi.fn();
+    const openPreviewFind = vi.fn();
+
+    runFindForTarget(child, { openEditorSearch, focusWorkspaceSearch, openPreviewFind });
+    expect(openPreviewFind).toHaveBeenCalledTimes(1);
+    expect(openEditorSearch).not.toHaveBeenCalled();
+    expect(focusWorkspaceSearch).not.toHaveBeenCalled();
+  });
+
+  // Scenario: Excel 列ヘッダに未定義 CSS 変数が残っておらずテーマ変数で配色される
+  // Given: ui/viewer.css の Office Preview セクション
+  // When: CSS ルールを検査する
+  // Then: --bg / --muted / --danger / --warn / --panel が存在せず、.office-excel-table thead th は --bg-side と --fg を使う
+  it("Scenario: OfficeプレビューCSSが正規テーマ変数のみを使用しExcel列ヘッダが見えなくならない", () => {
+    const css = readFileSync(resolve(process.cwd(), "ui/viewer.css"), "utf8");
+    const officeCss = css.slice(css.indexOf("/* Office Preview */"));
+    expect(officeCss).not.toMatch(/var\(--(?:bg|muted|danger|warn|panel)[,)]/);
+    expect(officeCss).toMatch(/\.office-excel-table thead th\s*\{[^}]*background:\s*var\(--bg-side\)[^}]*color:\s*var\(--fg\)/);
   });
 });

@@ -297,6 +297,14 @@ export class InlinePreview {
         this.notifyPort(() => this.ports.onMarkdownLink?.(event.data.href, event.data.newTab));
         return;
       }
+      if (event.data?.type === INLINE_PREVIEW_MESSAGES.FOCUS_MESSAGE) {
+        this.setPreviewFocused(true);
+        return;
+      }
+      if (event.data?.type === INLINE_PREVIEW_MESSAGES.BLUR_MESSAGE) {
+        this.setPreviewFocused(false);
+        return;
+      }
     });
   }
 
@@ -344,6 +352,10 @@ export class InlinePreview {
   focusCloseButton() {
     this.pendingCloseFocus = !this.ready;
     if (this.ready) this.frame.contentWindow?.postMessage({ type: INLINE_PREVIEW_MESSAGES.FOCUS_CLOSE_MESSAGE }, window.location.origin);
+  }
+
+  triggerFind() {
+    if (this.ready) this.frame.contentWindow?.postMessage({ type: INLINE_PREVIEW_MESSAGES.FIND_MESSAGE }, window.location.origin);
   }
 
   setExternalOutputPath(path: string | null) {

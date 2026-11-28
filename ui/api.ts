@@ -41,11 +41,19 @@ import type { OfficeKind } from "./generated/OfficeKind";
 import type { OfficeNoteItem } from "./generated/OfficeNoteItem";
 import type { OfficePowerPointPresentation } from "./generated/OfficePowerPointPresentation";
 import type { OfficePreview } from "./generated/OfficePreview";
+import type { OfficeSearchMatch } from "./generated/OfficeSearchMatch";
+import type { OfficeSearchOutcome } from "./generated/OfficeSearchOutcome";
+import type { OfficeSearchQuery } from "./generated/OfficeSearchQuery";
+import type { OfficeSearchScope } from "./generated/OfficeSearchScope";
+import type { OfficeSearchTarget } from "./generated/OfficeSearchTarget";
 import type { OfficeSlide } from "./generated/OfficeSlide";
+import type { OfficeSlideBounds } from "./generated/OfficeSlideBounds";
+import type { OfficeSlideElement } from "./generated/OfficeSlideElement";
 import type { OfficeTableCell } from "./generated/OfficeTableCell";
 import type { OfficeTableRow } from "./generated/OfficeTableRow";
 import type { OfficeTextRun } from "./generated/OfficeTextRun";
 import type { OfficeWordDocument } from "./generated/OfficeWordDocument";
+import type { WordPageLayout } from "./generated/WordPageLayout";
 import type { GitHistory } from "./generated/GitHistory";
 import type { GitBranch } from "./generated/GitBranch";
 import type { GitChangedFile } from "./generated/GitChangedFile";
@@ -102,11 +110,19 @@ export type {
   OfficeNoteItem,
   OfficePowerPointPresentation,
   OfficePreview,
+  OfficeSearchMatch,
+  OfficeSearchOutcome,
+  OfficeSearchQuery,
+  OfficeSearchScope,
+  OfficeSearchTarget,
   OfficeSlide,
+  OfficeSlideBounds,
+  OfficeSlideElement,
   OfficeTableCell,
   OfficeTableRow,
   OfficeTextRun,
   OfficeWordDocument,
+  WordPageLayout,
   GitHistory,
   GitBranch,
   GitChangedFile,
@@ -449,6 +465,9 @@ export const readOfficeSheetRange = (
 
 export const readOfficeMedia = (sessionId: string, mediaId: string) =>
   invoke<ArrayBuffer>(IPC_COMMANDS.readOfficeMedia, { sessionId, mediaId });
+
+export const searchOfficePreview = (sessionId: string, query: OfficeSearchQuery) =>
+  invoke<OfficeSearchOutcome>(IPC_COMMANDS.searchOfficePreview, { sessionId, query });
 
 export const releaseOfficeSession = (sessionId: string) =>
   invoke<void>(IPC_COMMANDS.releaseOfficeSession, { sessionId });

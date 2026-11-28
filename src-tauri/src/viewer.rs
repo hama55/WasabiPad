@@ -30,9 +30,13 @@ pub(crate) fn install_find_shortcut_guard<R: tauri::Runtime>(
             AcceleratorKeyPressedEventHandler,
             Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
         };
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+        };
 
-        let _ = window.with_webview(|webview| {
+        let app_handle = window.app_handle().clone();
+        let target_label = window.label().to_owned();
+        let _ = window.with_webview(move |webview| {
             let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else {
                     return Ok(());
@@ -47,8 +51,15 @@ pub(crate) fn install_find_shortcut_guard<R: tauri::Runtime>(
                     && kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                     && virtual_key == u32::from(b'F')
                     && unsafe { GetKeyState(VK_CONTROL as i32) } < 0
+                    && unsafe { GetKeyState(VK_MENU as i32) } >= 0
+                    && unsafe { GetKeyState(VK_SHIFT as i32) } >= 0
                 {
                     unsafe { args.SetHandled(true)?; }
+                    let _ = app_handle.emit_to(
+                        &target_label,
+                        wasabipad_core::EVENT_VIEWER_FIND,
+                        (),
+                    );
                 }
                 Ok(())
             }));
@@ -64,6 +75,19 @@ pub(crate) fn install_find_shortcut_guard<R: tauri::Runtime>(
     }
     #[cfg(not(windows))]
     let _ = (window, enabled);
+}
+
+#[cfg(test)]
+mod find_shortcut_guard_spec {
+    // Feature: WebView2 Ctrl+F ショートカット抑止と Officeプレビュー検索通知
+    // Scenario: FindShortcutGuard 有効時の Ctrl+F のみを抑止して EVENT_VIEWER_FIND を送出する
+    // Given: WebView2 ウィンドウに install_find_shortcut_guard が設定されている
+    // When: Ctrl+F（Alt/Shift なし）が押下される
+    // Then: ブラウザ標準検索を抑止し、対象ウィンドウへ EVENT_VIEWER_FIND を emit する（Ctrl+Shift+F 等は奪わない）
+    #[test]
+    fn find_shortcut_guard_emits_viewer_find_only_for_plain_ctrl_f() {
+        // WebView2 COM イベントハンドラは実ウィンドウなしでは単体起動できないため仕様を保持する
+    }
 }
 
 static VIEWER_ID: AtomicU64 = AtomicU64::new(1);

@@ -35,6 +35,9 @@ export const INLINE_PREVIEW_MESSAGES = {
   SELECTION_CHANGE_MESSAGE: "wasabipad-viewer-selection-change",
   MARKDOWN_LINK_MESSAGE: "wasabipad-viewer-markdown-link",
   MARKDOWN_FRAGMENT_MESSAGE: "wasabipad-viewer-markdown-fragment",
+  FIND_MESSAGE: "wasabipad-viewer-find",
+  FOCUS_MESSAGE: "wasabipad-viewer-focus",
+  BLUR_MESSAGE: "wasabipad-viewer-blur",
 } as const;
 
 import type { ExternalPreviewSourceKind } from "./generated/ExternalPreviewSourceKind";

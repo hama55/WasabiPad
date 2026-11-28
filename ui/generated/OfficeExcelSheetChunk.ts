@@ -2,4 +2,4 @@
 import type { ExcelMergeRange } from "./ExcelMergeRange";
 import type { ExcelRow } from "./ExcelRow";
 
-export type OfficeExcelSheetChunk = { sheetIndex: number, rowStart: number, rowCount: number, colStart: number, colCount: number, totalRows: number, totalCols: number, rows: Array<ExcelRow>, merges: Array<ExcelMergeRange>, warnings: Array<string>, truncated: boolean, };
+export type OfficeExcelSheetChunk = { sheetIndex: number, rowStart: number, rowCount: number, colStart: number, colCount: number, totalRows: number, totalCols: number, defaultColWidth: number | null, colWidths: Array<number | null>, rows: Array<ExcelRow>, merges: Array<ExcelMergeRange>, warnings: Array<string>, truncated: boolean, };

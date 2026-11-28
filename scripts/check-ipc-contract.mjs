@@ -146,7 +146,7 @@ function tsUnion(typeName, source) {
 }
 
 function rustStructFields(source, structName) {
-  return names(/^\s*(?:pub\s+)?(\w+):/gm, blockAfter(source, `struct ${structName}`));
+  return names(/^\s*(?:pub\s+)?(\w+):/gm, blockAfter(source, `struct ${structName} {`));
 }
 
 function generatedStructFields(typeName) {
@@ -275,11 +275,17 @@ export function checkIpcContract() {
     [backend, "WindowRequest", "WindowRequest", true],
     [backend, "WorkspaceSearchBatch", "WorkspaceSearchBatch"],
     [officePreview, "OfficePreview", "OfficePreview", true],
+    [officePreview, "WordPageLayout", "WordPageLayout", true],
     [officePreview, "OfficeWordDocument", "OfficeWordDocument", true],
     [officePreview, "OfficeExcelWorkbook", "OfficeExcelWorkbook", true],
     [officePreview, "OfficeExcelSheetChunk", "OfficeExcelSheetChunk", true],
     [officePreview, "OfficePowerPointPresentation", "OfficePowerPointPresentation", true],
+    [officePreview, "OfficeSlideBounds", "OfficeSlideBounds", true],
+    [officePreview, "OfficeSlideElement", "OfficeSlideElement", true],
     [officePreview, "OfficeSlide", "OfficeSlide", true],
+    [officePreview, "OfficeSearchQuery", "OfficeSearchQuery", true],
+    [officePreview, "OfficeSearchMatch", "OfficeSearchMatch", true],
+    [officePreview, "OfficeSearchOutcome", "OfficeSearchOutcome", true],
     [officePreview, "ExcelSheetMeta", "ExcelSheetMeta", true],
     [officePreview, "ExcelRow", "ExcelRow", true],
     [officePreview, "ExcelCell", "ExcelCell", true],

@@ -5,13 +5,23 @@ import type {
   OfficeBlock,
   OfficeExcelSheetChunk,
   OfficeExcelWorkbook,
+  OfficeKind,
   OfficeNoteItem,
   OfficePowerPointPresentation,
   OfficePreview,
+  OfficeSearchMatch,
+  OfficeSearchOutcome,
+  OfficeSearchQuery,
+  OfficeSearchScope,
+  OfficeSlide,
   OfficeTableRow,
   OfficeTextRun,
   OfficeWordDocument,
 } from "./api";
+import { startCsvColumnResize } from "./csv-column-resize";
+import { charToU16 } from "./editor-math";
+import { FloatingSearchResultsPanel } from "./floating-search-results";
+import { addSearchInputActions } from "./search-input-actions";
 import { revokeImageUrl } from "./viewer-image-source";
 
 export interface OfficePreviewSource {
@@ -39,6 +49,7 @@ export interface OfficePreviewPorts {
     colCount: number,
   ) => Promise<OfficeExcelSheetChunk>;
   readMedia: (sessionId: string, mediaId: string) => Promise<ArrayBuffer>;
+  searchOffice?: (sessionId: string, query: OfficeSearchQuery) => Promise<OfficeSearchOutcome>;
   releaseSession: (sessionId: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
   createObjectUrl?: (bytes: Uint8Array, mimeType: string) => string;
@@ -48,10 +59,19 @@ export interface OfficePreviewPorts {
 export interface OfficePreviewController {
   load: () => Promise<boolean>;
   dispose: () => void;
+  openFind: () => void;
+  closeFind: () => void;
 }
 
 const EXCEL_PAGE_ROWS = 200;
 const EXCEL_PAGE_COLS = 100;
+const EXCEL_DEFAULT_COL_PX = 100;
+const EXCEL_MIN_COL_PX = 36;
+const EXCEL_MAX_COL_PX = 800;
+const EXCEL_AUTO_MIN_PX = 48;
+const EXCEL_AUTO_MAX_PX = 480;
+const PPT_BASE_STAGE_WIDTH = 960;
+const RESULT_ROW_HEIGHT = 26;
 
 export function isAllowedOfficeExternalUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
@@ -78,6 +98,100 @@ function sheetVisibilitySuffix(visibility: ExcelSheetMeta["visibility"]): string
   return "";
 }
 
+function measureTextWidth(text: string): number {
+  try {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.font = "12px sans-serif";
+      return ctx.measureText(text).width;
+    }
+  } catch {
+    // jsdom fallback
+  }
+  return Array.from(text).length * 8;
+}
+
+function escapeCssAttrValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, "\\$&");
+}
+
+function unwrapSearchHighlights(root: HTMLElement) {
+  root.querySelectorAll<HTMLElement>("mark.office-search-hit").forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    mark.replaceWith(document.createTextNode(mark.textContent ?? ""));
+    parent.normalize();
+  });
+  root.querySelectorAll(".office-excel-cell-hit, .office-excel-cell-hit-active").forEach((el) => {
+    el.classList.remove("office-excel-cell-hit", "office-excel-cell-hit-active");
+  });
+}
+
+function isIgnoredForSearch(node: Node, stopAt: HTMLElement): boolean {
+  let cur = node.parentElement;
+  while (cur && cur !== stopAt) {
+    if (cur.dataset.officeIgnoreSearch === "true") return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function highlightCharRange(
+  root: HTMLElement,
+  charStart: number,
+  charLen: number,
+  active: boolean,
+): HTMLElement | null {
+  if (charLen <= 0) return null;
+  const charEnd = charStart + charLen;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const segments: { node: Text; startU16: number; endU16: number }[] = [];
+  let cursor = 0;
+  let current = walker.nextNode();
+  while (current) {
+    const textNode = current as Text;
+    if (!isIgnoredForSearch(textNode, root)) {
+      const value = textNode.nodeValue ?? "";
+      const nodeChars = Array.from(value).length;
+      const nodeEnd = cursor + nodeChars;
+      if (nodeEnd > charStart && cursor < charEnd) {
+        const localStart = Math.max(0, charStart - cursor);
+        const localEnd = Math.min(nodeChars, charEnd - cursor);
+        segments.push({
+          node: textNode,
+          startU16: charToU16(value, localStart),
+          endU16: charToU16(value, localEnd),
+        });
+      }
+      cursor = nodeEnd;
+      if (cursor >= charEnd) break;
+    }
+    current = walker.nextNode();
+  }
+  let firstMark: HTMLElement | null = null;
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const seg = segments[i];
+    if (seg.endU16 <= seg.startU16) continue;
+    let targetNode = seg.node;
+    if (seg.endU16 < targetNode.length) {
+      targetNode.splitText(seg.endU16);
+    }
+    if (seg.startU16 > 0) {
+      targetNode = targetNode.splitText(seg.startU16);
+    }
+    const mark = document.createElement("mark");
+    mark.className = active ? "office-search-hit office-search-hit-active" : "office-search-hit";
+    targetNode.parentNode?.insertBefore(mark, targetNode);
+    mark.appendChild(targetNode);
+    firstMark = mark;
+  }
+  return firstMark;
+}
+
 export function createOfficePreviewController(
   host: HTMLElement,
   summary: HTMLElement,
@@ -87,6 +201,9 @@ export function createOfficePreviewController(
   let disposed = false;
   let loadGeneration = 0;
   let activeSessionId: string | null = null;
+  let activeOfficeKind: OfficeKind | null = null;
+  let activeResizeObserver: ResizeObserver | null = null;
+
   const createUrl = ports.createObjectUrl ?? ((bytes: Uint8Array, mimeType: string) =>
     URL.createObjectURL(new Blob([bytes.slice()], { type: mimeType })));
   const revokeUrl = ports.revokeObjectUrl ?? revokeImageUrl;
@@ -105,7 +222,450 @@ export function createOfficePreviewController(
   };
   const listeners = new AbortController();
 
+  // Excel navigation bridge for cross-sheet / cross-chunk search jumps
+  let excelNavigator: {
+    getActiveSheetIndex: () => number;
+    ensureCellVisible: (sheetIndex: number, row: number, col: number) => Promise<void>;
+  } | null = null;
+
+  // Search state
+  let shellContentEl: HTMLElement | null = null;
+  let findBarEl: HTMLElement | null = null;
+  let findInputEl: HTMLInputElement | null = null;
+  let findCountEl: HTMLElement | null = null;
+  let findErrorEl: HTMLElement | null = null;
+  let scopeBtnEl: HTMLButtonElement | null = null;
+  let matchCase = false;
+  let wholeWord = false;
+  let useRegex = false;
+  let excelScope: OfficeSearchScope = "activeSheet";
+  let searchGeneration = 0;
+  let searchMatches: OfficeSearchMatch[] = [];
+  let searchTruncated = false;
+  let activeMatchIndex = -1;
+
+  const resultsPanel = new FloatingSearchResultsPanel({
+    classPrefix: "office-search-results",
+    ariaLabel: "Officeプレビュー検索結果",
+    title: "検索結果",
+    onScroll: () => renderResultRows(),
+    onKeyDown: (event) => {
+      if (!searchMatches.length || !["ArrowDown", "ArrowUp", "Home", "End", "Enter"].includes(event.key)) return;
+      event.preventDefault();
+      const index = event.key === "Home" ? 0
+        : event.key === "End" ? searchMatches.length - 1
+        : event.key === "ArrowDown" ? Math.min(searchMatches.length - 1, activeMatchIndex + 1)
+        : event.key === "ArrowUp" ? Math.max(0, activeMatchIndex - 1)
+        : Math.max(0, activeMatchIndex);
+      void jumpToMatch(index);
+    },
+  });
+
+  const renderResultRows = () => {
+    if (!resultsPanel.showing) return;
+    const first = Math.max(0, Math.floor(resultsPanel.list.scrollTop / RESULT_ROW_HEIGHT) - 2);
+    const last = Math.min(
+      searchMatches.length,
+      first + Math.ceil((resultsPanel.list.clientHeight || 260) / RESULT_ROW_HEIGHT) + 4,
+    );
+    const fragment = document.createDocumentFragment();
+    for (let i = first; i < last; i += 1) {
+      const m = searchMatches[i];
+      const row = document.createElement("button");
+      row.type = "button";
+      row.tabIndex = -1;
+      row.className = "office-search-result";
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(i === activeMatchIndex));
+      row.style.top = `${i * RESULT_ROW_HEIGHT}px`;
+
+      const loc = document.createElement("span");
+      loc.className = "office-search-result-location";
+      loc.textContent = m.location;
+      row.appendChild(loc);
+
+      if (m.hidden) {
+        const badge = document.createElement("span");
+        badge.className = "office-search-hidden-badge";
+        badge.textContent = "非表示";
+        row.appendChild(badge);
+      }
+
+      const prev = document.createElement("span");
+      prev.className = "office-search-result-preview";
+      const startU16 = charToU16(m.preview, m.matchStart);
+      const endU16 = charToU16(m.preview, m.matchStart + m.matchLen);
+      const mark = document.createElement("mark");
+      mark.textContent = m.preview.slice(startU16, endU16);
+      prev.append(m.preview.slice(0, startU16), mark, m.preview.slice(endU16));
+      row.title = `${m.location} ${m.preview}`;
+      row.appendChild(prev);
+
+      row.addEventListener("click", () => {
+        void jumpToMatch(i);
+      });
+      fragment.appendChild(row);
+    }
+    resultsPanel.rows.replaceChildren(fragment);
+  };
+
+  const syncFindCount = () => {
+    if (!findCountEl) return;
+    const pattern = findInputEl?.value ?? "";
+    if (!pattern) {
+      findCountEl.textContent = "";
+      return;
+    }
+    const suffix = searchTruncated ? "+" : "";
+    if (searchMatches.length === 0) {
+      findCountEl.textContent = "0件";
+    } else {
+      const pos = activeMatchIndex >= 0 ? activeMatchIndex + 1 : 0;
+      findCountEl.textContent = `${pos} / ${searchMatches.length.toLocaleString()}${suffix}`;
+    }
+  };
+
+  const reapplyHighlights = (scrollToActive = false) => {
+    if (!shellContentEl) return;
+    unwrapSearchHighlights(shellContentEl);
+    if (searchMatches.length === 0) return;
+
+    const activeSheet = excelNavigator?.getActiveSheetIndex() ?? 0;
+    const byElement = new Map<HTMLElement, { charStart: number; charLen: number; active: boolean }[]>();
+
+    for (let i = 0; i < searchMatches.length; i += 1) {
+      const m = searchMatches[i];
+      let el: HTMLElement | null = null;
+      if (m.target.kind === "block") {
+        el = shellContentEl.querySelector<HTMLElement>(`[data-search-target="${escapeCssAttrValue(m.target.targetId)}"]`);
+      } else if (m.target.kind === "excelCell" && m.target.sheetIndex === activeSheet) {
+        el = shellContentEl.querySelector<HTMLElement>(
+          `td[data-excel-row="${m.target.row}"][data-excel-col="${m.target.col}"]`,
+        );
+      }
+      if (!el) continue;
+      let list = byElement.get(el);
+      if (!list) {
+        list = [];
+        byElement.set(el, list);
+      }
+      list.push({
+        charStart: m.target.charStart,
+        charLen: m.target.charLen,
+        active: i === activeMatchIndex,
+      });
+    }
+
+    let activeEl: HTMLElement | null = null;
+    for (const [el, ranges] of byElement.entries()) {
+      const hasActive = ranges.some((r) => r.active);
+      if (el.tagName === "TD") {
+        el.classList.add("office-excel-cell-hit");
+        if (hasActive) el.classList.add("office-excel-cell-hit-active");
+      }
+      // Apply from highest offset downward so text splits never shift earlier offsets.
+      ranges.sort((a, b) => b.charStart - a.charStart);
+      for (const range of ranges) {
+        const mark = highlightCharRange(el, range.charStart, range.charLen, range.active);
+        if (range.active) activeEl = mark ?? el;
+      }
+    }
+
+    if (scrollToActive && activeEl) {
+      activeEl.scrollIntoView?.({ block: "center", inline: "center" });
+    }
+  };
+
+  const jumpToMatch = async (index: number) => {
+    if (searchMatches.length === 0) return;
+    const normalized = ((index % searchMatches.length) + searchMatches.length) % searchMatches.length;
+    activeMatchIndex = normalized;
+    syncFindCount();
+    if (resultsPanel.showing) {
+      resultsPanel.list.scrollTop = Math.max(
+        0,
+        normalized * RESULT_ROW_HEIGHT - resultsPanel.list.clientHeight / 2,
+      );
+      renderResultRows();
+    }
+    const match = searchMatches[normalized];
+    if (match.target.kind === "excelCell" && excelNavigator) {
+      await excelNavigator.ensureCellVisible(
+        match.target.sheetIndex,
+        match.target.row,
+        match.target.col,
+      );
+    }
+    if (disposed) return;
+    reapplyHighlights(true);
+  };
+
+  const runSearch = async (jumpFirst: boolean) => {
+    const pattern = findInputEl?.value ?? "";
+    const gen = ++searchGeneration;
+    if (findErrorEl) {
+      findErrorEl.textContent = "";
+      findErrorEl.hidden = true;
+    }
+    if (!pattern || !activeSessionId || !ports.searchOffice) {
+      searchMatches = [];
+      searchTruncated = false;
+      activeMatchIndex = -1;
+      syncFindCount();
+      if (shellContentEl) unwrapSearchHighlights(shellContentEl);
+      if (resultsPanel.showing) {
+        resultsPanel.status.textContent = "";
+        resultsPanel.spacer.style.height = "0px";
+        resultsPanel.rows.replaceChildren();
+      }
+      return;
+    }
+
+    const query: OfficeSearchQuery = {
+      pattern,
+      matchCase,
+      wholeWord,
+      useRegex,
+      scope: activeOfficeKind === "excel" ? excelScope : "all",
+      activeSheetIndex: activeOfficeKind === "excel"
+        ? (excelNavigator?.getActiveSheetIndex() ?? 0)
+        : null,
+    };
+
+    try {
+      const outcome = await ports.searchOffice(activeSessionId, query);
+      if (disposed || gen !== searchGeneration) return;
+      if (outcome.patternError) {
+        searchMatches = [];
+        searchTruncated = false;
+        activeMatchIndex = -1;
+        if (findErrorEl) {
+          findErrorEl.textContent = outcome.patternError;
+          findErrorEl.hidden = false;
+        }
+        syncFindCount();
+        if (shellContentEl) unwrapSearchHighlights(shellContentEl);
+        if (resultsPanel.showing) {
+          resultsPanel.status.textContent = outcome.patternError;
+          resultsPanel.spacer.style.height = "0px";
+          resultsPanel.rows.replaceChildren();
+        }
+        return;
+      }
+      searchMatches = outcome.matches;
+      searchTruncated = outcome.truncated;
+      activeMatchIndex = -1;
+      syncFindCount();
+      if (resultsPanel.showing) {
+        const suffix = searchTruncated ? "+" : "";
+        resultsPanel.status.textContent = `${searchMatches.length.toLocaleString()}${suffix}件`;
+        resultsPanel.spacer.style.height = `${searchMatches.length * RESULT_ROW_HEIGHT}px`;
+        resultsPanel.list.scrollTop = 0;
+        renderResultRows();
+      }
+      if (jumpFirst && searchMatches.length > 0) {
+        await jumpToMatch(0);
+      } else {
+        reapplyHighlights(false);
+      }
+    } catch (error) {
+      if (disposed || gen !== searchGeneration) return;
+      if (findErrorEl) {
+        findErrorEl.textContent = error instanceof Error ? error.message : String(error);
+        findErrorEl.hidden = false;
+      }
+    }
+  };
+
+  const openFind = () => {
+    if (!findBarEl || !findInputEl) return;
+    findBarEl.hidden = false;
+    findInputEl.focus();
+    findInputEl.select();
+  };
+
+  const closeFind = () => {
+    if (findBarEl) findBarEl.hidden = true;
+    resultsPanel.close();
+    searchGeneration += 1;
+    searchMatches = [];
+    searchTruncated = false;
+    activeMatchIndex = -1;
+    if (shellContentEl) unwrapSearchHighlights(shellContentEl);
+    syncFindCount();
+  };
+
+  const buildShell = (
+    kind: OfficeKind,
+    leftToolbarSlot?: HTMLElement,
+  ): HTMLElement => {
+    activeOfficeKind = kind;
+    const shell = document.createElement("div");
+    shell.className = "office-shell";
+
+    const toolbar = document.createElement("div");
+    toolbar.className = "office-toolbar";
+    const left = document.createElement("div");
+    left.className = "office-toolbar-left";
+    if (leftToolbarSlot) left.appendChild(leftToolbarSlot);
+    const right = document.createElement("div");
+    right.className = "office-toolbar-right";
+    const searchToggle = document.createElement("button");
+    searchToggle.type = "button";
+    searchToggle.className = "office-btn office-search-open-btn";
+    searchToggle.textContent = "検索";
+    searchToggle.title = "プレビュー内を検索 (Ctrl+F)";
+    searchToggle.addEventListener("click", () => openFind(), { signal: listeners.signal });
+    right.appendChild(searchToggle);
+    toolbar.append(left, right);
+
+    const findBar = document.createElement("div");
+    findBar.className = "office-findbar";
+    findBar.hidden = true;
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "office-find-input";
+    input.placeholder = "プレビュー内を検索...";
+    input.setAttribute("aria-label", "プレビュー内を検索");
+
+    const makeToggle = (label: string, title: string, get: () => boolean, set: (v: boolean) => void) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "office-btn office-find-opt";
+      btn.textContent = label;
+      btn.title = title;
+      btn.setAttribute("aria-pressed", String(get()));
+      btn.addEventListener("click", () => {
+        set(!get());
+        btn.setAttribute("aria-pressed", String(get()));
+        btn.classList.toggle("active", get());
+        void runSearch(false);
+      }, { signal: listeners.signal });
+      return btn;
+    };
+
+    const caseBtn = makeToggle("Aa", "大文字・小文字を区別", () => matchCase, (v) => { matchCase = v; });
+    const wordBtn = makeToggle("ab", "単語単位で検索", () => wholeWord, (v) => { wholeWord = v; });
+    const regexBtn = makeToggle(".*", "正規表現で検索", () => useRegex, (v) => { useRegex = v; });
+
+    scopeBtnEl = null;
+    if (kind === "excel") {
+      const scopeBtn = document.createElement("button");
+      scopeBtn.type = "button";
+      scopeBtn.className = "office-btn office-find-scope";
+      scopeBtn.dataset.officeSearchScope = excelScope;
+      const syncScopeLabel = () => {
+        scopeBtn.dataset.officeSearchScope = excelScope;
+        scopeBtn.textContent = excelScope === "all" ? "全シート" : "選択中シート";
+        scopeBtn.title = "検索範囲を切り替え（選択中シート ⇔ 全シート）";
+        scopeBtn.classList.toggle("active", excelScope === "all");
+      };
+      syncScopeLabel();
+      scopeBtn.addEventListener("click", () => {
+        excelScope = excelScope === "all" ? "activeSheet" : "all";
+        syncScopeLabel();
+        void runSearch(false);
+      }, { signal: listeners.signal });
+      scopeBtnEl = scopeBtn;
+    }
+
+    const countEl = document.createElement("span");
+    countEl.className = "office-find-count";
+    countEl.setAttribute("role", "status");
+
+    const stepMatch = (forward: boolean) => {
+      if (searchMatches.length === 0) {
+        void runSearch(true);
+        return;
+      }
+      const nextIndex = activeMatchIndex < 0
+        ? (forward ? 0 : searchMatches.length - 1)
+        : (forward ? activeMatchIndex + 1 : activeMatchIndex - 1);
+      void jumpToMatch(nextIndex);
+    };
+
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "office-btn office-find-prev";
+    prevBtn.textContent = "▲";
+    prevBtn.title = "前を検索 (Shift+Enter)";
+    prevBtn.addEventListener("click", () => stepMatch(false), { signal: listeners.signal });
+
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "office-btn office-find-next";
+    nextBtn.textContent = "▼";
+    nextBtn.title = "次を検索 (Enter)";
+    nextBtn.addEventListener("click", () => stepMatch(true), { signal: listeners.signal });
+
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "office-btn office-find-all";
+    allBtn.textContent = "すべて検索";
+    allBtn.title = "すべて検索（一覧パネルを開く）";
+    allBtn.addEventListener("click", () => {
+      if (resultsPanel.showing) {
+        resultsPanel.close();
+        return;
+      }
+      const rect = findBar.getBoundingClientRect();
+      resultsPanel.open(rect.bottom + 8);
+      void runSearch(false);
+    }, { signal: listeners.signal });
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "office-btn office-find-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = "検索を閉じる (Esc)";
+    closeBtn.addEventListener("click", () => closeFind(), { signal: listeners.signal });
+
+    const errorEl = document.createElement("div");
+    errorEl.className = "office-findbar-error";
+    errorEl.hidden = true;
+
+    const row = document.createElement("div");
+    row.className = "office-findbar-row";
+    row.append(input, caseBtn, wordBtn, regexBtn);
+    if (scopeBtnEl) row.appendChild(scopeBtnEl);
+    row.append(countEl, prevBtn, nextBtn, allBtn, closeBtn);
+    findBar.append(row, errorEl);
+
+    addSearchInputActions(input, () => {}, { allowTauriClipboard: false });
+
+    input.addEventListener("input", () => {
+      void runSearch(false);
+    }, { signal: listeners.signal });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeFind();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        stepMatch(!event.shiftKey);
+      }
+    }, { signal: listeners.signal });
+
+    const contentArea = document.createElement("div");
+    contentArea.className = "office-content";
+
+    shell.append(toolbar, findBar, contentArea);
+    host.replaceChildren(shell);
+
+    findBarEl = findBar;
+    findInputEl = input;
+    findCountEl = countEl;
+    findErrorEl = errorEl;
+    shellContentEl = contentArea;
+    return contentArea;
+  };
+
   const releaseActiveSession = () => {
+    activeResizeObserver?.disconnect();
+    activeResizeObserver = null;
+    resultsPanel.close();
+    excelNavigator = null;
     mediaAssets.revokeAll();
     if (activeSessionId) {
       const id = activeSessionId;
@@ -150,34 +710,37 @@ export function createOfficePreviewController(
   const appendRuns = (parent: HTMLElement, runs: readonly OfficeTextRun[]) => {
     for (const run of runs) {
       if (!run.text && !run.noteRef) continue;
-      let node: HTMLElement | Text = document.createTextNode(run.text);
-      if (run.bold || run.italic || run.underline || run.strike) {
-        const span = document.createElement("span");
-        span.textContent = run.text;
-        if (run.bold) span.classList.add("office-bold");
-        if (run.italic) span.classList.add("office-italic");
-        if (run.underline) span.classList.add("office-underline");
-        if (run.strike) span.classList.add("office-strike");
-        node = span;
-      }
-      if (isAllowedOfficeExternalUrl(run.linkUrl)) {
-        const anchor = document.createElement("a");
-        anchor.href = run.linkUrl;
-        anchor.className = "office-link";
-        anchor.rel = "noopener noreferrer";
-        anchor.appendChild(node);
-        const href = run.linkUrl;
-        anchor.addEventListener("click", (event) => {
-          event.preventDefault();
-          void ports.openExternalUrl(href).catch(() => {});
-        }, { signal: listeners.signal });
-        parent.appendChild(anchor);
-      } else {
-        parent.appendChild(node);
+      if (run.text) {
+        let node: HTMLElement | Text = document.createTextNode(run.text);
+        if (run.bold || run.italic || run.underline || run.strike) {
+          const span = document.createElement("span");
+          span.textContent = run.text;
+          if (run.bold) span.classList.add("office-bold");
+          if (run.italic) span.classList.add("office-italic");
+          if (run.underline) span.classList.add("office-underline");
+          if (run.strike) span.classList.add("office-strike");
+          node = span;
+        }
+        if (isAllowedOfficeExternalUrl(run.linkUrl)) {
+          const anchor = document.createElement("a");
+          anchor.href = run.linkUrl;
+          anchor.className = "office-link";
+          anchor.rel = "noopener noreferrer";
+          anchor.appendChild(node);
+          const href = run.linkUrl;
+          anchor.addEventListener("click", (event) => {
+            event.preventDefault();
+            void ports.openExternalUrl(href).catch(() => {});
+          }, { signal: listeners.signal });
+          parent.appendChild(anchor);
+        } else {
+          parent.appendChild(node);
+        }
       }
       if (run.noteRef) {
         const sup = document.createElement("sup");
         sup.className = "office-note-ref";
+        sup.dataset.officeIgnoreSearch = "true";
         sup.textContent = run.noteRef;
         parent.appendChild(sup);
       }
@@ -210,19 +773,24 @@ export function createOfficePreviewController(
     blocks: readonly OfficeBlock[],
     sessionId: string,
     generation: number,
+    targetPrefix?: string,
   ) => {
     let orderedCounter = 0;
-    for (const block of blocks) {
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i];
+      const blockTarget = targetPrefix ? `${targetPrefix}:b${i}` : undefined;
       if (block.kind !== "listItem" || !block.ordered) orderedCounter = 0;
       if (block.kind === "heading") {
         const level = Math.min(6, Math.max(1, block.level));
         const h = document.createElement(`h${level}`);
         h.className = "office-heading";
+        if (blockTarget) h.dataset.searchTarget = blockTarget;
         appendRuns(h, block.runs);
         container.appendChild(h);
       } else if (block.kind === "paragraph") {
         const p = document.createElement("p");
         p.className = "office-paragraph";
+        if (blockTarget) p.dataset.searchTarget = blockTarget;
         appendRuns(p, block.runs);
         container.appendChild(p);
       } else if (block.kind === "listItem") {
@@ -231,13 +799,15 @@ export function createOfficePreviewController(
         item.style.paddingLeft = `${Math.min(8, block.level) * 18 + 16}px`;
         const marker = document.createElement("span");
         marker.className = "office-list-marker";
+        marker.dataset.officeIgnoreSearch = "true";
         marker.textContent = block.ordered ? `${++orderedCounter}.` : "•";
         const body = document.createElement("span");
+        if (blockTarget) body.dataset.searchTarget = blockTarget;
         appendRuns(body, block.runs);
         item.append(marker, body);
         container.appendChild(item);
       } else if (block.kind === "table") {
-        renderTable(container, block.rows, sessionId, generation);
+        renderTable(container, block.rows, sessionId, generation, blockTarget);
       } else if (block.kind === "image") {
         const figure = document.createElement("figure");
         figure.className = "office-image-wrap";
@@ -265,19 +835,23 @@ export function createOfficePreviewController(
     rows: readonly OfficeTableRow[],
     sessionId: string,
     generation: number,
+    targetPrefix?: string,
   ) => {
     const wrap = document.createElement("div");
     wrap.className = "office-table-wrap";
     const table = document.createElement("table");
     table.className = "office-table";
     const tbody = document.createElement("tbody");
-    for (const row of rows) {
+    for (let r = 0; r < rows.length; r += 1) {
+      const row = rows[r];
       const tr = document.createElement("tr");
-      for (const cell of row.cells) {
+      for (let c = 0; c < row.cells.length; c += 1) {
+        const cell = row.cells[c];
         const td = document.createElement(cell.isHeader || row.isHeader ? "th" : "td");
         if (cell.colspan > 1) td.colSpan = cell.colspan;
         if (cell.rowspan > 1) td.rowSpan = cell.rowspan;
-        renderBlocks(td, cell.blocks, sessionId, generation);
+        const cellPrefix = targetPrefix ? `${targetPrefix}:r${r}:c${c}` : undefined;
+        renderBlocks(td, cell.blocks, sessionId, generation, cellPrefix);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -293,6 +867,7 @@ export function createOfficePreviewController(
     notes: readonly OfficeNoteItem[],
     sessionId: string,
     generation: number,
+    noteKind: "footnote" | "endnote",
   ) => {
     if (notes.length === 0) return;
     const section = document.createElement("section");
@@ -301,7 +876,8 @@ export function createOfficePreviewController(
     h.className = "office-notes-title";
     h.textContent = title;
     section.appendChild(h);
-    for (const note of notes) {
+    for (let i = 0; i < notes.length; i += 1) {
+      const note = notes[i];
       const item = document.createElement("div");
       item.className = "office-note-item";
       const label = document.createElement("div");
@@ -309,7 +885,7 @@ export function createOfficePreviewController(
       label.textContent = note.label;
       const body = document.createElement("div");
       body.className = "office-note-body";
-      renderBlocks(body, note.blocks, sessionId, generation);
+      renderBlocks(body, note.blocks, sessionId, generation, `word:${noteKind}:${i}`);
       item.append(label, body);
       section.appendChild(item);
     }
@@ -322,8 +898,22 @@ export function createOfficePreviewController(
     sessionId: string,
     generation: number,
   ) => {
+    const contentArea = buildShell("word");
+    const viewport = document.createElement("div");
+    viewport.className = "office-word-viewport";
+
     const article = document.createElement("article");
-    article.className = "office-word";
+    article.className = "office-word office-word-page";
+    const layout = doc.pageLayout;
+    if (layout) {
+      article.style.setProperty("--office-page-width", `${layout.widthPx}px`);
+      article.style.setProperty("--office-page-min-height", `${layout.heightPx}px`);
+      article.style.setProperty("--office-page-pad-top", `${layout.marginTopPx}px`);
+      article.style.setProperty("--office-page-pad-right", `${layout.marginRightPx}px`);
+      article.style.setProperty("--office-page-pad-bottom", `${layout.marginBottomPx}px`);
+      article.style.setProperty("--office-page-pad-left", `${layout.marginLeftPx}px`);
+    }
+
     appendWarnings(article, warnings);
     if (doc.blocks.length === 0) {
       const empty = document.createElement("p");
@@ -331,11 +921,12 @@ export function createOfficePreviewController(
       empty.textContent = "表示できる本文がありません";
       article.appendChild(empty);
     } else {
-      renderBlocks(article, doc.blocks, sessionId, generation);
+      renderBlocks(article, doc.blocks, sessionId, generation, "word:body");
     }
-    renderNotesSection(article, "脚注", doc.footnotes, sessionId, generation);
-    renderNotesSection(article, "文末脚注", doc.endnotes, sessionId, generation);
-    host.replaceChildren(article);
+    renderNotesSection(article, "脚注", doc.footnotes, sessionId, generation, "footnote");
+    renderNotesSection(article, "文末脚注", doc.endnotes, sessionId, generation, "endnote");
+    viewport.appendChild(article);
+    contentArea.replaceChildren(viewport);
     summary.classList.remove("warning");
     summary.textContent = `Word (${doc.blocks.length}要素)`;
   };
@@ -346,6 +937,7 @@ export function createOfficePreviewController(
     sessionId: string,
     generation: number,
   ) => {
+    const contentArea = buildShell("excel");
     const root = document.createElement("div");
     root.className = "office-excel";
     appendWarnings(root, topWarnings);
@@ -395,12 +987,40 @@ export function createOfficePreviewController(
     const gridWrap = document.createElement("div");
     gridWrap.className = "office-excel-grid-wrap";
     root.append(toolbar, sheetWarningsHost, gridWrap);
-    host.replaceChildren(root);
+    contentArea.replaceChildren(root);
 
     let currentSheetIndex = workbook.initialSheet.sheetIndex;
     let currentRowStart = workbook.initialSheet.rowStart;
+    let currentRowCount = workbook.initialSheet.rowCount;
     let currentColStart = workbook.initialSheet.colStart;
+    let currentColCount = workbook.initialSheet.colCount;
     let currentTotalRows = workbook.initialSheet.totalRows;
+    const colWidthsBySheet = new Map<number, Map<number, number>>();
+
+    const getSheetColMap = (sheetIdx: number) => {
+      let map = colWidthsBySheet.get(sheetIdx);
+      if (!map) {
+        map = new Map<number, number>();
+        colWidthsBySheet.set(sheetIdx, map);
+      }
+      return map;
+    };
+
+    const resolveColWidth = (
+      sheetIdx: number,
+      absCol: number,
+      colOffset: number,
+      chunk: OfficeExcelSheetChunk,
+    ): number => {
+      const manual = colWidthsBySheet.get(sheetIdx)?.get(absCol);
+      if (manual !== undefined) return manual;
+      const fromCol = chunk.colWidths?.[colOffset];
+      if (typeof fromCol === "number" && fromCol > 0) return fromCol;
+      if (typeof chunk.defaultColWidth === "number" && chunk.defaultColWidth > 0) {
+        return chunk.defaultColWidth;
+      }
+      return EXCEL_DEFAULT_COL_PX;
+    };
 
     const updateTabSelection = () => {
       tabs.querySelectorAll<HTMLButtonElement>("[data-sheet-index]").forEach((btn) => {
@@ -413,7 +1033,9 @@ export function createOfficePreviewController(
     const renderChunk = (chunk: OfficeExcelSheetChunk) => {
       currentSheetIndex = chunk.sheetIndex;
       currentRowStart = chunk.rowStart;
+      currentRowCount = chunk.rowCount;
       currentColStart = chunk.colStart;
+      currentColCount = chunk.colCount;
       currentTotalRows = chunk.totalRows;
       updateTabSelection();
 
@@ -478,14 +1100,79 @@ export function createOfficePreviewController(
 
       const table = document.createElement("table");
       table.className = "office-excel-table";
+
+      const colgroup = document.createElement("colgroup");
+      const rowHeaderCol = document.createElement("col");
+      rowHeaderCol.className = "office-excel-row-col";
+      rowHeaderCol.style.width = "44px";
+      colgroup.appendChild(rowHeaderCol);
+
+      const colElements = new Map<number, HTMLTableColElement>();
+      for (let c = chunk.colStart; c < colEnd; c += 1) {
+        const colEl = document.createElement("col");
+        const initialW = resolveColWidth(chunk.sheetIndex, c, c - chunk.colStart, chunk);
+        colEl.style.width = `${initialW}px`;
+        colEl.dataset.excelCol = String(c);
+        colgroup.appendChild(colEl);
+        colElements.set(c, colEl);
+      }
+      table.appendChild(colgroup);
+
       const thead = document.createElement("thead");
       const headTr = document.createElement("tr");
       const corner = document.createElement("th");
       corner.className = "office-excel-row-header";
       headTr.appendChild(corner);
+
       for (let c = chunk.colStart; c < colEnd; c += 1) {
+        const absCol = c;
+        const offset = c - chunk.colStart;
         const th = document.createElement("th");
-        th.textContent = excelColumnLabel(c);
+        th.dataset.excelCol = String(absCol);
+        const labelSpan = document.createElement("span");
+        labelSpan.className = "office-excel-col-label";
+        labelSpan.textContent = excelColumnLabel(absCol);
+        const handle = document.createElement("span");
+        handle.className = "office-col-resize-handle";
+        handle.title = "ドラッグで列幅を調整 / ダブルクリックで自動調整";
+        handle.addEventListener("pointerdown", (event) => {
+          const colEl = colElements.get(absCol);
+          if (!colEl) return;
+          const startWidth = Number.parseFloat(colEl.style.width)
+            || th.getBoundingClientRect().width
+            || resolveColWidth(chunk.sheetIndex, absCol, offset, chunk);
+          startCsvColumnResize(event, {
+            startWidth,
+            startX: event.clientX,
+            update: (width) => {
+              const clamped = Math.max(EXCEL_MIN_COL_PX, Math.min(EXCEL_MAX_COL_PX, Math.round(width)));
+              colEl.style.width = `${clamped}px`;
+              getSheetColMap(chunk.sheetIndex).set(absCol, clamped);
+            },
+            setResizing: (active) => {
+              handle.classList.toggle("is-resizing", active);
+            },
+          });
+        }, { signal: listeners.signal });
+        handle.addEventListener("dblclick", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const colEl = colElements.get(absCol);
+          if (!colEl) return;
+          let maxPx = measureTextWidth(excelColumnLabel(absCol));
+          table.querySelectorAll<HTMLTableCellElement>(`tbody td[data-excel-col="${absCol}"]`).forEach((td) => {
+            if (td.colSpan > 1) return;
+            const text = td.textContent ?? "";
+            if (!text) return;
+            for (const line of text.split(/\r?\n/)) {
+              maxPx = Math.max(maxPx, measureTextWidth(line));
+            }
+          });
+          const nextW = Math.max(EXCEL_AUTO_MIN_PX, Math.min(EXCEL_AUTO_MAX_PX, Math.ceil(maxPx) + 24));
+          colEl.style.width = `${nextW}px`;
+          getSheetColMap(chunk.sheetIndex).set(absCol, nextW);
+        }, { signal: listeners.signal });
+        th.append(labelSpan, handle);
         headTr.appendChild(th);
       }
       thead.appendChild(headTr);
@@ -502,6 +1189,8 @@ export function createOfficePreviewController(
           const key = `${r}:${c}`;
           if (mergeCovered.has(key)) continue;
           const td = document.createElement("td");
+          td.dataset.excelRow = String(r);
+          td.dataset.excelCol = String(c);
           const merge = mergeOrigin.get(key);
           if (merge) {
             const rs = merge.endRow - merge.startRow + 1;
@@ -525,6 +1214,7 @@ export function createOfficePreviewController(
       }
       table.append(thead, tbody);
       gridWrap.replaceChildren(table);
+      reapplyHighlights(false);
     };
 
     const loadChunk = async (sheetIndex: number, rowStart: number, colStart: number) => {
@@ -546,6 +1236,18 @@ export function createOfficePreviewController(
       }
     };
 
+    excelNavigator = {
+      getActiveSheetIndex: () => currentSheetIndex,
+      ensureCellVisible: async (sheetIndex: number, row: number, col: number) => {
+        const inRow = row >= currentRowStart && row < currentRowStart + Math.max(1, currentRowCount);
+        const inCol = col >= currentColStart && col < currentColStart + Math.max(1, currentColCount);
+        if (sheetIndex === currentSheetIndex && inRow && inCol) return;
+        const nextRowStart = Math.floor(row / EXCEL_PAGE_ROWS) * EXCEL_PAGE_ROWS;
+        const nextColStart = Math.floor(col / EXCEL_PAGE_COLS) * EXCEL_PAGE_COLS;
+        await loadChunk(sheetIndex, nextRowStart, nextColStart);
+      },
+    };
+
     for (const sheet of workbook.sheets) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -556,7 +1258,11 @@ export function createOfficePreviewController(
       btn.textContent = `${sheet.name}${sheetVisibilitySuffix(sheet.visibility)}`;
       btn.addEventListener("click", () => {
         if (sheet.index === currentSheetIndex) return;
-        void loadChunk(sheet.index, 0, 0);
+        void loadChunk(sheet.index, 0, 0).then(() => {
+          if (excelScope === "activeSheet" && findBarEl && !findBarEl.hidden && findInputEl?.value) {
+            void runSearch(false);
+          }
+        });
       }, { signal: listeners.signal });
       tabs.appendChild(btn);
     }
@@ -588,12 +1294,67 @@ export function createOfficePreviewController(
     renderChunk(workbook.initialSheet);
   };
 
+  const canUseSlideCanvas = (
+    slide: OfficeSlide,
+    presentation: OfficePowerPointPresentation,
+  ): boolean => (
+    presentation.slideWidthEmu > 0
+    && presentation.slideHeightEmu > 0
+    && slide.elements.length > 0
+    && slide.elements.every((el) => el.bounds !== null)
+  );
+
   const renderPowerPoint = (
     presentation: OfficePowerPointPresentation,
     warnings: readonly string[],
     sessionId: string,
     generation: number,
   ) => {
+    let viewMode: "slides" | "text" = "slides";
+    let zoomMode: "fit" | "manual" = "fit";
+    let manualZoom = 1.0;
+
+    const pptControls = document.createElement("div");
+    pptControls.className = "office-ppt-controls";
+
+    const slidesModeBtn = document.createElement("button");
+    slidesModeBtn.type = "button";
+    slidesModeBtn.className = "office-btn active";
+    slidesModeBtn.dataset.pptMode = "slides";
+    slidesModeBtn.textContent = "スライド表示";
+    slidesModeBtn.setAttribute("aria-pressed", "true");
+
+    const textModeBtn = document.createElement("button");
+    textModeBtn.type = "button";
+    textModeBtn.className = "office-btn";
+    textModeBtn.dataset.pptMode = "text";
+    textModeBtn.textContent = "テキスト表示";
+    textModeBtn.setAttribute("aria-pressed", "false");
+
+    const zoomOutBtn = document.createElement("button");
+    zoomOutBtn.type = "button";
+    zoomOutBtn.className = "office-btn";
+    zoomOutBtn.textContent = "−";
+    zoomOutBtn.title = "縮小";
+
+    const zoomInBtn = document.createElement("button");
+    zoomInBtn.type = "button";
+    zoomInBtn.className = "office-btn";
+    zoomInBtn.textContent = "+";
+    zoomInBtn.title = "拡大";
+
+    const zoomFitBtn = document.createElement("button");
+    zoomFitBtn.type = "button";
+    zoomFitBtn.className = "office-btn active";
+    zoomFitBtn.textContent = "幅に合わせる";
+
+    const zoomLabel = document.createElement("span");
+    zoomLabel.className = "office-ppt-zoom-label";
+    zoomLabel.textContent = "幅";
+
+    pptControls.append(slidesModeBtn, textModeBtn, zoomOutBtn, zoomInBtn, zoomFitBtn, zoomLabel);
+
+    const contentArea = buildShell("powerpoint", pptControls);
     const root = document.createElement("div");
     root.className = "office-ppt";
     appendWarnings(root, warnings);
@@ -603,7 +1364,7 @@ export function createOfficePreviewController(
       empty.className = "office-empty";
       empty.textContent = "表示できるスライドがありません";
       root.appendChild(empty);
-      host.replaceChildren(root);
+      contentArea.replaceChildren(root);
       summary.classList.remove("warning");
       summary.textContent = "PowerPoint (0スライド)";
       return;
@@ -614,57 +1375,179 @@ export function createOfficePreviewController(
     toc.setAttribute("aria-label", "スライド目次");
     const slidesContainer = document.createElement("div");
     slidesContainer.className = "office-ppt-slides";
+    root.append(toc, slidesContainer);
+    contentArea.replaceChildren(root);
 
-    for (const slide of presentation.slides) {
-      const cardId = `office-slide-${slide.slideNumber}`;
-      const tocBtn = document.createElement("button");
-      tocBtn.type = "button";
-      tocBtn.className = "office-ppt-toc-item";
-      if (slide.hidden) tocBtn.classList.add("office-slide-hidden");
-      tocBtn.textContent = slide.title
-        ? `${slide.slideNumber}. ${slide.title}`
-        : `スライド ${slide.slideNumber}`;
-      const card = document.createElement("section");
-      card.id = cardId;
-      card.className = "office-slide-card";
-      if (slide.hidden) card.classList.add("office-slide-hidden");
-      tocBtn.addEventListener("click", () => {
-        card.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, { signal: listeners.signal });
-      toc.appendChild(tocBtn);
+    const baseStageHeight = Math.max(
+      120,
+      Math.round(
+        PPT_BASE_STAGE_WIDTH
+        * (presentation.slideHeightEmu > 0 && presentation.slideWidthEmu > 0
+          ? presentation.slideHeightEmu / presentation.slideWidthEmu
+          : 9 / 16),
+      ),
+    );
 
-      const header = document.createElement("header");
-      header.className = "office-slide-header";
-      header.textContent = slide.hidden
-        ? `スライド ${slide.slideNumber} (非表示)`
-        : `スライド ${slide.slideNumber}`;
-      card.appendChild(header);
-
-      const body = document.createElement("div");
-      body.className = "office-slide-body";
-      renderBlocks(body, slide.blocks, sessionId, generation);
-      card.appendChild(body);
-
-      if (slide.notes.length > 0) {
-        const notes = document.createElement("aside");
-        notes.className = "office-slide-notes";
-        const notesTitle = document.createElement("div");
-        notesTitle.className = "office-slide-notes-title";
-        notesTitle.textContent = "発表者ノート";
-        notes.appendChild(notesTitle);
-        for (const line of slide.notes) {
-          const p = document.createElement("p");
-          p.textContent = line;
-          notes.appendChild(p);
+    const updateStageScales = () => {
+      const availWidth = Math.max(240, (slidesContainer.clientWidth || 720) - 36);
+      const fitScale = availWidth / PPT_BASE_STAGE_WIDTH;
+      const scale = zoomMode === "fit" ? fitScale : fitScale * manualZoom;
+      zoomLabel.textContent = zoomMode === "fit" ? "幅" : `${Math.round(manualZoom * 100)}%`;
+      slidesContainer.querySelectorAll<HTMLElement>(".office-ppt-stage-outer").forEach((outer) => {
+        outer.style.width = `${Math.round(PPT_BASE_STAGE_WIDTH * scale)}px`;
+        outer.style.height = `${Math.round(baseStageHeight * scale)}px`;
+        const stage = outer.querySelector<HTMLElement>(".office-ppt-stage");
+        if (stage) {
+          stage.style.transform = `scale(${scale})`;
         }
-        card.appendChild(notes);
+      });
+    };
+
+    const syncControls = () => {
+      const isSlides = viewMode === "slides";
+      slidesModeBtn.classList.toggle("active", isSlides);
+      slidesModeBtn.setAttribute("aria-pressed", String(isSlides));
+      textModeBtn.classList.toggle("active", !isSlides);
+      textModeBtn.setAttribute("aria-pressed", String(!isSlides));
+      zoomOutBtn.disabled = !isSlides;
+      zoomInBtn.disabled = !isSlides;
+      zoomFitBtn.disabled = !isSlides;
+      zoomFitBtn.classList.toggle("active", zoomMode === "fit");
+    };
+
+    const renderSlides = () => {
+      toc.replaceChildren();
+      slidesContainer.replaceChildren();
+      slidesContainer.classList.toggle("office-ppt-mode-slides", viewMode === "slides");
+      slidesContainer.classList.toggle("office-ppt-mode-text", viewMode === "text");
+
+      for (let sIdx = 0; sIdx < presentation.slides.length; sIdx += 1) {
+        const slide = presentation.slides[sIdx];
+        const cardId = `office-slide-${slide.slideNumber}`;
+        const tocBtn = document.createElement("button");
+        tocBtn.type = "button";
+        tocBtn.className = "office-ppt-toc-item";
+        if (slide.hidden) tocBtn.classList.add("office-slide-hidden");
+        tocBtn.textContent = slide.title
+          ? `${slide.slideNumber}. ${slide.title}`
+          : `スライド ${slide.slideNumber}`;
+        const card = document.createElement("section");
+        card.id = cardId;
+        card.className = "office-slide-card";
+        if (slide.hidden) card.classList.add("office-slide-hidden");
+        tocBtn.addEventListener("click", () => {
+          card.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        }, { signal: listeners.signal });
+        toc.appendChild(tocBtn);
+
+        const header = document.createElement("header");
+        header.className = "office-slide-header";
+        const useCanvas = viewMode === "slides" && canUseSlideCanvas(slide, presentation);
+        const fallbackNote = viewMode === "slides" && !useCanvas && slide.elements.length > 0
+          ? " (テキスト表示フォールバック)"
+          : "";
+        header.textContent = `${slide.hidden ? `スライド ${slide.slideNumber} (非表示)` : `スライド ${slide.slideNumber}`}${fallbackNote}`;
+        card.appendChild(header);
+
+        if (useCanvas) {
+          const outer = document.createElement("div");
+          outer.className = "office-ppt-stage-outer";
+          const stage = document.createElement("div");
+          stage.className = "office-ppt-stage";
+          stage.style.width = `${PPT_BASE_STAGE_WIDTH}px`;
+          stage.style.height = `${baseStageHeight}px`;
+
+          for (const el of slide.elements) {
+            if (!el.bounds) continue;
+            const box = document.createElement("div");
+            box.className = "office-ppt-element";
+            const leftPct = (el.bounds.xEmu / presentation.slideWidthEmu) * 100;
+            const topPct = (el.bounds.yEmu / presentation.slideHeightEmu) * 100;
+            const widthPct = (el.bounds.widthEmu / presentation.slideWidthEmu) * 100;
+            const heightPct = (el.bounds.heightEmu / presentation.slideHeightEmu) * 100;
+            box.style.left = `${leftPct}%`;
+            box.style.top = `${topPct}%`;
+            box.style.width = `${widthPct}%`;
+            box.style.height = `${heightPct}%`;
+            renderBlocks(box, el.blocks, sessionId, generation, `ppt:${sIdx}:e${el.elementIndex}`);
+            stage.appendChild(box);
+          }
+          outer.appendChild(stage);
+          card.appendChild(outer);
+        } else {
+          const body = document.createElement("div");
+          body.className = "office-slide-body";
+          for (const el of slide.elements) {
+            renderBlocks(body, el.blocks, sessionId, generation, `ppt:${sIdx}:e${el.elementIndex}`);
+          }
+          card.appendChild(body);
+        }
+
+        if (slide.notes.length > 0) {
+          const notes = document.createElement("aside");
+          notes.className = "office-slide-notes";
+          const notesTitle = document.createElement("div");
+          notesTitle.className = "office-slide-notes-title";
+          notesTitle.textContent = "発表者ノート";
+          notes.appendChild(notesTitle);
+          for (let nIdx = 0; nIdx < slide.notes.length; nIdx += 1) {
+            const p = document.createElement("p");
+            p.dataset.searchTarget = `ppt:${sIdx}:n${nIdx}`;
+            p.textContent = slide.notes[nIdx];
+            notes.appendChild(p);
+          }
+          card.appendChild(notes);
+        }
+
+        slidesContainer.appendChild(card);
       }
 
-      slidesContainer.appendChild(card);
+      syncControls();
+      if (viewMode === "slides") updateStageScales();
+      reapplyHighlights(false);
+    };
+
+    slidesModeBtn.addEventListener("click", () => {
+      if (viewMode === "slides") return;
+      viewMode = "slides";
+      renderSlides();
+    }, { signal: listeners.signal });
+
+    textModeBtn.addEventListener("click", () => {
+      if (viewMode === "text") return;
+      viewMode = "text";
+      renderSlides();
+    }, { signal: listeners.signal });
+
+    zoomOutBtn.addEventListener("click", () => {
+      zoomMode = "manual";
+      manualZoom = Math.max(0.25, Math.round((manualZoom - 0.15) * 100) / 100);
+      syncControls();
+      updateStageScales();
+    }, { signal: listeners.signal });
+
+    zoomInBtn.addEventListener("click", () => {
+      zoomMode = "manual";
+      manualZoom = Math.min(3.0, Math.round((manualZoom + 0.15) * 100) / 100);
+      syncControls();
+      updateStageScales();
+    }, { signal: listeners.signal });
+
+    zoomFitBtn.addEventListener("click", () => {
+      zoomMode = "fit";
+      manualZoom = 1.0;
+      syncControls();
+      updateStageScales();
+    }, { signal: listeners.signal });
+
+    if (typeof ResizeObserver !== "undefined") {
+      activeResizeObserver = new ResizeObserver(() => {
+        if (!disposed && viewMode === "slides") updateStageScales();
+      });
+      activeResizeObserver.observe(slidesContainer);
     }
 
-    root.append(toc, slidesContainer);
-    host.replaceChildren(root);
+    renderSlides();
     summary.classList.remove("warning");
     summary.textContent = `PowerPoint (${presentation.slides.length}スライド)`;
   };
@@ -710,9 +1593,11 @@ export function createOfficePreviewController(
   const dispose = () => {
     disposed = true;
     loadGeneration += 1;
+    searchGeneration += 1;
     listeners.abort();
     releaseActiveSession();
+    resultsPanel.dispose();
   };
 
-  return { load, dispose };
+  return { load, dispose, openFind, closeFind };
 }

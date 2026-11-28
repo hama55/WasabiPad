@@ -9,7 +9,7 @@ use super::xml_util::{
 use super::zip_package::{find_rel_target, load_media_block, OfficeZipPackage, RelTarget};
 use super::{
     OfficeBlock, OfficeError, OfficeNoteItem, OfficeTableCell, OfficeTableRow, OfficeTextRun,
-    OfficeWordDocument, MAX_OFFICE_XML_ENTRY_BYTES,
+    OfficeWordDocument, WordPageLayout, MAX_OFFICE_XML_ENTRY_BYTES,
 };
 
 struct WordContext<'a> {
@@ -68,6 +68,7 @@ pub(crate) fn parse_word(
         warnings: Vec::new(),
     };
 
+    let page_layout = extract_word_page_layout(&doc_bytes, deadline)?;
     let blocks = parse_blocks_from_xml(&doc_bytes, b"body", &doc_rels, &mut ctx)?;
     let footnotes = parse_notes(
         &doc_rels,
@@ -88,6 +89,7 @@ pub(crate) fn parse_word(
 
     Ok((
         OfficeWordDocument {
+            page_layout,
             blocks,
             footnotes,
             endnotes,
@@ -95,6 +97,129 @@ pub(crate) fn parse_word(
         ctx.media,
         ctx.warnings,
     ))
+}
+
+fn twips_to_px(raw: Option<String>, default_px: u32) -> u32 {
+    let Some(val) = raw.and_then(|s| s.parse::<f64>().ok()) else {
+        return default_px;
+    };
+    if !val.is_finite() || val < 0.0 {
+        return default_px;
+    }
+    (val / 15.0).round() as u32
+}
+
+fn extract_word_page_layout(
+    bytes: &[u8],
+    deadline: &ParseDeadline,
+) -> Result<WordPageLayout, OfficeError> {
+    let xml = decode_xml_bytes(bytes);
+    let mut reader = Reader::from_str(xml.as_ref());
+    let mut buf = Vec::new();
+    let mut depth = 0usize;
+    let mut body_depth: Option<usize> = None;
+    let mut in_sect_pr = false;
+    let mut sect_is_body_direct = false;
+
+    let mut fallback_layout: Option<WordPageLayout> = None;
+    let mut body_layout: Option<WordPageLayout> = None;
+    let mut cur = WordPageLayout::default();
+    let mut cur_has_data = false;
+
+    loop {
+        deadline.check()?;
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                depth += 1;
+                if depth > MAX_OFFICE_XML_DEPTH {
+                    return Err(OfficeError::InvalidPackage);
+                }
+                let qname = e.name();
+                let name = local_name(qname.as_ref());
+                if name == b"body" && body_depth.is_none() {
+                    body_depth = Some(depth);
+                } else if name == b"sectPr" && !in_sect_pr {
+                    in_sect_pr = true;
+                    sect_is_body_direct = body_depth.is_some_and(|bd| depth == bd + 1);
+                    cur = WordPageLayout::default();
+                    cur_has_data = false;
+                } else if in_sect_pr {
+                    apply_sect_pr_child(e, &reader, name, &mut cur, &mut cur_has_data);
+                }
+            }
+            Ok(Event::Empty(ref e)) => {
+                if in_sect_pr {
+                    let qname = e.name();
+                    let name = local_name(qname.as_ref());
+                    apply_sect_pr_child(e, &reader, name, &mut cur, &mut cur_has_data);
+                }
+            }
+            Ok(Event::End(ref e)) => {
+                let qname = e.name();
+                let name = local_name(qname.as_ref());
+                if name == b"sectPr" && in_sect_pr {
+                    in_sect_pr = false;
+                    if cur_has_data {
+                        let clamped = clamp_word_page_layout(cur.clone());
+                        if sect_is_body_direct {
+                            body_layout = Some(clamped);
+                        } else if fallback_layout.is_none() {
+                            fallback_layout = Some(clamped);
+                        }
+                    }
+                } else if name == b"body" && body_depth == Some(depth) {
+                    body_depth = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    Ok(body_layout.or(fallback_layout).unwrap_or_default())
+}
+
+fn apply_sect_pr_child(
+    e: &BytesStart<'_>,
+    reader: &Reader<&[u8]>,
+    name: &[u8],
+    cur: &mut WordPageLayout,
+    has_data: &mut bool,
+) {
+    if name == b"pgSz" {
+        let mut w = twips_to_px(attr_value(e, reader, b"w"), cur.width_px);
+        let mut h = twips_to_px(attr_value(e, reader, b"h"), cur.height_px);
+        let orient_landscape = attr_value(e, reader, b"orient")
+            .is_some_and(|v| v.eq_ignore_ascii_case("landscape"));
+        if orient_landscape && w < h {
+            std::mem::swap(&mut w, &mut h);
+        }
+        cur.width_px = w;
+        cur.height_px = h;
+        cur.landscape = orient_landscape || w > h;
+        *has_data = true;
+    } else if name == b"pgMar" {
+        cur.margin_top_px = twips_to_px(attr_value(e, reader, b"top"), cur.margin_top_px);
+        cur.margin_right_px = twips_to_px(attr_value(e, reader, b"right"), cur.margin_right_px);
+        cur.margin_bottom_px = twips_to_px(attr_value(e, reader, b"bottom"), cur.margin_bottom_px);
+        cur.margin_left_px = twips_to_px(attr_value(e, reader, b"left"), cur.margin_left_px);
+        *has_data = true;
+    }
+}
+
+fn clamp_word_page_layout(mut layout: WordPageLayout) -> WordPageLayout {
+    layout.width_px = layout.width_px.clamp(320, 2400);
+    layout.height_px = layout.height_px.clamp(320, 3200);
+    let max_mx = layout.width_px / 3;
+    let max_my = layout.height_px / 3;
+    layout.margin_left_px = layout.margin_left_px.min(max_mx);
+    layout.margin_right_px = layout.margin_right_px.min(max_mx);
+    layout.margin_top_px = layout.margin_top_px.min(max_my);
+    layout.margin_bottom_px = layout.margin_bottom_px.min(max_my);
+    layout
 }
 
 fn parse_styles(

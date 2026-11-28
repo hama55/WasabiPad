@@ -2,6 +2,7 @@
 // 文書の状態は DocumentController、画面の状態は各部品が持つ。
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { listen } from "@tauri-apps/api/event";
 import { desktopDir, documentDir, join as joinPath, tempDir } from "@tauri-apps/api/path";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
@@ -196,6 +197,7 @@ const workspaceSearchListener = createAsyncUnlisten();
 const documentLoadListener = createAsyncUnlisten();
 const externalWindowListener = createAsyncUnlisten();
 const dragDropListener = createAsyncUnlisten();
+const viewerFindListener = createAsyncUnlisten();
 let layoutRuntime: WindowLayoutRuntime | null = null;
 
 function setLoading(active: boolean, message = "読み込み中…") {
@@ -1644,6 +1646,7 @@ window.addEventListener("beforeunload", () => {
   documentLoadListener.dispose();
   externalWindowListener.dispose();
   dragDropListener.dispose();
+  viewerFindListener.dispose();
   layoutRuntime?.dispose();
   layoutRuntime = null;
   windowChrome.dispose();
@@ -1902,6 +1905,16 @@ bindPreviewResize(previewSplitter, {
   },
 });
 
+function isInlineOfficePreviewActive(): boolean {
+  return !!previewDocument && !previewDocument.externalAdapter && previewDocument.format === "office";
+}
+
+void listen(api.EVENT_NAMES.viewerFind, () => {
+  if (document.querySelector(".pf-overlay")) return;
+  if (isInlineOfficePreviewActive()) inlinePreview.triggerFind();
+}).then((unlisten) => viewerFindListener.set(unlisten))
+  .catch((error) => reportBackgroundError("プレビュー検索ショートカットを受信できませんでした", error));
+
 // グローバルショートカット（検索はフォーカス領域へ振り分ける）
 window.addEventListener("keydown", (e) => {
   const command = globalCommandForEvent(commands, e);
@@ -1912,6 +1925,9 @@ window.addEventListener("keydown", (e) => {
       runFindForTarget(e.target, {
         openEditorSearch: () => editor.openSearch(),
         focusWorkspaceSearch: () => sidebar.focusWorkspaceSearch(),
+        openPreviewFind: () => {
+          if (isInlineOfficePreviewActive()) inlinePreview.triggerFind();
+        },
       });
       return;
     }

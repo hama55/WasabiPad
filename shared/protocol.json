@@ -12,7 +12,8 @@
     "externalWindowRequest": "external-window-request",
     "workspaceSearchBatch": "workspace-search-batch",
     "documentLoadProgress": "document-load-progress",
-    "viewerUpdate": "viewer-update"
+    "viewerUpdate": "viewer-update",
+    "viewerFind": "viewer-find"
   },
   "imageFormats": [
     { "extensions": ["svg"], "mimeTypes": ["image/svg+xml"] },
