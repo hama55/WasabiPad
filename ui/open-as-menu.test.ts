@@ -12,10 +12,10 @@ describe("Feature: 形式を指定して開くメニュー", () => {
     if (!menu.sub) throw new Error("形式指定メニューがありません");
 
     expect(menu.sub.map((item) => item.label)).toEqual([
-      ".txt", ".md", ".csv", ".html", ".pdf", "画像", ".zip", ".7z", ".xlsx", ".xls",
+      ".txt", ".md", ".csv", ".html", ".pdf", ".docx", ".xlsx", ".pptx", "画像", ".zip", ".7z", ".xls",
     ]);
     expect(menu.sub[3].iconClass).toBe(MENU_ICON.html);
-    const images = menu.sub[5];
+    const images = menu.sub[8];
     if (!images.sub) throw new Error("画像形式メニューがありません");
     expect(images.sub.map((item) => item.label)).toEqual([
       "自動判別", ".svg", ".png", ".jpg", ".gif", ".webp", ".bmp", ".ico", ".avif", ".apng",

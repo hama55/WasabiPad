@@ -259,25 +259,34 @@ pub fn open_buffer(path: &Path) -> io::Result<Opened> {
 
 // threshold はテスト用に注入可能 (0 で非空ファイルを強制 mmap)。
 pub(crate) fn open_buffer_impl(path: &Path, threshold: u64) -> io::Result<Opened> {
-    open_buffer_impl_with_progress(path, threshold, None)
+    open_buffer_impl_with_progress(path, path, threshold, None)
 }
 
 pub fn open_buffer_with_progress(
     path: &Path,
     progress: &mut LoadProgress<'_>,
 ) -> io::Result<Opened> {
-    open_buffer_impl_with_progress(path, MMAP_THRESHOLD, Some(progress))
+    open_buffer_impl_with_progress(path, path, MMAP_THRESHOLD, Some(progress))
+}
+
+pub(crate) fn open_buffer_with_classification(
+    path: &Path,
+    classified_path: &Path,
+    progress: Option<&mut LoadProgress<'_>>,
+) -> io::Result<Opened> {
+    open_buffer_impl_with_progress(path, classified_path, MMAP_THRESHOLD, progress)
 }
 
 fn open_buffer_impl_with_progress(
     path: &Path,
+    classified_path: &Path,
     threshold: u64,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
     // 全共有で開いて小ファイルかどうかを判定。小ファイルはこのハンドルのまま読み切る
     let probe = File::open(path)?;
     let len = probe.metadata()?.len();
-    if let Some(opened) = open_video_metadata(path, &probe)? {
+    if let Some(opened) = open_binary_metadata(classified_path, &probe)? {
         return Ok(opened);
     }
     if !is_archive_handle(&probe) && (len == 0 || len < threshold) {
@@ -436,11 +445,26 @@ pub fn open_buffer_as_with_progress(
     requested: Encoding,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
-    open_buffer_as_impl_with_progress(path, requested, MMAP_THRESHOLD, progress)
+    open_buffer_as_impl_with_progress(path, path, requested, MMAP_THRESHOLD, progress)
 }
 
-fn open_video_metadata(path: &Path, file: &File) -> io::Result<Option<Opened>> {
-    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(crate::protocol::is_video_extension) {
+pub(crate) fn open_buffer_as_with_classification(
+    path: &Path,
+    classified_path: &Path,
+    requested: Encoding,
+    progress: Option<&mut LoadProgress<'_>>,
+) -> io::Result<Opened> {
+    open_buffer_as_impl_with_progress(path, classified_path, requested, MMAP_THRESHOLD, progress)
+}
+
+fn open_binary_metadata(classified_path: &Path, file: &File) -> io::Result<Option<Opened>> {
+    let is_binary_preview = classified_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            crate::protocol::is_video_extension(ext) || crate::protocol::is_office_extension(ext)
+        });
+    if !is_binary_preview {
         return Ok(None);
     }
     let stamp = stamp_of(file)?;
@@ -458,12 +482,23 @@ fn open_video_metadata(path: &Path, file: &File) -> io::Result<Option<Opened>> {
 
 fn open_buffer_as_impl_with_progress(
     path: &Path,
+    classified_path: &Path,
     requested: Encoding,
     threshold: u64,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
     let probe = File::open(path)?;
-    if let Some(opened) = open_video_metadata(path, &probe)? {
+    if classified_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(crate::protocol::is_office_extension)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Office文書は文字コードを指定して再読込できません",
+        ));
+    }
+    if let Some(opened) = open_binary_metadata(classified_path, &probe)? {
         return Ok(opened);
     }
     if is_archive_handle(&probe) {
@@ -971,7 +1006,7 @@ mod tests {
         let mut reports = Vec::new();
         let mut report = |loaded, total| reports.push((loaded, total));
 
-        let opened = open_buffer_impl_with_progress(&path, 0, Some(&mut report)).unwrap();
+        let opened = open_buffer_impl_with_progress(&path, &path, 0, Some(&mut report)).unwrap();
 
         assert!(!reports.is_empty());
         assert_eq!(reports.first(), Some(&(0, total)));
@@ -1028,6 +1063,7 @@ mod tests {
         .unwrap();
 
         let opened = open_buffer_as_impl_with_progress(
+            &path,
             &path,
             Encoding::Utf16Le,
             0,

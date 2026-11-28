@@ -181,6 +181,7 @@ describe("Feature: viewer formats", () => {
     expect(isViewerFormat("pdf")).toBe(true);
     expect(isViewerFormat("html")).toBe(true);
     expect(isViewerFormat("sqlite")).toBe(true);
+    expect(isViewerFormat("office")).toBe(true);
     expect(isViewerFormat("unknown")).toBe(false);
     expect(isViewerFormat(null)).toBe(false);
   });
@@ -199,6 +200,7 @@ describe("Feature: viewer formats", () => {
       csv: csvRenderer, markdown: markdownRenderer, image: imageRenderer, pdf: pdfRenderer, html: htmlRenderer,
       sqlite: sqliteRenderer,
       video: vi.fn(),
+      office: vi.fn(),
       git: vi.fn(),
     });
 

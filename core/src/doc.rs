@@ -445,7 +445,10 @@ fn buffer_lines(buf: &TextBuffer) -> Vec<String> {
 }
 
 fn opened_is_binary(opened: &fileio::Opened, path: &Path, open_as: Option<OpenAs>) -> bool {
-    opened.is_binary || is_binary_image_with_extension(path, open_as.and_then(OpenAs::extension))
+    let ext = open_as.and_then(OpenAs::extension);
+    opened.is_binary
+        || is_binary_image_with_extension(path, ext)
+        || crate::document_source::is_office_with_extension(path, ext)
 }
 
 fn classification_path(path: &Path, open_as: Option<OpenAs>) -> PathBuf {
@@ -715,6 +718,9 @@ pub struct ArchiveAssetReadPlan {
     archive_port: Arc<dyn ArchivePort>,
     asset_is_pdf: bool,
     prepared_bytes: Option<Vec<u8>>,
+    max_bytes: usize,
+    size_error_label: &'static str,
+    allow_legacy_zip_fallback: bool,
 }
 
 impl ArchiveAssetReadPlan {
@@ -731,10 +737,10 @@ impl ArchiveAssetReadPlan {
             .then(|| preview_cache_fingerprint(&self.archive))
             .flatten();
         if let Some(bytes) = self.prepared_bytes {
-            if bytes.len() > crate::ziptext::MAX_ENTRY {
+            if bytes.len() > self.max_bytes {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "画像サイズが大きすぎます",
+                    self.size_error_label,
                 ));
             }
             save_preview_cache(
@@ -752,20 +758,36 @@ impl ArchiveAssetReadPlan {
         ) {
             return Ok(bytes);
         }
-        let bytes = self
+        let bytes = match self
             .archive_port
             .extract(&self.archive, &self.entry, &self.password)
-            .map_err(|error| {
-                annotate_sevenz_error_for(
+        {
+            Ok(bytes) => bytes,
+            Err(error)
+                if self.allow_legacy_zip_fallback
+                    && !self.archive_port.is_password_error(&error) =>
+            {
+                let raw = read_archive_file_with_limit(&self.archive, fileio::MAX_ARCHIVE_BYTES)?;
+                crate::ziptext::read_raw_entry_with_limit(&raw, &self.entry, self.max_bytes)
+                    .map_err(|zip_err| match zip_err {
+                        crate::ziptext::ZipExtractError::TooLarge { .. } => {
+                            io::Error::new(io::ErrorKind::InvalidData, self.size_error_label)
+                        }
+                        _ => error,
+                    })?
+            }
+            Err(error) => {
+                return Err(annotate_sevenz_error_for(
                     &self.archive_port,
                     &self.password,
                     error,
-                )
-            })?;
-        if bytes.len() > crate::ziptext::MAX_ENTRY {
+                ));
+            }
+        };
+        if bytes.len() > self.max_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "画像サイズが大きすぎます",
+                self.size_error_label,
             ));
         }
         save_preview_cache(
@@ -889,6 +911,43 @@ impl Doc {
         archive: &Path,
         entry: &str,
     ) -> io::Result<ArchiveAssetReadPlan> {
+        self.prepare_archive_binary_read(
+            archive,
+            entry,
+            crate::ziptext::MAX_ENTRY,
+            "画像サイズが大きすぎます",
+            false,
+        )
+    }
+
+    pub fn prepare_archive_office_read(
+        &mut self,
+        archive: &Path,
+        entry: &str,
+    ) -> io::Result<ArchiveAssetReadPlan> {
+        let allow_fallback = self
+            .archive_port
+            .supports_legacy_zip_fallback(&classification_path(
+                archive,
+                self.open_as_for_path(archive),
+            ));
+        self.prepare_archive_binary_read(
+            archive,
+            entry,
+            crate::office_preview::MAX_OFFICE_FILE_BYTES as usize,
+            "Office文書のサイズ上限を超えています",
+            allow_fallback,
+        )
+    }
+
+    fn prepare_archive_binary_read(
+        &mut self,
+        archive: &Path,
+        entry: &str,
+        max_bytes: usize,
+        size_error_label: &'static str,
+        allow_legacy_zip_fallback: bool,
+    ) -> io::Result<ArchiveAssetReadPlan> {
         let Target::Archive { path, .. } = &self.source.target else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -924,6 +983,9 @@ impl Doc {
             archive_port: Arc::clone(&self.archive_port),
             asset_is_pdf: is_pdf_classified_path(Path::new(entry), self.entry_open_as),
             prepared_bytes,
+            max_bytes,
+            size_error_label,
+            allow_legacy_zip_fallback,
         })
     }
 
@@ -1173,11 +1235,7 @@ impl Doc {
             }
         }
 
-        let o = if let Some(progress) = progress {
-            fileio::open_buffer_with_progress(path, progress)?
-        } else {
-            fileio::open_buffer(path)?
-        };
+        let o = fileio::open_buffer_with_classification(path, &classified_path, progress)?;
         let is_binary = opened_is_binary(&o, path, open_as);
         let source = if let Some(entries) = o.entries {
             DocumentSource {
@@ -1225,7 +1283,8 @@ impl Doc {
                 "この文書は文字コードを指定して再読込できません",
             )
         })?;
-        let o = fileio::open_buffer_as(&path, enc)?;
+        let classified = classification_path(&path, self.open_as);
+        let o = fileio::open_buffer_as_with_classification(&path, &classified, enc, None)?;
         self.adopt_opened(path, o)
     }
 
@@ -1342,7 +1401,8 @@ impl Doc {
         let path = self.source.path().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "マージ対象のファイルがありません")
         })?;
-        let opened = fileio::open_buffer(path)?;
+        let classified = classification_path(path, self.open_as);
+        let opened = fileio::open_buffer_with_classification(path, &classified, None)?;
         let Some(stamp) = opened.stamp else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "この文書はマージできません"));
         };
@@ -1366,7 +1426,8 @@ impl Doc {
                 "この文書は再読込できません",
             )
         })?;
-        let o = fileio::open_buffer(&path)?;
+        let classified = classification_path(&path, self.open_as);
+        let o = fileio::open_buffer_with_classification(&path, &classified, None)?;
         if o.entries.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1389,7 +1450,8 @@ impl Doc {
         let Some(path) = path else {
             return self.info(display_path);
         };
-        let opened = fileio::open_buffer(&path)?;
+        let classified = classification_path(&path, self.open_as);
+        let opened = fileio::open_buffer_with_classification(&path, &classified, None)?;
         let stamp = opened.stamp.ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "外部変更を基準にできません")
         })?;
@@ -1717,7 +1779,11 @@ impl Doc {
                 entry_open_as.and_then(OpenAs::extension),
             ),
         };
-        if known_image {
+        let known_office = crate::document_source::is_office_with_extension(
+            Path::new(entry),
+            entry_open_as.and_then(OpenAs::extension),
+        );
+        if known_image || known_office {
             if let Some(bytes) = load_preview_cache(
                 cache,
                 cache_key.as_deref(),
@@ -1761,6 +1827,26 @@ impl Doc {
                 // テスト用の最小 ZIP や一部の古い ZIP は CRC 情報が厳密でないことがある。
                 // 7z で読めない場合だけ既存の軽量パーサへ戻し、通常の ZIP 互換性を保つ。
                 let raw = read_archive_file_with_limit(archive, fileio::MAX_ARCHIVE_BYTES)?;
+                if known_office {
+                    let bytes = crate::ziptext::read_raw_entry_with_limit(
+                        &raw,
+                        entry,
+                        crate::office_preview::MAX_OFFICE_FILE_BYTES as usize,
+                    )
+                    .map_err(|_| error)?;
+                    save_preview_cache(
+                        cache,
+                        cache_key.as_deref(),
+                        fingerprint.as_deref(),
+                        &bytes,
+                    );
+                    self.archive_asset = Some(CachedArchiveAsset {
+                        archive: archive.to_path_buf(),
+                        entry: entry.to_string(),
+                        bytes,
+                    });
+                    return Ok((String::new(), None, true, entry_open_as));
+                }
                 let decoded = crate::archive::decode_one_entry(&raw, entry).ok_or(error)?;
                 let text = decoded.text;
                 let is_binary = decoded.is_binary;
@@ -1789,7 +1875,7 @@ impl Doc {
         } else {
             is_binary_image_path(Path::new(entry))
         };
-        if image_path {
+        if image_path || known_office {
             save_preview_cache(
                 cache,
                 cache_key.as_deref(),
@@ -5412,9 +5498,9 @@ mod tests {
 
     // Feature: アーカイブ形式を指定して開く
     // Scenario: 別拡張子のZIPデータを通常のアーカイブと同じく遅延展開する
-    // Given: ZIPデータを持つ`archive.bin`と`book.bin`がある
-    // When: 一方をzip、もう一方をxlsxとして開く
-    // Then: 実パスを保ち、どちらも未展開のアーカイブとして返す
+    // Given: ZIPデータを持つ`archive.bin`がある
+    // When: zipとして開く
+    // Then: 実パスを保ち、未展開のアーカイブとして返す
     #[test]
     fn explicit_archive_formats_use_the_normal_lazy_archive_path() {
         let root = std::env::temp_dir().join(format!(
@@ -5425,26 +5511,71 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let bytes = crate::ziptext::build_stored_zip(&[("memo.txt", b"hello")]);
         let zip_path = root.join("archive.bin");
-        let xlsx_path = root.join("book.bin");
         std::fs::write(&zip_path, &bytes).unwrap();
-        std::fs::write(&xlsx_path, &bytes).unwrap();
 
         let zip = Doc::open_as(&zip_path, OpenAs::Zip).unwrap();
         let zip_info = zip.info(zip_path.to_string_lossy().into_owned()).unwrap();
-        let xlsx = Doc::open_as(&xlsx_path, OpenAs::Xlsx).unwrap();
-        let xlsx_info = xlsx.info(xlsx_path.to_string_lossy().into_owned()).unwrap();
 
         assert_eq!(zip_info.kind, DocKind::Archive);
         assert_eq!(zip_info.entries, None);
         assert_eq!(zip_info.effective_extension.as_deref(), Some("zip"));
-        assert_eq!(xlsx_info.kind, DocKind::Archive);
-        assert_eq!(xlsx_info.entries, None);
-        assert_eq!(xlsx_info.effective_extension.as_deref(), Some("xlsx"));
         assert_eq!(zip.display_path(), Some(zip_path.as_path()));
-        assert_eq!(xlsx.display_path(), Some(xlsx_path.as_path()));
 
         drop(zip);
-        drop(xlsx);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // Feature: Office拡張子の単一バイナリ文書オープン
+    // Scenario: Office形式の実ファイルと形式指定オープンはアーカイブ展開せず閲覧専用バイナリとして開く
+    // Given: ZIPシグネチャを持つ`.docx`/`.xlsx`/`.pptx`ファイルと`book.bin`がある
+    // When: 通常オープン・`OpenAs::Xlsx`・`OpenAs::Docx`・`OpenAs::Pptx`で開く
+    // Then: `DocKind::Text`・`is_binary=true`・`view_only=true`の単一文書として開き、`OpenAs::Zip`時はアーカイブ展開できる
+    #[test]
+    fn office_files_open_as_single_view_only_documents_and_zip_open_as_still_expands() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad_office_single_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let bytes = crate::ziptext::build_stored_zip(&[("word/document.xml", b"<w:document/>")]);
+
+        for ext in ["docx", "docm", "xlsx", "xlsm", "pptx", "pptm"] {
+            let path = root.join(format!("sample.{ext}"));
+            std::fs::write(&path, &bytes).unwrap();
+            let mut doc = Doc::open(&path).unwrap();
+            let info = doc.info(path.to_string_lossy().into_owned()).unwrap();
+            assert_eq!(info.kind, DocKind::Text, "ext={ext}");
+            assert!(info.is_binary, "ext={ext}");
+            assert!(info.view_only, "ext={ext}");
+            assert_eq!(info.entries, None, "ext={ext}");
+            // 外部更新後の reload_from_disk でもアーカイブ誤判定されない
+            let reloaded = doc.reload_from_disk().unwrap();
+            assert_eq!(reloaded.kind, DocKind::Text, "reload ext={ext}");
+            assert!(reloaded.is_binary, "reload ext={ext}");
+        }
+
+        let xlsx_path = root.join("sample.xlsx");
+        let as_zip = Doc::open_as(&xlsx_path, OpenAs::Zip).unwrap();
+        let zip_info = as_zip.info(xlsx_path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(zip_info.kind, DocKind::Archive);
+        drop(as_zip);
+
+        let bin_path = root.join("book.bin");
+        std::fs::write(&bin_path, &bytes).unwrap();
+        for (open_as, expected_ext) in [
+            (OpenAs::Docx, "docx"),
+            (OpenAs::Xlsx, "xlsx"),
+            (OpenAs::Pptx, "pptx"),
+        ] {
+            let doc = Doc::open_as(&bin_path, open_as).unwrap();
+            let info = doc.info(bin_path.to_string_lossy().into_owned()).unwrap();
+            assert_eq!(info.kind, DocKind::Text);
+            assert!(info.is_binary);
+            assert!(info.view_only);
+            assert_eq!(info.effective_extension.as_deref(), Some(expected_ext));
+        }
+
         std::fs::remove_dir_all(root).unwrap();
     }
 

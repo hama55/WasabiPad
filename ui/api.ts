@@ -28,6 +28,24 @@ import type { ViewerSelection } from "./generated/ViewerSelection";
 import type { SqliteCell } from "./generated/SqliteCell";
 import type { SqliteObject } from "./generated/SqliteObject";
 import type { SqlitePreview } from "./generated/SqlitePreview";
+import type { ExcelCell } from "./generated/ExcelCell";
+import type { ExcelMergeRange } from "./generated/ExcelMergeRange";
+import type { ExcelRow } from "./generated/ExcelRow";
+import type { ExcelSheetMeta } from "./generated/ExcelSheetMeta";
+import type { ExcelSheetVisibility } from "./generated/ExcelSheetVisibility";
+import type { OfficeBlock } from "./generated/OfficeBlock";
+import type { OfficeContent } from "./generated/OfficeContent";
+import type { OfficeExcelSheetChunk } from "./generated/OfficeExcelSheetChunk";
+import type { OfficeExcelWorkbook } from "./generated/OfficeExcelWorkbook";
+import type { OfficeKind } from "./generated/OfficeKind";
+import type { OfficeNoteItem } from "./generated/OfficeNoteItem";
+import type { OfficePowerPointPresentation } from "./generated/OfficePowerPointPresentation";
+import type { OfficePreview } from "./generated/OfficePreview";
+import type { OfficeSlide } from "./generated/OfficeSlide";
+import type { OfficeTableCell } from "./generated/OfficeTableCell";
+import type { OfficeTableRow } from "./generated/OfficeTableRow";
+import type { OfficeTextRun } from "./generated/OfficeTextRun";
+import type { OfficeWordDocument } from "./generated/OfficeWordDocument";
 import type { GitHistory } from "./generated/GitHistory";
 import type { GitBranch } from "./generated/GitBranch";
 import type { GitChangedFile } from "./generated/GitChangedFile";
@@ -71,6 +89,24 @@ export type {
   SqliteCell,
   SqliteObject,
   SqlitePreview,
+  ExcelCell,
+  ExcelMergeRange,
+  ExcelRow,
+  ExcelSheetMeta,
+  ExcelSheetVisibility,
+  OfficeBlock,
+  OfficeContent,
+  OfficeExcelSheetChunk,
+  OfficeExcelWorkbook,
+  OfficeKind,
+  OfficeNoteItem,
+  OfficePowerPointPresentation,
+  OfficePreview,
+  OfficeSlide,
+  OfficeTableCell,
+  OfficeTableRow,
+  OfficeTextRun,
+  OfficeWordDocument,
   GitHistory,
   GitBranch,
   GitChangedFile,
@@ -380,6 +416,42 @@ export const readSqlitePreview = (
   includeMetadata,
   querySql: querySql ?? null,
 });
+
+export const readOfficePreview = (
+  path: string | null,
+  archivePath: string | null,
+  archiveEntry: string | null,
+  effectiveExtension: string | null,
+  cacheDirectory: string | null = null,
+) => invoke<OfficePreview>(IPC_COMMANDS.readOfficePreview, {
+  path,
+  archivePath,
+  archiveEntry,
+  effectiveExtension,
+  cacheDirectory,
+});
+
+export const readOfficeSheetRange = (
+  sessionId: string,
+  sheetIndex: number,
+  rowStart: number,
+  rowCount: number,
+  colStart: number,
+  colCount: number,
+) => invoke<OfficeExcelSheetChunk>(IPC_COMMANDS.readOfficeSheetRange, {
+  sessionId,
+  sheetIndex,
+  rowStart,
+  rowCount,
+  colStart,
+  colCount,
+});
+
+export const readOfficeMedia = (sessionId: string, mediaId: string) =>
+  invoke<ArrayBuffer>(IPC_COMMANDS.readOfficeMedia, { sessionId, mediaId });
+
+export const releaseOfficeSession = (sessionId: string) =>
+  invoke<void>(IPC_COMMANDS.releaseOfficeSession, { sessionId });
 
 export const registerHtmlPreview = (id: string, html: string, sourcePath: string | null) =>
   invoke<void>(IPC_COMMANDS.registerHtmlPreview, { id, html, sourcePath });

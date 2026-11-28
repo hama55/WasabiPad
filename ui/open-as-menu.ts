@@ -20,13 +20,18 @@ export function createOpenAsMenu(
   });
 
   const viewerItems = Object.values(VIEWER_FORMATS)
-    .filter((format) => format.openAs !== undefined)
-    .sort((left, right) => left.openAs!.order - right.openAs!.order)
-    .map((format) => openAsItem(format.extensions[0], format.openAs!.id, format.iconClass));
+    .flatMap((format) => (format.openAs ?? []).map((entry) => ({
+      order: entry.order,
+      label: entry.label ?? format.extensions[0],
+      id: entry.id,
+      iconClass: format.iconClass,
+    })))
+    .sort((left, right) => left.order - right.order)
+    .map((entry) => openAsItem(entry.label, entry.id, entry.iconClass));
   const imageItems = IMAGE_FORMATS.map((extension) =>
     openAsItem(`.${extension}`, extension, MENU_ICON.image));
   const archiveItems = ARCHIVE_FORMATS.map((format) =>
-    openAsItem(`.${format}`, format, format === "xlsx" || format === "xls" ? MENU_ICON.csv : MENU_ICON.more));
+    openAsItem(`.${format}`, format, format === "xls" ? MENU_ICON.csv : MENU_ICON.more));
 
   return {
     label: MENU_LABELS.openWithFormat,

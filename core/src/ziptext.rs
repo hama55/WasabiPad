@@ -122,17 +122,26 @@ pub fn list_dir(root: &std::path::Path) -> Option<Vec<(String, std::path::PathBu
 }
 
 // 中央ディレクトリの1エントリのメタ情報 (本文はまだ読まない)
-struct CdEntry {
-    name: String,
-    method: u16,
-    flags: u16,
-    comp: usize,
-    uncomp: usize,
-    loff: usize,
+pub(crate) struct ZipEntryMeta {
+    pub(crate) name: String,
+    pub(crate) method: u16,
+    pub(crate) flags: u16,
+    pub(crate) comp: usize,
+    pub(crate) uncomp: usize,
+    pub(crate) loff: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ZipExtractError {
+    NotFound,
+    Encrypted,
+    TooLarge { reported: usize },
+    UnsupportedMethod(u16),
+    Corrupt,
 }
 
 // 中央ディレクトリを走査してメタ情報だけを集める (本文の展開はしない = 安価)
-fn central_dir(bytes: &[u8]) -> Option<Vec<CdEntry>> {
+pub(crate) fn parse_central_dir(bytes: &[u8]) -> Option<Vec<ZipEntryMeta>> {
     if !bytes.starts_with(b"PK\x03\x04") {
         return None;
     }
@@ -157,7 +166,7 @@ fn central_dir(bytes: &[u8]) -> Option<Vec<CdEntry>> {
         if name.ends_with('/') {
             continue; // ディレクトリ
         }
-        out.push(CdEntry { name, method, flags, comp, uncomp, loff });
+        out.push(ZipEntryMeta { name, method, flags, comp, uncomp, loff });
     }
     if out.is_empty() {
         return None;
@@ -165,58 +174,107 @@ fn central_dir(bytes: &[u8]) -> Option<Vec<CdEntry>> {
     Some(out)
 }
 
-// 1エントリぶんの本文を展開してテキスト化する
-fn decode_cd_entry(bytes: &[u8], e: &CdEntry) -> Option<(String, bool)> {
-    let nl = u16le(bytes, e.loff.checked_add(26)?)? as usize;
-    let xl = u16le(bytes, e.loff.checked_add(28)?)? as usize;
+pub(crate) fn extract_raw_entry_with_limit(
+    bytes: &[u8],
+    e: &ZipEntryMeta,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ZipExtractError> {
+    let nl = u16le(bytes, e.loff.checked_add(26).ok_or(ZipExtractError::Corrupt)?)
+        .ok_or(ZipExtractError::Corrupt)? as usize;
+    let xl = u16le(bytes, e.loff.checked_add(28).ok_or(ZipExtractError::Corrupt)?)
+        .ok_or(ZipExtractError::Corrupt)? as usize;
     let data_at = e
         .loff
-        .checked_add(30)?
-        .checked_add(nl)?
-        .checked_add(xl)?;
-    let data_end = data_at.checked_add(e.comp)?;
-    let data = bytes.get(data_at..data_end)?;
+        .checked_add(30)
+        .and_then(|v| v.checked_add(nl))
+        .and_then(|v| v.checked_add(xl))
+        .ok_or(ZipExtractError::Corrupt)?;
+    let data_end = data_at.checked_add(e.comp).ok_or(ZipExtractError::Corrupt)?;
+    let data = bytes.get(data_at..data_end).ok_or(ZipExtractError::Corrupt)?;
 
-    Some(if e.flags & 1 != 0 {
-        ("(暗号化エントリ)".to_string(), false)
-    } else if e.uncomp > MAX_ENTRY || (e.method == 0 && e.comp > MAX_ENTRY) {
+    if e.flags & 1 != 0 {
+        return Err(ZipExtractError::Encrypted);
+    }
+    if e.uncomp > max_bytes || (e.method == 0 && e.comp > max_bytes) {
         let reported = if e.method == 0 { e.comp.max(e.uncomp) } else { e.uncomp };
-        (
+        return Err(ZipExtractError::TooLarge { reported });
+    }
+    match e.method {
+        0 => Ok(data.to_vec()),
+        8 => {
+            let limit = if e.uncomp > 0 {
+                e.uncomp.min(max_bytes)
+            } else {
+                max_bytes
+            };
+            miniz_oxide::inflate::decompress_to_vec_with_limit(data, limit).map_err(|err| {
+                match err.status {
+                    miniz_oxide::inflate::TINFLStatus::HasMoreOutput => ZipExtractError::TooLarge {
+                        reported: max_bytes.saturating_add(1),
+                    },
+                    _ => ZipExtractError::Corrupt,
+                }
+            })
+        }
+        other => Err(ZipExtractError::UnsupportedMethod(other)),
+    }
+}
+
+pub(crate) fn read_raw_entry_with_limit(
+    bytes: &[u8],
+    target: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ZipExtractError> {
+    let entries = parse_central_dir(bytes).ok_or(ZipExtractError::Corrupt)?;
+    let entry = entries
+        .into_iter()
+        .find(|e| e.name == target)
+        .ok_or(ZipExtractError::NotFound)?;
+    extract_raw_entry_with_limit(bytes, &entry, max_bytes)
+}
+
+// 1エントリぶんの本文を展開してテキスト化する
+fn decode_cd_entry(bytes: &[u8], e: &ZipEntryMeta) -> Option<(String, bool)> {
+    match extract_raw_entry_with_limit(bytes, e, MAX_ENTRY) {
+        Ok(v) => Some(decode_entry_text(&e.name, &v)),
+        Err(ZipExtractError::Encrypted) => Some(("(暗号化エントリ)".to_string(), false)),
+        Err(ZipExtractError::TooLarge { reported }) => Some((
             format!(
                 "(サイズ超過のためスキップ: {})",
                 crate::protocol::format_byte_size(reported as u64)
             ),
             false,
-        )
-    } else {
-        let raw = match e.method {
-            0 => Some(data.to_vec()),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, e.uncomp.max(1)).ok(),
-            _ => None,
-        };
-        match raw {
-            None => (format!("(未対応の圧縮方式: method {})", e.method), false),
-            Some(v) => decode_entry_text(&e.name, &v),
+        )),
+        Err(ZipExtractError::UnsupportedMethod(method)) => {
+            Some((format!("(未対応の圧縮方式: method {method})"), false))
         }
-    })
+        Err(ZipExtractError::Corrupt) => {
+            if e.method == 8 {
+                Some((format!("(未対応の圧縮方式: method {})", e.method), false))
+            } else {
+                None
+            }
+        }
+        Err(ZipExtractError::NotFound) => None,
+    }
 }
 
 // エントリ名の一覧だけを返す (展開しない = 安価。ツリーの遅延展開用)
 pub fn list_names(bytes: &[u8]) -> Option<Vec<String>> {
-    let mut names: Vec<String> = central_dir(bytes)?.into_iter().map(|e| e.name).collect();
+    let mut names: Vec<String> = parse_central_dir(bytes)?.into_iter().map(|e| e.name).collect();
     names.sort();
     Some(names)
 }
 
 // 指定した1エントリだけを展開してテキスト化する (選択時の遅延展開用)
 pub fn decode_one_entry(bytes: &[u8], target: &str) -> Option<Entry> {
-    let e = central_dir(bytes)?.into_iter().find(|e| e.name == target)?;
+    let e = parse_central_dir(bytes)?.into_iter().find(|e| e.name == target)?;
     let (text, is_binary) = decode_cd_entry(bytes, &e)?;
     Some(Entry { name: e.name, text, is_binary })
 }
 
 pub fn parse(bytes: &[u8]) -> Option<Vec<Entry>> {
-    let cd = central_dir(bytes)?;
+    let cd = parse_central_dir(bytes)?;
     let mut entries = Vec::new();
     let mut total_out = 0usize;
     for e in &cd {
@@ -364,7 +422,7 @@ mod tests {
         let payload_len = MAX_ENTRY + 1;
         let mut bytes = vec![0u8; header_len + payload_len];
         bytes[0..4].copy_from_slice(&0x0403_4B50u32.to_le_bytes());
-        let entry = CdEntry {
+        let entry = ZipEntryMeta {
             name: "big.txt".to_string(),
             method: 0,
             flags: 0,

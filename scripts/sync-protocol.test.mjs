@@ -84,6 +84,23 @@ describe("Feature: protocol schema validation and IPC enum key parity", () => {
       .toThrow("Protocol encodingLabels keys");
   });
 
+  // Given: officeFormats が欠落・空配列・archiveFormats と重複している
+  // When: プロトコル定義を検証する
+  // Then: 不正設定エラーで失敗する
+  it("Scenario: rejects invalid or overlapping officeFormats", () => {
+    const missing = validProtocol();
+    delete missing.officeFormats;
+    expect(() => validateProtocol(missing)).toThrow("officeFormats設定が不正です");
+
+    const emptyWord = validProtocol();
+    emptyWord.officeFormats.word = [];
+    expect(() => validateProtocol(emptyWord)).toThrow("officeFormats.word設定が不正です");
+
+    const overlap = validProtocol();
+    overlap.officeFormats.excel = ["xlsx", "zip"];
+    expect(() => validateProtocol(overlap)).toThrow("officeFormatsの拡張子が重複しています");
+  });
+
   // Given: eolLabels のキー集合が Rust の Eol と一致しない
   // When: IPC 契約のラベルキー突合を実行する
   // Then: 欠落でも余剰でも不一致エラーで失敗する

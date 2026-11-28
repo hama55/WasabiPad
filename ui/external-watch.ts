@@ -34,9 +34,10 @@ export type ExternalWatchApi = Pick<
 export function canPollExternalDocument(
   session: Pick<DocumentSession, "archivePath" | "archiveEntry" | "displayPath" | "savePath" | "selectedRelPath" | "effectiveExtension">,
 ): boolean {
+  const format = viewerFormatForPath(classificationPathOf(session));
   return session.savePath !== null || (
     session.archivePath === null
-    && isAssetViewerFormat(viewerFormatForPath(classificationPathOf(session)))
+    && (isAssetViewerFormat(format) || format === "office")
   );
 }
 

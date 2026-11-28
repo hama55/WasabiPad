@@ -16,6 +16,7 @@ export const MENU_ICON = {
   pdf: "menu-icon-pdf",
   html: "menu-icon-html",
   sqlite: "menu-icon-sqlite",
+  office: "menu-icon-office",
   external: "menu-icon-external",
   newTab: "menu-icon-new-tab",
   newWindow: "menu-icon-new-window",

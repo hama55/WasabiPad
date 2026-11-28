@@ -8,6 +8,8 @@ import {
   IMAGE_FORMATS,
   IMAGE_MIME_TYPES,
   isArchiveFormat,
+  isOfficeExtension,
+  OFFICE_EXTENSIONS,
   PASSWORD_ERROR_MARKER,
 } from "./generated/Protocol";
 
@@ -40,7 +42,10 @@ describe("Feature: 共有プロトコル定数", () => {
   // When: アーカイブ形式とイベント名を取得する
   // Then: 対応形式と5イベントを一つの生成物から取得できる
   it("Scenario: アーカイブ形式とイベント名を共有正本から取得する", () => {
-    expect(ARCHIVE_FORMATS).toEqual(["zip", "7z", "xlsx", "xls"]);
+    expect(ARCHIVE_FORMATS).toEqual(["zip", "7z", "xls"]);
+    expect(OFFICE_EXTENSIONS).toEqual(["docx", "docm", "xlsx", "xlsm", "pptx", "pptm"]);
+    expect(isOfficeExtension("XLSX")).toBe(true);
+    expect(isOfficeExtension("xls")).toBe(false);
     expect(IMAGE_FORMATS).toEqual(["svg", "png", "jpg", "gif", "webp", "bmp", "ico", "avif", "apng"]);
     expect(EVENT_NAMES).toEqual({
       externalWindowRequest: "external-window-request",

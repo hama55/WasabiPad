@@ -23,7 +23,9 @@ pub enum OpenAs {
     Zip,
     #[serde(rename = "7z")]
     SevenZip,
+    Docx,
     Xlsx,
+    Pptx,
     Xls,
     #[serde(rename = "image-auto")]
     ImageAuto,
@@ -48,7 +50,9 @@ impl OpenAs {
             Self::Apng => Some("apng"),
             Self::Zip => Some("zip"),
             Self::SevenZip => Some("7z"),
+            Self::Docx => Some("docx"),
             Self::Xlsx => Some("xlsx"),
+            Self::Pptx => Some("pptx"),
             Self::Xls => Some("xls"),
             Self::ImageAuto => None,
         }

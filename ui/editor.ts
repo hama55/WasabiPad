@@ -1814,7 +1814,7 @@ export class VirtualEditor {
   ) {
     await this.liveViewers.cancelPendingOpen();
     if (isCurrentRequest && !isCurrentRequest()) return null;
-    if (format === "sqlite" || format === "video" || format === "git") {
+    if (format === "sqlite" || format === "video" || format === "git" || format === "office") {
       const opened = isCurrentRequest
         ? await this.openViewer(format, "", null, sqliteHeaderChecked, undefined, isCurrentRequest)
         : await this.openViewer(format, "", null, sqliteHeaderChecked);

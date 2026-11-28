@@ -179,6 +179,7 @@ describe("Feature: preview layout", () => {
   it("Scenario: SQLite・動画プレビューの再表示ではpayloadを再送しない", () => {
     expect(shouldResendPreviewOnRestore("sqlite")).toBe(false);
     expect(shouldResendPreviewOnRestore("video")).toBe(false);
+    expect(shouldResendPreviewOnRestore("office")).toBe(false);
     expect(shouldResendPreviewOnRestore("markdown")).toBe(true);
     expect(shouldResendPreviewOnRestore(null)).toBe(true);
   });

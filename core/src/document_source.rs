@@ -78,7 +78,12 @@ impl DocumentSource {
                 editable_entry: None,
                 ..
             }
-        ) || matches!(&self.target, Target::File { path, .. } if is_binary_image_with_extension(path, effective_extension))
+        ) || matches!(
+            &self.target,
+            Target::File { path, .. }
+                if is_binary_image_with_extension(path, effective_extension)
+                    || is_office_with_extension(path, effective_extension)
+        )
     }
 
     #[cfg(test)]
@@ -136,4 +141,10 @@ pub(crate) fn is_binary_image_with_extension(path: &Path, effective_extension: O
     effective_extension
         .or_else(|| path.extension().and_then(|ext| ext.to_str()))
         .is_some_and(|ext| !ext.eq_ignore_ascii_case("svg") && protocol::is_image_extension(ext))
+}
+
+pub(crate) fn is_office_with_extension(path: &Path, effective_extension: Option<&str>) -> bool {
+    effective_extension
+        .or_else(|| path.extension().and_then(|ext| ext.to_str()))
+        .is_some_and(protocol::is_office_extension)
 }

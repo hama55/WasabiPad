@@ -4158,6 +4158,7 @@ dependencies = [
  "ignore",
  "memchr",
  "miniz_oxide",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",

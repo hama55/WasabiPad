@@ -1,7 +1,13 @@
 import type { OpenAs, ViewerFormat } from "./api";
 import { IMAGE_MIME_TYPES } from "./image-formats";
-import { VIDEO_EXTENSIONS } from "./generated/Protocol";
+import { OFFICE_EXTENSIONS, VIDEO_EXTENSIONS } from "./generated/Protocol";
 import { MENU_ICON, type MenuIconClass } from "./menu-icons";
+
+export interface ViewerFormatOpenAsEntry {
+  readonly id: OpenAs;
+  readonly order: number;
+  readonly label?: string;
+}
 
 export interface ViewerFormatSpec {
   readonly id: ViewerFormat;
@@ -13,7 +19,7 @@ export interface ViewerFormatSpec {
   readonly supportsDelimiter: boolean;
   readonly supportsChart: boolean;
   readonly supportsDefaultBrowser: boolean;
-  readonly openAs?: { readonly id: OpenAs; readonly order: number };
+  readonly openAs?: readonly ViewerFormatOpenAsEntry[];
 }
 
 export type ViewerRenderer = (text: string) => void | Promise<void>;
@@ -30,7 +36,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     supportsDelimiter: true,
     supportsChart: true,
     supportsDefaultBrowser: false,
-    openAs: { id: "csv", order: 1 },
+    openAs: [{ id: "csv", order: 1 }],
   },
   markdown: {
     id: "markdown",
@@ -42,7 +48,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     supportsDelimiter: false,
     supportsChart: false,
     supportsDefaultBrowser: false,
-    openAs: { id: "md", order: 0 },
+    openAs: [{ id: "md", order: 0 }],
   },
   image: {
     id: "image",
@@ -65,7 +71,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     supportsDelimiter: false,
     supportsChart: false,
     supportsDefaultBrowser: false,
-    openAs: { id: "pdf", order: 3 },
+    openAs: [{ id: "pdf", order: 3 }],
   },
   html: {
     id: "html",
@@ -77,7 +83,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     supportsDelimiter: false,
     supportsChart: false,
     supportsDefaultBrowser: true,
-    openAs: { id: "html", order: 2 },
+    openAs: [{ id: "html", order: 2 }],
   },
   sqlite: {
     id: "sqlite",
@@ -101,8 +107,24 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     supportsChart: false,
     supportsDefaultBrowser: false,
   },
+  office: {
+    id: "office",
+    label: "Officeビュー",
+    title: "Office",
+    previewOrder: 7,
+    iconClass: MENU_ICON.office,
+    extensions: OFFICE_EXTENSIONS.map((extension) => `.${extension}`),
+    supportsDelimiter: false,
+    supportsChart: false,
+    supportsDefaultBrowser: false,
+    openAs: [
+      { id: "docx", order: 4, label: ".docx" },
+      { id: "xlsx", order: 5, label: ".xlsx" },
+      { id: "pptx", order: 6, label: ".pptx" },
+    ],
+  },
   git: {
-    id: "git", label: "Git履歴", title: "Git履歴", previewOrder: 7,
+    id: "git", label: "Git履歴", title: "Git履歴", previewOrder: 8,
     iconClass: MENU_ICON.expandFolder, extensions: [],
     supportsDelimiter: false, supportsChart: false, supportsDefaultBrowser: false,
   },
@@ -169,7 +191,7 @@ export function sourcePathForViewer(
   savePath: string | null,
   displayPath: string,
 ): string | null {
-  return savePath ?? (isAssetViewerFormat(format) || format === "sqlite" ? displayPath : null);
+  return savePath ?? (isAssetViewerFormat(format) || format === "sqlite" || format === "office" ? displayPath : null);
 }
 
 export function canRenderViewerFormat(format: ViewerFormat, sourcePath: string | null, archiveSource = false): boolean {
@@ -180,6 +202,7 @@ export function canRenderViewerFormat(format: ViewerFormat, sourcePath: string |
   const sourceFormat = sourcePath ? viewerFormatForPath(sourcePath) : null;
   if (sourceFormat === "sqlite") return format === "sqlite";
   if (format === "sqlite") return false;
+  if (sourceFormat === "office" || format === "office") return sourceFormat === "office" && format === "office";
   if (isAssetViewerFormat(format)) return sourceFormat === format;
   return !isAssetViewerFormat(sourceFormat);
 }

@@ -166,8 +166,8 @@ describe("Feature: FolderActions", () => {
       .find((item) => item.textContent?.includes("形式を指定して開く"))!.click();
     expect([...dropdown.querySelectorAll<HTMLElement>(".dd-submenu .dd-label")]
       .map((label) => label.textContent)).toEqual([
-        ".txt", ".md", ".csv", ".html", ".pdf", "画像 ▸",
-        ".zip", ".7z", ".xlsx", ".xls",
+        ".txt", ".md", ".csv", ".html", ".pdf", ".docx", ".xlsx", ".pptx", "画像 ▸",
+        ".zip", ".7z", ".xls",
       ]);
     [...dropdown.querySelectorAll<HTMLElement>(".dd-submenu .dd-item")]
       .find((item) => item.textContent === "画像 ▸")!.click();

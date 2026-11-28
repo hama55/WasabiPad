@@ -35,6 +35,24 @@ export function validateProtocol(source) {
   assertNonEmptyString(source.archiveEntrySeparator, "archiveEntrySeparator");
   assertNonEmptyString(source.passwordErrorMarker, "passwordErrorMarker");
   assertNonEmptyStringArray(source.archiveFormats, "archiveFormats");
+  const officeFormats = source.officeFormats;
+  if (!officeFormats || typeof officeFormats !== "object" || Array.isArray(officeFormats)) {
+    throw new Error("officeFormats設定が不正です");
+  }
+  for (const kind of ["word", "excel", "powerpoint"]) {
+    assertNonEmptyStringArray(officeFormats[kind], `officeFormats.${kind}`);
+  }
+  const archiveSet = new Set(source.archiveFormats.map((ext) => ext.toLowerCase()));
+  const officeSeen = new Set();
+  for (const kind of ["word", "excel", "powerpoint"]) {
+    for (const ext of officeFormats[kind]) {
+      const normalized = ext.toLowerCase();
+      if (archiveSet.has(normalized) || officeSeen.has(normalized)) {
+        throw new Error(`officeFormatsの拡張子が重複しています: ${ext}`);
+      }
+      officeSeen.add(normalized);
+    }
+  }
   assertNonEmptyStringArray(source.videoExtensions, "videoExtensions");
   assertNonEmptyStringRecord(source.events, "events");
   assertNonEmptyStringRecord(source.encodingLabels, "encodingLabels");
@@ -181,14 +199,23 @@ export function syncProtocol() {
       `    ${JSON.stringify(mimeType)} => Some(${JSON.stringify(canonicalExtension ?? extensions[0])}),`))
     .join("\n");
 
+  const officeExtensions = [
+    ...source.officeFormats.word,
+    ...source.officeFormats.excel,
+    ...source.officeFormats.powerpoint,
+  ];
   const ts = [
     "// This file was generated from shared/protocol.json by scripts/sync-protocol.mjs.",
     `export const ARCHIVE_ENTRY_SEPARATOR = ${JSON.stringify(source.archiveEntrySeparator)} as const;`,
     `export const PASSWORD_ERROR_MARKER = ${JSON.stringify(source.passwordErrorMarker)} as const;`,
     `export const ARCHIVE_FORMATS = ${JSON.stringify(source.archiveFormats)} as const;`,
+    `export const OFFICE_EXTENSIONS = ${JSON.stringify(officeExtensions)} as const;`,
     `export const VIDEO_EXTENSIONS = ${JSON.stringify(source.videoExtensions)} as const;`,
     "export function isArchiveFormat(value: string | null | undefined): value is (typeof ARCHIVE_FORMATS)[number] {",
     "  return typeof value === \"string\" && ARCHIVE_FORMATS.some((format) => format === value.toLowerCase());",
+    "}",
+    "export function isOfficeExtension(value: string | null | undefined): value is (typeof OFFICE_EXTENSIONS)[number] {",
+    "  return typeof value === \"string\" && OFFICE_EXTENSIONS.some((format) => format === value.toLowerCase());",
     "}",
     `export const EVENT_NAMES = ${JSON.stringify(source.events, null, 2)} as const;`,
     `export const IMAGE_FORMATS = ${JSON.stringify(imageFormats)} as const;`,
@@ -213,6 +240,22 @@ export function syncProtocol() {
     "",
     "pub(crate) fn is_archive_extension(extension: &str) -> bool {",
     `    matches!(extension.to_ascii_lowercase().as_str(), ${source.archiveFormats.map((value) => JSON.stringify(value)).join(" | ")})`,
+    "}",
+    "",
+    "pub(crate) fn is_word_extension(extension: &str) -> bool {",
+    `    matches!(extension.to_ascii_lowercase().as_str(), ${source.officeFormats.word.map((value) => JSON.stringify(value)).join(" | ")})`,
+    "}",
+    "",
+    "pub(crate) fn is_excel_extension(extension: &str) -> bool {",
+    `    matches!(extension.to_ascii_lowercase().as_str(), ${source.officeFormats.excel.map((value) => JSON.stringify(value)).join(" | ")})`,
+    "}",
+    "",
+    "pub(crate) fn is_powerpoint_extension(extension: &str) -> bool {",
+    `    matches!(extension.to_ascii_lowercase().as_str(), ${source.officeFormats.powerpoint.map((value) => JSON.stringify(value)).join(" | ")})`,
+    "}",
+    "",
+    "pub(crate) fn is_office_extension(extension: &str) -> bool {",
+    "    is_word_extension(extension) || is_excel_extension(extension) || is_powerpoint_extension(extension)",
     "}",
     "",
     "pub(crate) fn is_image_extension(extension: &str) -> bool {",

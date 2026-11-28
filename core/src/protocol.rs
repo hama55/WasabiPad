@@ -7,7 +7,23 @@ pub const EVENT_DOCUMENT_LOAD_PROGRESS: &str = "document-load-progress";
 pub const EVENT_VIEWER_UPDATE: &str = "viewer-update";
 
 pub(crate) fn is_archive_extension(extension: &str) -> bool {
-    matches!(extension.to_ascii_lowercase().as_str(), "zip" | "7z" | "xlsx" | "xls")
+    matches!(extension.to_ascii_lowercase().as_str(), "zip" | "7z" | "xls")
+}
+
+pub(crate) fn is_word_extension(extension: &str) -> bool {
+    matches!(extension.to_ascii_lowercase().as_str(), "docx" | "docm")
+}
+
+pub(crate) fn is_excel_extension(extension: &str) -> bool {
+    matches!(extension.to_ascii_lowercase().as_str(), "xlsx" | "xlsm")
+}
+
+pub(crate) fn is_powerpoint_extension(extension: &str) -> bool {
+    matches!(extension.to_ascii_lowercase().as_str(), "pptx" | "pptm")
+}
+
+pub(crate) fn is_office_extension(extension: &str) -> bool {
+    is_word_extension(extension) || is_excel_extension(extension) || is_powerpoint_extension(extension)
 }
 
 pub(crate) fn is_image_extension(extension: &str) -> bool {

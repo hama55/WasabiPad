@@ -8,6 +8,7 @@ mod external_html_preview;
 mod external_preview_runner;
 mod html_preview;
 mod instance;
+mod office_preview;
 mod pdf_preview;
 mod state;
 mod viewer;
@@ -27,7 +28,8 @@ use viewer::{FindShortcutGuard, ViewerStore};
 use wasabipad_core::{
     self, read_sqlite_preview as read_sqlite_preview_core, BookmarkNode, Doc, DocInfo,
     EditManyItem, EditManyResult, EditResult, EncodingId, Eol, ExternalCheck, ExternalMergePreview,
-    FindCursor, FindOutcome, FindResult, FolderEntry, OpenAs, PosC, PreviewCache,
+    FindCursor, FindOutcome, FindResult, FolderEntry, OfficeExcelSheetChunk, OfficePreview, OpenAs,
+    PosC, PreviewCache,
     ReplaceChunkResult, SaveOutcome, SearchOptions, SqlitePreview, WorkspaceSearchOutcome,
     EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST,
     EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
@@ -93,6 +95,8 @@ enum ViewerFormat {
     Sqlite,
     #[serde(rename = "video")]
     Video,
+    #[serde(rename = "office")]
+    Office,
     #[serde(rename = "git")]
     Git,
 }
@@ -1582,6 +1586,132 @@ fn close_viewer(
 }
 
 #[tauri::command]
+async fn read_office_preview(
+    path: Option<String>,
+    archive_path: Option<String>,
+    archive_entry: Option<String>,
+    effective_extension: Option<String>,
+    cache_directory: Option<String>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<OfficePreview, String> {
+    access::require_viewer_or_main(&window)?;
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (bytes, target_name) = match (archive_path, archive_entry) {
+            (Some(arc_path), Some(arc_entry)) => {
+                if !access::is_main_window_label(&label) {
+                    let store = app.state::<ViewerStore>();
+                    let guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let authorized = guard.get(&label).is_some_and(|payload| {
+                        payload.archive_path.as_deref() == Some(arc_path.as_str())
+                            && payload.archive_entry.as_deref() == Some(arc_entry.as_str())
+                    });
+                    if !authorized {
+                        return Err("Office preview archive entry is not authorized.".to_string());
+                    }
+                }
+                let plan = {
+                    let state = app.state::<Mutex<DocState>>();
+                    let mut guard = state.lock().map_err(|_| "文書ロックに失敗しました".to_string())?;
+                    guard
+                        .0
+                        .prepare_archive_office_read(std::path::Path::new(&arc_path), &arc_entry)
+                        .map_err(|e| e.to_string())?
+                };
+                let cache = preview_cache_from_directory(cache_directory).ok();
+                let bytes = plan
+                    .read_with_cache(cache.as_ref())
+                    .map_err(|e| e.to_string())?;
+                (bytes, arc_entry)
+            }
+            _ => {
+                let raw_path = path.ok_or_else(|| "Officeファイルパスが指定されていません".to_string())?;
+                let authorized = resolve_authorized_source_path(
+                    &app,
+                    &label,
+                    &raw_path,
+                    false,
+                    "Office preview path is not the active document.",
+                )?;
+                let bytes = office_preview::read_office_file_bytes(&authorized)?;
+                (bytes, raw_path)
+            }
+        };
+        let kind = wasabipad_core::office_kind_for_path(
+            std::path::Path::new(&target_name),
+            effective_extension.as_deref(),
+        )
+        .ok_or_else(|| "対応していないOfficeファイル形式です".to_string())?;
+        let parsed = wasabipad_core::parse_office_document(&bytes, kind)
+            .map_err(|e| e.to_string())?;
+        Ok(app
+            .state::<office_preview::OfficeSessionStore>()
+            .insert(label, parsed))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn read_office_sheet_range(
+    session_id: String,
+    sheet_index: usize,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<OfficeExcelSheetChunk, String> {
+    access::require_viewer_or_main(&window)?;
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<office_preview::OfficeSessionStore>()
+            .read_sheet_range(
+                &label,
+                &session_id,
+                sheet_index,
+                row_start,
+                row_count,
+                col_start,
+                col_count,
+            )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn read_office_media(
+    session_id: String,
+    media_id: String,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<tauri::ipc::Response, String> {
+    access::require_viewer_or_main(&window)?;
+    let label = window.label().to_owned();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        app.state::<office_preview::OfficeSessionStore>()
+            .read_media(&label, &session_id, &media_id)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn release_office_session(
+    session_id: String,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    access::require_viewer_or_main(&window)?;
+    app.state::<office_preview::OfficeSessionStore>()
+        .release(window.label(), &session_id)
+}
+
+#[tauri::command]
 async fn probe_sqlite_preview(
     path: String,
     window: tauri::WebviewWindow,
@@ -1770,6 +1900,7 @@ fn main() {
         .manage(html_preview::HtmlPreviews::default())
         .manage(external_html_preview::ExternalHtmlPreviews::default())
         .manage(pdf_preview::PdfPreviews::default())
+        .manage(office_preview::OfficeSessionStore::default())
         .register_asynchronous_uri_scheme_protocol("wasabi-html", |context, request, responder| {
             let app = context.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -1802,6 +1933,7 @@ fn main() {
                 app.state::<external_html_preview::ExternalHtmlPreviews>()
                     .remove_for_owner(label);
                 app.state::<pdf_preview::PdfPreviews>().remove_for_owner(label);
+                app.state::<office_preview::OfficeSessionStore>().remove_for_owner(label);
                 if access::is_main_window_label(label) {
                     let _ = app
                         .state::<external_preview_runner::ExternalPreviewOperations>()
@@ -1906,6 +2038,10 @@ fn main() {
             close_viewer,
             probe_sqlite_preview,
             read_sqlite_preview,
+            read_office_preview,
+            read_office_sheet_range,
+            read_office_media,
+            release_office_session,
             read_git_history,
             read_git_branches,
             resolve_git_worktree_file,
@@ -1927,6 +2063,7 @@ fn main() {
             app.state::<html_preview::HtmlPreviews>().clear();
             app.state::<external_html_preview::ExternalHtmlPreviews>().clear();
             app.state::<pdf_preview::PdfPreviews>().clear();
+            app.state::<office_preview::OfficeSessionStore>().clear();
             let _ = app
                 .state::<external_preview_runner::ExternalPreviewOperations>()
                 .cleanup_all();

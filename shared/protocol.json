@@ -1,7 +1,12 @@
 {
   "archiveEntrySeparator": "::",
   "passwordErrorMarker": "7z-password",
-  "archiveFormats": ["zip", "7z", "xlsx", "xls"],
+  "archiveFormats": ["zip", "7z", "xls"],
+  "officeFormats": {
+    "word": ["docx", "docm"],
+    "excel": ["xlsx", "xlsm"],
+    "powerpoint": ["pptx", "pptm"]
+  },
   "videoExtensions": ["mov", "mp4"],
   "events": {
     "externalWindowRequest": "external-window-request",

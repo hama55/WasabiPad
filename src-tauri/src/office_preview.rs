@@ -1,0 +1,216 @@
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use wasabipad_core::{
+    OfficeExcelSheetChunk, OfficePreview, ParsedOfficeDocument, MAX_OFFICE_FILE_BYTES,
+};
+
+use crate::access;
+
+const MAX_OFFICE_SESSIONS: usize = 4;
+const MAX_OFFICE_STORE_BYTES: usize = 128 * 1024 * 1024;
+
+struct OfficeSession {
+    id: String,
+    owner_label: String,
+    doc: ParsedOfficeDocument,
+}
+
+#[derive(Default)]
+pub(crate) struct OfficeSessionStore {
+    sessions: Mutex<Vec<OfficeSession>>,
+    next_id: AtomicU64,
+}
+
+impl OfficeSessionStore {
+    pub(crate) fn insert(&self, owner_label: String, doc: ParsedOfficeDocument) -> OfficePreview {
+        let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let session_id = format!("office-{}-{seq}-{nanos}", std::process::id());
+        let preview = doc.into_preview(session_id.clone());
+
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        guard.push(OfficeSession {
+            id: session_id,
+            owner_label,
+            doc,
+        });
+        Self::evict_if_needed(&mut guard);
+        preview
+    }
+
+    fn evict_if_needed(sessions: &mut Vec<OfficeSession>) {
+        while sessions.len() > MAX_OFFICE_SESSIONS {
+            sessions.remove(0);
+        }
+        while sessions.len() > 1 {
+            let total: usize = sessions.iter().map(|s| s.doc.estimated_bytes).sum();
+            if total <= MAX_OFFICE_STORE_BYTES {
+                break;
+            }
+            sessions.remove(0);
+        }
+    }
+
+    fn with_session<T>(
+        &self,
+        caller_label: &str,
+        session_id: &str,
+        missing_msg: &str,
+        f: impl FnOnce(&ParsedOfficeDocument) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let idx = guard
+            .iter()
+            .position(|s| s.id == session_id)
+            .ok_or_else(|| missing_msg.to_string())?;
+        access::require_matching_viewer_label_str(caller_label, &guard[idx].owner_label)?;
+        let session = guard.remove(idx);
+        let result = f(&session.doc);
+        guard.push(session);
+        result
+    }
+
+    pub(crate) fn read_sheet_range(
+        &self,
+        caller_label: &str,
+        session_id: &str,
+        sheet_index: usize,
+        row_start: usize,
+        row_count: usize,
+        col_start: usize,
+        col_count: usize,
+    ) -> Result<OfficeExcelSheetChunk, String> {
+        self.with_session(
+            caller_label,
+            session_id,
+            "Officeプレビューセッションが見つかりません。再読み込みしてください",
+            |doc| {
+                doc.read_sheet_range(sheet_index, row_start, row_count, col_start, col_count)
+                    .map_err(|e| e.to_string())
+            },
+        )
+    }
+
+    pub(crate) fn read_media(
+        &self,
+        caller_label: &str,
+        session_id: &str,
+        media_id: &str,
+    ) -> Result<Vec<u8>, String> {
+        self.with_session(
+            caller_label,
+            session_id,
+            "Officeプレビューセッションが見つかりません",
+            |doc| {
+                doc.media_bytes(media_id)
+                    .map(|b| b.to_vec())
+                    .ok_or_else(|| "画像データが見つかりません".to_string())
+            },
+        )
+    }
+
+    pub(crate) fn release(&self, caller_label: &str, session_id: &str) -> Result<(), String> {
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(idx) = guard.iter().position(|s| s.id == session_id) {
+            access::require_matching_viewer_label_str(caller_label, &guard[idx].owner_label)?;
+            guard.remove(idx);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_for_owner(&self, owner_label: &str) {
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|s| s.owner_label != owner_label);
+    }
+
+    pub(crate) fn clear(&self) {
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+    }
+}
+
+pub(crate) fn read_office_file_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| format!("Officeファイルを開けません: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Officeファイル情報を取得できません: {e}"))?;
+    if meta.len() > MAX_OFFICE_FILE_BYTES {
+        return Err(wasabipad_core::OfficeError::TooLarge.to_string());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_OFFICE_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Officeファイルを読み込めません: {e}"))?;
+    if bytes.len() as u64 > MAX_OFFICE_FILE_BYTES {
+        return Err(wasabipad_core::OfficeError::TooLarge.to_string());
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use wasabipad_core::{OfficeContent, OfficeKind, OfficeWordDocument};
+
+    fn dummy_doc(media: HashMap<String, Vec<u8>>) -> ParsedOfficeDocument {
+        ParsedOfficeDocument::new_for_test(
+            OfficeKind::Word,
+            OfficeContent::Word {
+                document: OfficeWordDocument {
+                    blocks: Vec::new(),
+                    footnotes: Vec::new(),
+                    endnotes: Vec::new(),
+                },
+            },
+            media,
+        )
+    }
+
+    // Feature: Office セッション・メディア認可
+    // Scenario: 別ビューアウィンドウからのメディア読取・解放を拒否する
+    // Given: main が所有する Office セッションに画像 img1 が登録されている
+    // When: viewer-2 から read_media または release を呼ぶ
+    // Then: 認可エラーで拒否され、main からは正常に取得・解放できる
+    #[test]
+    fn session_rejects_other_viewer_window_and_allows_owner() {
+        let store = OfficeSessionStore::default();
+        let mut media = HashMap::new();
+        media.insert("img1".to_string(), vec![1, 2, 3]);
+        let preview = store.insert("main".to_string(), dummy_doc(media));
+
+        assert!(store.read_media("viewer-2", &preview.session_id, "img1").is_err());
+        assert!(store.release("viewer-2", &preview.session_id).is_err());
+        assert_eq!(
+            store.read_media("main", &preview.session_id, "img1").unwrap(),
+            vec![1, 2, 3]
+        );
+        store.release("main", &preview.session_id).unwrap();
+        assert!(store.read_media("main", &preview.session_id, "img1").is_err());
+    }
+
+    // Feature: Office セッションの LRU 上限管理
+    // Scenario: 最大セッション数を超えると最古のセッションが解放される
+    // Given: MAX_OFFICE_SESSIONS + 1 個のセッションを登録する
+    // When: 最初のセッションを参照する
+    // Then: 最初のセッションは破棄され、最新のセッションは保持される
+    #[test]
+    fn session_store_evicts_oldest_beyond_capacity() {
+        let store = OfficeSessionStore::default();
+        let mut ids = Vec::new();
+        for _ in 0..=MAX_OFFICE_SESSIONS {
+            let p = store.insert("main".to_string(), dummy_doc(HashMap::new()));
+            ids.push(p.session_id);
+        }
+        assert!(store.read_media("main", &ids[0], "none").unwrap_err().contains("セッション"));
+        assert!(store.read_media("main", ids.last().unwrap(), "none").unwrap_err().contains("画像"));
+    }
+}

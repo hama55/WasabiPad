@@ -166,6 +166,7 @@ export function checkIpcContract() {
   const fileio = read("core/src/fileio.rs");
   const frontend = read("ui/api.ts");
   const folder = read("core/src/folder.rs");
+  const officePreview = read("core/src/office_preview/mod.rs");
   const workspaceSearch = read("core/src/workspace_search.rs");
   const generatedSearchOptions = read("ui/generated/WorkspaceSearchOptions.ts");
   const generatedSearchOutcome = read("ui/generated/WorkspaceSearchOutcome.ts");
@@ -273,6 +274,20 @@ export function checkIpcContract() {
     [backend, "EditorViewState", "EditorViewState", true],
     [backend, "WindowRequest", "WindowRequest", true],
     [backend, "WorkspaceSearchBatch", "WorkspaceSearchBatch"],
+    [officePreview, "OfficePreview", "OfficePreview", true],
+    [officePreview, "OfficeWordDocument", "OfficeWordDocument", true],
+    [officePreview, "OfficeExcelWorkbook", "OfficeExcelWorkbook", true],
+    [officePreview, "OfficeExcelSheetChunk", "OfficeExcelSheetChunk", true],
+    [officePreview, "OfficePowerPointPresentation", "OfficePowerPointPresentation", true],
+    [officePreview, "OfficeSlide", "OfficeSlide", true],
+    [officePreview, "ExcelSheetMeta", "ExcelSheetMeta", true],
+    [officePreview, "ExcelRow", "ExcelRow", true],
+    [officePreview, "ExcelCell", "ExcelCell", true],
+    [officePreview, "ExcelMergeRange", "ExcelMergeRange", true],
+    [officePreview, "OfficeTableRow", "OfficeTableRow", true],
+    [officePreview, "OfficeTableCell", "OfficeTableCell", true],
+    [officePreview, "OfficeTextRun", "OfficeTextRun", true],
+    [officePreview, "OfficeNoteItem", "OfficeNoteItem", true],
   ];
   for (const [source, structName, typeName, renameAll] of wireStructs) {
     const fields = rustStructFields(source, structName);

@@ -18,6 +18,7 @@ mod fuzzy;
 mod git_preview;
 mod hugebuf;
 mod merge;
+pub mod office_preview;
 mod preview_cache;
 mod protocol;
 mod search;
@@ -41,6 +42,13 @@ pub use fileio::{Encoding, EncodingId, Eol};
 pub use filename::{next_available_path, validate_windows_file_name};
 pub use folder::{tree_metadata, TreeMetadata};
 pub use git_preview::{resolve_git_worktree_file, read_git_worktree_files, read_git_worktree_diff, read_git_branches, read_git_history, read_git_files, read_git_diff, GitBranch, GitCommit, GitHistory, GitChangedFile, GitFileDiff};
+pub use office_preview::{
+    office_kind_for_extension, office_kind_for_path, parse_office_document, ExcelCell,
+    ExcelMergeRange, ExcelRow, ExcelSheetMeta, ExcelSheetVisibility, OfficeBlock, OfficeContent,
+    OfficeError, OfficeExcelSheetChunk, OfficeExcelWorkbook, OfficeKind, OfficeNoteItem,
+    OfficePowerPointPresentation, OfficePreview, OfficeSlide, OfficeTableCell, OfficeTableRow,
+    OfficeTextRun, OfficeWordDocument, ParsedOfficeDocument, MAX_OFFICE_FILE_BYTES,
+};
 pub use preview_cache::PreviewCache;
 pub use protocol::{
     EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST, EVENT_VIEWER_UPDATE,

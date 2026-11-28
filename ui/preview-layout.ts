@@ -87,7 +87,7 @@ export function isPreviewSplitterShown(state: PreviewLayoutState): boolean {
 }
 
 export function shouldResendPreviewOnRestore(format: ViewerFormat | null): boolean {
-  return format !== "sqlite" && format !== "video" && format !== "git";
+  return format !== "sqlite" && format !== "video" && format !== "git" && format !== "office";
 }
 
 export function shouldKeepPreviewFullscreen(

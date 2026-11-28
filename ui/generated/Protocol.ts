@@ -1,10 +1,14 @@
 // This file was generated from shared/protocol.json by scripts/sync-protocol.mjs.
 export const ARCHIVE_ENTRY_SEPARATOR = "::" as const;
 export const PASSWORD_ERROR_MARKER = "7z-password" as const;
-export const ARCHIVE_FORMATS = ["zip","7z","xlsx","xls"] as const;
+export const ARCHIVE_FORMATS = ["zip","7z","xls"] as const;
+export const OFFICE_EXTENSIONS = ["docx","docm","xlsx","xlsm","pptx","pptm"] as const;
 export const VIDEO_EXTENSIONS = ["mov","mp4"] as const;
 export function isArchiveFormat(value: string | null | undefined): value is (typeof ARCHIVE_FORMATS)[number] {
   return typeof value === "string" && ARCHIVE_FORMATS.some((format) => format === value.toLowerCase());
+}
+export function isOfficeExtension(value: string | null | undefined): value is (typeof OFFICE_EXTENSIONS)[number] {
+  return typeof value === "string" && OFFICE_EXTENSIONS.some((format) => format === value.toLowerCase());
 }
 export const EVENT_NAMES = {
   "externalWindowRequest": "external-window-request",

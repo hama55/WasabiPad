@@ -5,7 +5,11 @@ import {
   EVENT_NAMES,
   openExternalUrl,
   openInDefaultBrowser,
+  readOfficeMedia,
+  readOfficePreview,
+  readOfficeSheetRange,
   readSqlitePreview,
+  releaseOfficeSession,
   readGitHistory,
   readGitFiles,
   readGitDiff,
@@ -106,6 +110,7 @@ import {
   resolveExternalOutputSource,
 } from "./viewer-external-output";
 import { createSqlitePreviewController, type SqlitePreviewController } from "./viewer-sqlite";
+import { createOfficePreviewController, type OfficePreviewController } from "./viewer-office";
 import { createGitPreviewController } from "./viewer-git";
 import { createAsyncUnlisten } from "./async-unlisten";
 import { comparePos } from "./editor-math";
@@ -235,6 +240,7 @@ let renderAbortController = new AbortController();
 let imageZoom = DEFAULT_IMAGE_ZOOM;
 let disposeImagePan: (() => void) | null = null;
 let disposeSqlitePreview: (() => void) | null = null;
+let disposeOfficePreview: (() => void) | null = null;
 let releaseActiveExternalHtmlPreview: (() => void) | null = null;
 let releaseActivePdfPreview: (() => void) | null = null;
 let gitPreview: ReturnType<typeof createGitPreviewController> | null = null;
@@ -532,6 +538,8 @@ function disposeViewer() {
   disposeImagePan = null;
   disposeSqlitePreview?.();
   disposeSqlitePreview = null;
+  disposeOfficePreview?.();
+  disposeOfficePreview = null;
   videoPreview?.dispose();
   videoPreview = null;
   content.classList.remove("viewer-loading");
@@ -1421,6 +1429,8 @@ async function renderSqlite(
   const generation = beginRender();
   disposeSqlitePreview?.();
   disposeSqlitePreview = null;
+  disposeOfficePreview?.();
+  disposeOfficePreview = null;
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];
@@ -1506,6 +1516,56 @@ async function renderGit(text: string, state: ViewerRenderState): Promise<boolea
   }
 }
 
+async function renderOffice(
+  _text: string,
+  state: ViewerRenderState,
+): Promise<boolean> {
+  const generation = beginRender();
+  disposeOfficePreview?.();
+  disposeOfficePreview = null;
+  disposeSqlitePreview?.();
+  disposeSqlitePreview = null;
+  disposeImagePan?.();
+  disposeImagePan = null;
+  currentRows = [];
+  chartController.clear();
+  replaceActiveScopedPreviews(null, null);
+  revokeArchiveAssetUrls();
+  let controller: OfficePreviewController | null = null;
+  try {
+    const hasArchiveTarget = state.archivePath !== null && state.archiveEntry !== null;
+    if (!state.sourcePath && !hasArchiveTarget) {
+      replaceWithViewerError(content, "Officeプレビューにはファイルパスが必要です");
+      summary.classList.add("warning");
+      summary.textContent = "Officeプレビューを読み込めません";
+      return true;
+    }
+    controller = createOfficePreviewController(
+      content,
+      summary,
+      {
+        sourcePath: state.sourcePath,
+        archivePath: state.archivePath,
+        archiveEntry: state.archiveEntry,
+        effectiveExtension: state.effectiveExtension,
+        cacheDirectory: getSetting("previewCacheDirectory") || null,
+      },
+      {
+        readPreview: readOfficePreview,
+        readSheetRange: readOfficeSheetRange,
+        readMedia: readOfficeMedia,
+        releaseSession: releaseOfficeSession,
+        openExternalUrl,
+      },
+    );
+    disposeOfficePreview = controller.dispose;
+    return await controller.load();
+  } finally {
+    if (generation !== renderGeneration) controller?.dispose();
+    finishRender(generation);
+  }
+}
+
 type ViewerStateRenderer = (
   text: string,
   state: ViewerRenderState,
@@ -1520,6 +1580,7 @@ const VIEWER_RENDERERS: Record<ViewerFormat, ViewerStateRenderer> = {
   html: renderHtml,
   sqlite: renderSqlite,
   video: renderVideo,
+  office: renderOffice,
   git: renderGit,
 };
 
@@ -1556,6 +1617,10 @@ async function renderPayload(payload: ViewerPayload, requireLoadedOutput = false
   if (nextState.format !== "git") { gitPreview?.dispose(); gitPreview = null; }
   const nextImageZoom = sourceChanged ? DEFAULT_IMAGE_ZOOM : imageZoom;
   if (sourceChanged) archiveAssetSession.clearCachedAssets();
+  if (nextState.format !== "office" || sourceChanged) {
+    disposeOfficePreview?.();
+    disposeOfficePreview = null;
+  }
   if (nextState.format !== "sqlite") {
     disposeSqlitePreview?.();
     disposeSqlitePreview = null;
