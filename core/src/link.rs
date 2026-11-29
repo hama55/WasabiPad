@@ -338,13 +338,28 @@ fn read_single_link_step(path: &Path, symlink_meta: &fs::Metadata, allow_resolve
     Ok(None)
 }
 
+fn link_identity_key(path: &Path) -> String {
+    let normalized = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent)
+            .map(|canon_parent| normalize_display_path(&canon_parent).join(name))
+            .unwrap_or_else(|_| normalize_display_path(path)),
+        _ => normalize_display_path(path),
+    };
+    #[cfg(windows)]
+    {
+        normalized.to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        normalized.to_string_lossy().into_owned()
+    }
+}
+
 fn resolve_link_chain(start_path: &Path, allow_resolve_fallback: bool) -> io::Result<PathBuf> {
     let mut current = start_path.to_path_buf();
     let mut seen = HashSet::new();
     for _ in 0..MAX_LINK_HOPS {
-        let key = fs::canonicalize(&current)
-            .ok()
-            .unwrap_or_else(|| normalize_display_path(&current));
+        let key = link_identity_key(&current);
         if !seen.insert(key) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
