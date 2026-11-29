@@ -46,6 +46,7 @@ export interface TabWorkspaceStatePort {
   capture: () => TabWorkspaceState | null;
   reset: () => void;
   restore: (state: TabWorkspaceState | null) => void | Promise<void>;
+  isLinkPath?: (relPath: string) => boolean;
 }
 
 export type TabWorkspaceState = SidebarViewState & { gitPreviewPath?: string | null };
@@ -991,12 +992,25 @@ export class TabManager {
             }
           } catch (error) {
             if (error === DOCUMENT_NOT_FOUND) {
-              tab.selectedRelPath = rememberedRelPath;
-              this.showMissingDocument(joinWindowsRoot(tab.path!, rememberedRelPath));
-              return true;
+              const isLink = tab.kind === "folder" && (
+                this.ports.workspace?.isLinkPath?.(rememberedRelPath)
+                || /(?:^|[/\\])[^/\\]+\.lnk(?:$|[/\\])/i.test(rememberedRelPath)
+              );
+              if (isLink) {
+                delete tab.selectedRelPath;
+                delete tab.selectedLine;
+                delete tab.viewState;
+                this.persist();
+                await this.reportError(new Error(`リンク先が見つからないため元フォルダへ戻りました: ${rememberedRelPath}`));
+              } else {
+                tab.selectedRelPath = rememberedRelPath;
+                this.showMissingDocument(joinWindowsRoot(tab.path!, rememberedRelPath));
+                return true;
+              }
+            } else {
+              // 一時的なIPC失敗で復元情報を消すと、次回タブ切替でも再試行できない。
+              await this.reportError(error);
             }
-            // 一時的なIPC失敗で復元情報を消すと、次回タブ切替でも再試行できない。
-            await this.reportError(error);
           }
           // 選択に失敗しても記録は保持する。項目削除と一時的な読込失敗を区別できないため、
           // 次回タブを開いたときに再試行できる状態を優先する。

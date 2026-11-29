@@ -16,6 +16,12 @@ pub struct FolderEntry {
     pub name: String,
     pub is_dir: bool,
     pub is_archive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub is_link: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub link_target: Option<String>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -36,13 +42,7 @@ pub fn tree_metadata(path: &Path, include_counts: bool) -> TreeMetadata {
         Ok(metadata) => metadata,
         Err(_) => { result.incomplete = true; return result; }
     };
-    #[cfg(windows)]
-    let is_link = {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let is_link = metadata.file_type().is_symlink();
+    let is_link = crate::link::is_link_path(path, &metadata);
     match metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()) {
         Some(time) => result.modified = Some(time.as_millis().min(u64::MAX as u128) as u64),
         None => result.incomplete = true,
@@ -72,65 +72,22 @@ pub fn join_relative(root: &Path, relative: &str) -> PathBuf {
     root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
-fn validate_relative_child_path(relative: &str) -> std::io::Result<String> {
-    if relative.is_empty() {
-        return Ok(String::new());
-    }
-    let normalized = relative.replace('\\', "/");
-    let path = Path::new(&normalized);
-    if path.is_absolute()
-        || path.components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
-        })
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "不正な相対パスです",
-        ));
-    }
-    Ok(normalized)
-}
-
 // 指定ディレクトリ (rel_dir が空文字ならルート) の直下だけを列挙する。
 // サブフォルダの中身は再帰しない (ツリーの展開ボタンで都度呼ばれる想定)。
 pub fn list_children(root: &Path, rel_dir: &str) -> std::io::Result<Vec<FolderEntry>> {
-    let rel_dir = validate_relative_child_path(rel_dir)?;
-    let dir = if rel_dir.is_empty() {
-        root.to_path_buf()
-    } else {
-        let candidate = join_relative(root, &rel_dir);
-        let metadata = std::fs::symlink_metadata(&candidate)?;
-        #[cfg(windows)]
-        let is_link = {
-            use std::os::windows::fs::MetadataExt;
-            metadata.file_type().is_symlink() || (metadata.file_attributes() & 0x400 != 0)
-        };
-        #[cfg(not(windows))]
-        let is_link = metadata.file_type().is_symlink();
-        if is_link {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "シンボリックリンクは展開できません",
-            ));
-        }
-        let canonical_root = root.canonicalize()?;
-        let canonical_dir = candidate.canonicalize()?;
-        if !canonical_dir.starts_with(&canonical_root) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "フォルダの外は参照できません",
-            ));
-        }
-        candidate
-    };
+    let dir = crate::link::resolve_workspace_target(root, rel_dir)?;
     let mut items = Vec::new();
     for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
-        let is_dir = entry.file_type()?.is_dir();
+        let entry_path = entry.path();
+        let symlink_meta = std::fs::symlink_metadata(&entry_path)?;
+        let link_info = crate::link::inspect_link_entry(&entry_path, &symlink_meta);
         items.push(FolderEntry {
             name: entry.file_name().to_string_lossy().into_owned(),
-            is_archive: !is_dir && is_lazy_archive_path(&entry.path()),
-            is_dir,
+            is_archive: !link_info.is_dir && !link_info.is_link && is_lazy_archive_path(&entry_path),
+            is_dir: link_info.is_dir,
+            is_link: link_info.is_link.then_some(true),
+            link_target: link_info.link_target,
         });
     }
     items.sort_by(|a, b| {
@@ -280,5 +237,58 @@ mod tests {
         assert_eq!(names, vec!["sub2", "sub10", "a2.txt", "a10.txt"]);
         assert!(list_children(&root, "missing").is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // Feature: ワークスペース内リンクの列挙とインライン展開
+    // Scenario: フォルダ .lnk とファイル .lnk と壊れた .lnk を含むフォルダを列挙し、フォルダ .lnk 配下を展開できる
+    // Given: ワークスペース外フォルダを指す docs.lnk、外部ファイルを指す note.lnk、不在先を指す broken.lnk がある
+    // When: ルートと "docs.lnk" の list_children および tree_metadata を実行する
+    // Then: 親一覧は壊れたリンクも含めて成功し、docs.lnk は is_dir=true/is_link=true で配下を展開でき、tree_metadata は is_link=true を返す
+    #[cfg(windows)]
+    #[test]
+    fn scenario_list_and_expand_folder_lnk_with_broken_link_resilience() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("wasabipad_folder_lnk_ws_{}_{unique}", std::process::id()));
+        let ext = std::env::temp_dir().join(format!("wasabipad_folder_lnk_ext_{}_{unique}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(ext.join("api")).unwrap();
+        let design = ext.join("api/design.md");
+        std::fs::write(&design, "# design").unwrap();
+
+        let docs_lnk = root.join("docs.lnk");
+        let note_lnk = root.join("note.lnk");
+        let broken_lnk = root.join("broken.lnk");
+        crate::link::create_test_lnk(&docs_lnk, &ext.to_string_lossy()).unwrap();
+        crate::link::create_test_lnk(&note_lnk, &design.to_string_lossy()).unwrap();
+        crate::link::create_test_lnk(&broken_lnk, &ext.join("missing").to_string_lossy()).unwrap();
+
+        let entries = list_children(&root, "").unwrap();
+        let docs = entries.iter().find(|e| e.name == "docs.lnk").unwrap();
+        assert!(docs.is_dir);
+        assert_eq!(docs.is_link, Some(true));
+        assert!(!docs.is_archive);
+        assert!(docs.link_target.is_some());
+
+        let note = entries.iter().find(|e| e.name == "note.lnk").unwrap();
+        assert!(!note.is_dir);
+        assert_eq!(note.is_link, Some(true));
+
+        let broken = entries.iter().find(|e| e.name == "broken.lnk").unwrap();
+        assert_eq!(broken.is_link, Some(true));
+
+        let child_entries = list_children(&root, "docs.lnk/api").unwrap();
+        assert_eq!(child_entries.len(), 1);
+        assert_eq!(child_entries[0].name, "design.md");
+        assert_eq!(child_entries[0].is_link, None);
+
+        assert!(list_children(&root, "broken.lnk").is_err());
+        assert!(super::tree_metadata(&docs_lnk, true).is_link);
+        assert_eq!(super::tree_metadata(&docs_lnk, true).child_count, None);
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&ext);
     }
 }

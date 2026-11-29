@@ -15,7 +15,9 @@ import {
   comparableDocumentPath,
   isDescendantPath,
   isSameOrDescendantDocumentPath,
+  joinWindowsRoot,
 } from "./path";
+import { pathSegments, type BreadcrumbSegment } from "./addressbar";
 import type { FileTreeDropRequest, FileTreeDropResult } from "./file-tree-drop";
 import { clampSearchOptions } from "./workspace-search-options";
 import { isFindShortcut } from "./commands";
@@ -39,6 +41,8 @@ interface Row {
   kind: RowKind;
   expanded: boolean;
   childrenLoaded: boolean; // dir/archive の子一覧を取得済みか
+  isLink?: boolean;
+  linkTarget?: string;
 }
 
 export interface SidebarViewState {
@@ -102,6 +106,7 @@ export interface SidebarPorts extends Omit<WorkspaceSearchPorts, "onViewChange" 
   onDropEntries: (request: FileTreeDropRequest) => Promise<FileTreeDropResult>;
   onUndoLastDrop: () => Promise<boolean>;
   onTreeError: (error: unknown) => Promise<void>;
+  onExpandedLinkLost?: (collapsedRelPaths: string[]) => void;
 }
 
 export class Sidebar {
@@ -132,6 +137,7 @@ export class Sidebar {
   private onDropEntries: (request: FileTreeDropRequest) => Promise<FileTreeDropResult>;
   private onUndoLastDrop: () => Promise<boolean>;
   private onTreeError: (error: unknown) => Promise<void>;
+  private onExpandedLinkLost?: SidebarPorts["onExpandedLinkLost"];
   private dropTarget: HTMLElement | null = null;
   private pointerDrag: PointerDrag | null = null;
   private suppressRowClick = false;
@@ -170,6 +176,7 @@ export class Sidebar {
     this.onDropEntries = ports.onDropEntries;
     this.onUndoLastDrop = ports.onUndoLastDrop;
     this.onTreeError = ports.onTreeError;
+    this.onExpandedLinkLost = ports.onExpandedLinkLost;
     this.panel = new WorkspaceSearchPanel(searchOptions, {
       onSearch: ports.onSearch,
       onCancel: ports.onCancel,
@@ -321,8 +328,16 @@ export class Sidebar {
         const row = this.rows.find((candidate) => candidate.relPath === relPath);
         if (!row || !isExpandable(row)) continue;
         const revision = this.expansionRevision.get(row) ?? 0;
-        if (!await this.ensureChildrenLoaded(row, request)) return;
+        let loaded = false;
+        try {
+          loaded = await this.ensureChildrenLoaded(row, request);
+        } catch {
+          row.expanded = false;
+          row.childrenLoaded = false;
+          continue;
+        }
         if (request !== this.selectionRequest) return;
+        if (!loaded) continue;
         if ((this.expansionRevision.get(row) ?? 0) === revision && !row.expanded) {
           row.expanded = true;
           this.treeStructureGeneration++;
@@ -472,6 +487,7 @@ export class Sidebar {
       archiveChildren.set(row.relPath, children);
     }
 
+    const lostLinks: string[] = [];
     const rebuild = async (entries: FolderEntry[], depth: number, parent: string): Promise<Row[]> => {
       const rows = this.folderRows(entries, depth, parent);
       const groups = await Promise.all(rows.map(async (row) => {
@@ -480,8 +496,15 @@ export class Sidebar {
         row.expanded = old.expanded;
         row.childrenLoaded = old.childrenLoaded;
         if (row.kind === "dir" && row.childrenLoaded) {
-          const children = await this.onExpandFolder(row.relPath);
-          return [row, ...await rebuild(children, depth + 1, row.relPath)];
+          try {
+            const children = await this.onExpandFolder(row.relPath);
+            return [row, ...await rebuild(children, depth + 1, row.relPath)];
+          } catch {
+            row.expanded = false;
+            row.childrenLoaded = false;
+            if (row.isLink) lostLinks.push(row.relPath);
+            return [row];
+          }
         }
         if (row.kind === "archive" && row.childrenLoaded) return [row, ...(archiveChildren.get(row.relPath) ?? [])];
         return [row];
@@ -501,7 +524,15 @@ export class Sidebar {
     ) return;
     const changed = rows.length !== oldRows.length || rows.some((row, i) => {
       const old = oldRows[i];
-      return !old || row.relPath !== old.relPath || row.kind !== old.kind || row.depth !== old.depth || row.label !== old.label || row.expanded !== old.expanded || row.childrenLoaded !== old.childrenLoaded;
+      return !old
+        || row.relPath !== old.relPath
+        || row.kind !== old.kind
+        || row.depth !== old.depth
+        || row.label !== old.label
+        || row.expanded !== old.expanded
+        || row.childrenLoaded !== old.childrenLoaded
+        || Boolean(row.isLink) !== Boolean(old.isLink)
+        || row.linkTarget !== old.linkTarget;
     });
     if (changed) this.rows = rows;
     const currentRows = new Map(rows.map(row => [row.relPath, row]));
@@ -514,6 +545,7 @@ export class Sidebar {
     if (this.sel && !available.has(this.sel)) this.sel = null;
     if (this.selectionAnchor && !available.has(this.selectionAnchor)) this.selectionAnchor = null;
     if (changed) this.render();
+    if (lostLinks.length > 0) this.onExpandedLinkLost?.(lostLinks);
   }
 
   setArchiveEntries(names: string[]) {
@@ -541,7 +573,96 @@ export class Sidebar {
       kind: entry.is_dir ? "dir" : entry.is_archive ? "archive" : "file",
       expanded: false,
       childrenLoaded: false,
+      isLink: Boolean(entry.is_link),
+      linkTarget: entry.link_target,
     }));
+  }
+
+  private findRowByRelPath(relPath: string): Row | undefined {
+    const target = relPath.toLowerCase();
+    return this.rows.find((row) => row.relPath.toLowerCase() === target);
+  }
+
+  hasLinkInPath(relPath: string): boolean {
+    const normalized = normalizeRelPath(splitArchiveEntryPath(relPath)?.archiveRelPath ?? relPath);
+    if (!normalized) return false;
+    const parts = normalized.split("/");
+    let prefix = "";
+    for (const part of parts) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      if (this.findRowByRelPath(prefix)?.isLink) return true;
+    }
+    return false;
+  }
+
+  resolveRealPath(relPath: string): string | null {
+    if (!this.workspaceRoot) return null;
+    const archive = splitArchiveEntryPath(relPath);
+    const normalized = normalizeRelPath(archive ? archive.archiveRelPath : relPath);
+    if (!normalized) return this.workspaceRoot;
+    const parts = normalized.split("/");
+    let current = this.workspaceRoot;
+    let prefix = "";
+    for (const part of parts) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      const row = this.findRowByRelPath(prefix);
+      if (row?.isLink) {
+        if (!row.linkTarget) return null;
+        current = row.linkTarget;
+      } else {
+        current = joinWindowsRoot(current, part);
+      }
+    }
+    return current;
+  }
+
+  resolveEntryRealPath(relPath: string): string | null {
+    if (!this.workspaceRoot) return null;
+    const normalized = normalizeRelPath(relPath);
+    if (!normalized) return this.workspaceRoot;
+    const parts = normalized.split("/");
+    const last = parts.pop()!;
+    const parentRel = parts.join("/");
+    const parentReal = parentRel ? this.resolveRealPath(parentRel) : this.workspaceRoot;
+    if (!parentReal) return null;
+    return joinWindowsRoot(parentReal, last);
+  }
+
+  buildBreadcrumbSegments(folderRoot: string, relPath: string, realPath?: string): BreadcrumbSegment[] {
+    const baseSegments = pathSegments(folderRoot);
+    const archive = splitArchiveEntryPath(relPath);
+    const normalized = normalizeRelPath(archive ? archive.archiveRelPath : relPath);
+    if (!normalized) return baseSegments;
+    const parts = normalized.split("/");
+    let current = folderRoot;
+    let prefix = "";
+    let passedLink = false;
+    const extra: BreadcrumbSegment[] = [];
+    parts.forEach((part, index) => {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      const row = this.findRowByRelPath(prefix);
+      const isLast = index + 1 === parts.length;
+      if (row?.isLink) {
+        passedLink = true;
+        const target = row.linkTarget ?? (isLast && realPath ? realPath : joinWindowsRoot(current, part));
+        current = target;
+        extra.push({
+          label: part,
+          path: target,
+          isLink: true,
+          targetPath: target,
+          openInNewTab: true,
+        });
+      } else {
+        current = isLast && realPath && passedLink ? realPath : joinWindowsRoot(current, part);
+        extra.push({
+          label: part,
+          path: current,
+          openInNewTab: true,
+        });
+      }
+    });
+    return [...baseSegments, ...extra];
   }
 
   private refreshMetadata(refreshAll = false) {
@@ -1318,10 +1439,20 @@ export class Sidebar {
         });
         div.appendChild(input);
       } else {
-        div.title = r.label;
+        if (r.isLink) div.classList.add("fv-link");
+        div.title = r.isLink && r.linkTarget ? `${r.label} → ${r.linkTarget}` : r.label;
         const name = document.createElement("span");
         name.className = "fv-name";
-        name.textContent = r.label;
+        if (r.isLink) {
+          name.append(document.createTextNode(r.label));
+          const badge = document.createElement("span");
+          badge.className = "fv-link-badge";
+          badge.setAttribute("aria-hidden", "true");
+          badge.textContent = "↗";
+          name.appendChild(badge);
+        } else {
+          name.textContent = r.label;
+        }
         div.appendChild(name);
         if (this.viewKind === "folder" && r.kind !== "archiveDir" && r.kind !== "archiveEntry" && (this.showModified || this.showSize)) {
           const metadata = this.metadata.get(r.relPath);

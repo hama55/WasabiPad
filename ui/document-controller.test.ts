@@ -998,6 +998,34 @@ describe("Feature: DocumentController", () => {
     controller.showMissingDocument("C:\\missing.txt");
     expect(view.hideExternalBanner).toHaveBeenCalledTimes(2);
   });
+
+  // Feature: リンク経由ファイル選択時の論理パンくず連携
+  // Scenario: リンク配下のファイルを選択すると、実パスと論理パンくずセグメントの両方をアドレスバーへ渡す
+  // Given: sidebar.buildBreadcrumbSegments が論理パンくずを返す
+  // When: selectEntry("docs.lnk/note.md") を呼ぶ
+  // Then: addressbar.render に実パス D:\Shared\note.md と論理パンくずセグメントが渡される
+  it("Scenario: リンク配下ファイル選択時に実パスと論理パンくずをアドレスバーへ渡す", async () => {
+    const { view, controller } = fakeView();
+    const segments = [
+      { label: "C:", path: "C:\\" },
+      { label: "work", path: "C:\\work" },
+      { label: "docs.lnk", path: "D:\\Shared", isLink: true, targetPath: "D:\\Shared", openInNewTab: true },
+      { label: "note.md", path: "D:\\Shared\\note.md", openInNewTab: true },
+    ];
+    Object.assign(view.sidebar, { buildBreadcrumbSegments: vi.fn(() => segments) });
+    vi.spyOn(api, "selectEntry").mockResolvedValueOnce(info({
+      path: "D:\\Shared\\note.md",
+      folder_root: "C:\\work",
+    }));
+
+    expect(await controller.selectEntry("docs.lnk/note.md")).toBe(true);
+    expect(view.addressbar.render).toHaveBeenLastCalledWith(
+      "D:\\Shared\\note.md",
+      "C:\\work",
+      false,
+      segments,
+    );
+  });
 });
 
 describe("Feature: fileNameOf", () => {

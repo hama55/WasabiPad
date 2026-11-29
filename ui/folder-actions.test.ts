@@ -1251,4 +1251,43 @@ describe("Feature: FolderActions", () => {
     resolveDelete();
     await Promise.resolve();
   });
+
+  // Feature: リンク配下での新規メモ作成
+  // Scenario: リンク配下に作成したメモが別ドライブ実パスを返しても論理相対パスを維持する
+  // Given: docs.lnk が D:\Shared\Specs を指しており、createNote が D:\Shared\Specs\memo.md を返す
+  // When: createNote("docs.lnk") を実行する
+  // Then: promptMemoSpec へ実パス D:\Shared\Specs が渡され、選択相対パスは論理パス "docs.lnk/memo.md" を維持する
+  it("Scenario: リンク配下のメモ作成で実フォルダを参照しつつ論理相対パスを維持する", async () => {
+    const { actions, doc, ports } = fixture();
+    Object.assign(ports.sidebar, {
+      resolveRealPath: vi.fn((relPath: string) =>
+        relPath === "docs.lnk" ? "D:\\Shared\\Specs" : null),
+    });
+    vi.mocked(doc.promptMemoSpec).mockResolvedValueOnce({
+      memo: { stem: "memo", extension: "md" },
+      format: { encoding: "utf8", eol: "lf" },
+    });
+    vi.spyOn(api, "createNote").mockResolvedValueOnce({
+      kind: "text",
+      line_count: 1,
+      enc: "utf8",
+      eol: "lf",
+      path: "D:\\Shared\\Specs\\memo.md",
+      entries: null,
+      folder_entries: [],
+      folder_root: "C:\\work",
+      view_only: false,
+      is_binary: false,
+      byte_len: 0,
+      is_huge: false,
+      modified_at: null,
+      effective_extension: null,
+    });
+
+    await actions.createNote("docs.lnk");
+
+    expect(doc.promptMemoSpec).toHaveBeenCalledWith("D:\\Shared\\Specs");
+    expect(doc.setSelectedRelPath).toHaveBeenCalledWith("docs.lnk/memo.md");
+    expect(ports.sidebar.selectByRelPath).toHaveBeenCalledWith("docs.lnk/memo.md");
+  });
 });

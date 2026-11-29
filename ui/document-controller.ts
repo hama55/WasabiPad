@@ -15,6 +15,7 @@ import type { showError } from "./dialogs";
 import { formatWindowTitle } from "./format";
 import { viewerFormatForPath } from "./viewer-formats";
 import { basename, joinWindowsRoot, relativePathWithinRoot } from "./path";
+import type { BreadcrumbSegment } from "./addressbar";
 import type { EditorViewState } from "./editor-view-state";
 import { reportErrorSafely } from "./report-error";
 import { DEFAULT_MEMO_STEM, DEFAULT_MEMO_EXTENSION, fileNameOf, memoStemOf, type MemoSpec } from "./memo-name";
@@ -95,7 +96,7 @@ export interface DocumentFileStatusPort {
 }
 
 export interface DocumentAddressPort {
-  render: (path: string, folderRoot: string | null, draft?: boolean) => void;
+  render: (path: string, folderRoot: string | null, draft?: boolean, segments?: BreadcrumbSegment[]) => void;
 }
 
 export interface DocumentSidebarPort {
@@ -104,6 +105,7 @@ export interface DocumentSidebarPort {
   setArchiveRoot: (displayName: string) => void;
   setEntries: (entries: api.FolderEntry[]) => void;
   selectByRelPath: (relPath: string) => void | Promise<void>;
+  buildBreadcrumbSegments?: (folderRoot: string, relPath: string, realPath?: string) => BreadcrumbSegment[];
 }
 
 // 文書の入れ替えに伴って更新される表示先。実装 (VirtualEditor など) のうち
@@ -164,7 +166,11 @@ export class DocumentController {
   }
 
   private renderAddressbar(path: string) {
-    this.view.addressbar.render(path, this.session.folderRoot);
+    const segments = this.session.folderRoot && this.session.selectedRelPath && this.view.sidebar.buildBreadcrumbSegments
+      ? this.view.sidebar.buildBreadcrumbSegments(this.session.folderRoot, this.session.selectedRelPath, path)
+      : undefined;
+    if (segments) this.view.addressbar.render(path, this.session.folderRoot, false, segments);
+    else this.view.addressbar.render(path, this.session.folderRoot);
   }
 
   private notifyDocumentChange(keepViewers: boolean): boolean {
@@ -340,6 +346,7 @@ export class DocumentController {
       // 選択した行を一覧側にも戻す。深い階層は必要ならここで展開する。
       try {
         await this.view.sidebar.selectByRelPath(relPath);
+        if (request === this.loadRequest) this.renderAddressbar(info.path);
       } catch (error) {
         // 本文の読込は成功しているため、一覧の再展開失敗で選択を取り消さない。
         await this.reportError("一覧の選択状態を更新できませんでした", error);

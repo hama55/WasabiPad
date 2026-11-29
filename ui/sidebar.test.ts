@@ -14,8 +14,10 @@ interface MountOptions {
   onDropEntries?: SidebarPorts["onDropEntries"];
   onUndoLastDrop?: SidebarPorts["onUndoLastDrop"];
   onGitPreview?: (relPath: string) => void;
+  onExpandFolder?: SidebarPorts["onExpandFolder"];
   onFolderMetadata?: SidebarPorts["onFolderMetadata"];
   onAutoFitChange?: (enabled: boolean, width: number) => void;
+  onExpandedLinkLost?: SidebarPorts["onExpandedLinkLost"];
 }
 
 function mount({
@@ -29,11 +31,15 @@ function mount({
   onDropEntries = vi.fn(async () => ({ undoable: true })),
   onUndoLastDrop = vi.fn(async () => true),
   onGitPreview,
+  onExpandFolder,
   onFolderMetadata,
   onAutoFitChange,
+  onExpandedLinkLost,
 }: MountOptions = {}) {
   const host = document.createElement("div");
   document.body.replaceChildren(host);
+  const expandFolderMock = vi.fn(async (relDir: string): Promise<FolderEntry[]> =>
+    onExpandFolder ? onExpandFolder(relDir) : []);
   const ports = {
     onClearSelection,
     onSelect: vi.fn(),
@@ -43,9 +49,10 @@ function mount({
     onRenameEntry,
     isCut: vi.fn((_relPath: string) => false),
     onExpandArchive: vi.fn(async (_relPath: string): Promise<string[]> => []),
-    onExpandFolder: vi.fn(async (_relDir: string): Promise<FolderEntry[]> => []),
+    onExpandFolder: expandFolderMock,
     onFolderMetadata,
     onAutoFitChange,
+    onExpandedLinkLost,
     onTreeError: vi.fn(async () => {}),
     onSearch,
     onCancel: vi.fn(),
@@ -2179,5 +2186,100 @@ describe("Feature: Sidebar", () => {
     const renamingRow = host.querySelector<HTMLElement>(`[data-rel-path="${longFile}"]`)!;
     expect(renamingRow.querySelector(".fv-rename-input")).not.toBeNull();
     expect(renamingRow.getAttribute("title")).toBeNull();
+  });
+
+  // Feature: ファイルツリーのリンク項目表示と論理パンくず構築
+  // Scenario: .lnk 項目を拡張子付き＋リンク印で表示し、ネストリンクの論理パンくずと実パスを組み立てる
+  // Given: C:\Work\ProjA 配下に docs.lnk (D:\Shared\Specs) があり、その中に sub.lnk (E:\Extra) と note.md がある
+  // When: ツリーにエントリを設定して展開し、buildBreadcrumbSegments と resolveRealPath を呼ぶ
+  // Then: docs.lnk に .fv-link-badge (↗) とリンク先ツールチップが付き、論理パンくずと実パスが正しく生成される
+  it("Scenario: リンク項目にリンク印を表示し、ネストリンクの論理パンくずと実パスを組み立てる", async () => {
+    const onExpandFolder = vi.fn(async (relDir: string) => {
+      if (relDir === "docs.lnk") {
+        return [{ name: "sub.lnk", is_dir: true, is_archive: false, is_link: true, link_target: "E:\\Extra" }];
+      }
+      if (relDir === "docs.lnk/sub.lnk") {
+        return [{ name: "note.md", is_dir: false, is_archive: false }];
+      }
+      return [];
+    });
+    const { host, sidebar } = mount({ onExpandFolder });
+    sidebar.setWorkspaceSearch("C:\\Work\\ProjA");
+    sidebar.setEntries([
+      { name: "docs.lnk", is_dir: true, is_archive: false, is_link: true, link_target: "D:\\Shared\\Specs" },
+    ]);
+
+    const linkRow = host.querySelector<HTMLElement>('[data-rel-path="docs.lnk"]')!;
+    expect(linkRow.classList.contains("fv-link")).toBe(true);
+    expect(linkRow.querySelector(".fv-link-badge")?.textContent).toBe("↗");
+    expect(linkRow.title).toBe("docs.lnk → D:\\Shared\\Specs");
+
+    await sidebar.selectByRelPath("docs.lnk/sub.lnk/note.md");
+    expect(sidebar.resolveRealPath("docs.lnk/sub.lnk/note.md")).toBe("E:\\Extra\\note.md");
+    expect(sidebar.resolveEntryRealPath("docs.lnk")).toBe("C:\\Work\\ProjA\\docs.lnk");
+    expect(sidebar.resolveEntryRealPath("docs.lnk/sub.lnk")).toBe("D:\\Shared\\Specs\\sub.lnk");
+
+    const segments = sidebar.buildBreadcrumbSegments(
+      "C:\\Work\\ProjA",
+      "docs.lnk/sub.lnk/note.md",
+      "E:\\Extra\\note.md",
+    );
+    expect(segments.map((s) => s.label)).toEqual(["C:", "Work", "ProjA", "docs.lnk", "sub.lnk", "note.md"]);
+    expect(segments[3]).toMatchObject({ isLink: true, path: "D:\\Shared\\Specs", targetPath: "D:\\Shared\\Specs", openInNewTab: true });
+    expect(segments[4]).toMatchObject({ isLink: true, path: "E:\\Extra", targetPath: "E:\\Extra", openInNewTab: true });
+    expect(segments[5]).toMatchObject({ path: "E:\\Extra\\note.md", openInNewTab: true });
+  });
+
+  // Feature: 展開中リンクの消失耐性
+  // Scenario: restoreViewState や refreshFolderEntries 中にリンク先が消えていても他の展開・更新を継続する
+  // Given: broken.lnk と通常フォルダ normal が展開対象になっている
+  // When: restoreViewState および refreshFolderEntries を実行し、broken.lnk の展開だけ失敗する
+  // Then: broken.lnk は折りたたまれ、normal は正常に展開され、自動更新時は onExpandedLinkLost が通知される
+  it("Scenario: リンク先消失時は該当リンクだけ折りたたみ他の復元と自動更新を継続する", async () => {
+    let brokenFails = false;
+    const onExpandedLinkLost = vi.fn();
+    const onExpandFolder = vi.fn(async (relDir: string) => {
+      if (relDir === "") {
+        return [
+          { name: "broken.lnk", is_dir: true, is_archive: false, is_link: true, link_target: "D:\\Gone" },
+          { name: "normal", is_dir: true, is_archive: false },
+        ];
+      }
+      if (relDir === "broken.lnk") {
+        if (brokenFails) throw new Error("リンク先が見つかりません");
+        return [{ name: "a.txt", is_dir: false, is_archive: false }];
+      }
+      if (relDir === "normal") return [{ name: "b.txt", is_dir: false, is_archive: false }];
+      return [];
+    });
+    const { sidebar } = mount({ onExpandFolder, onExpandedLinkLost });
+    sidebar.setWorkspaceSearch("C:\\Work\\ProjA");
+    sidebar.setEntries([
+      { name: "broken.lnk", is_dir: true, is_archive: false, is_link: true, link_target: "D:\\Gone" },
+      { name: "normal", is_dir: true, is_archive: false },
+    ]);
+
+    // 復元時に broken.lnk が失敗しても normal は展開される
+    brokenFails = true;
+    await sidebar.restoreViewState({
+      kind: "folder",
+      expandedRelPaths: ["broken.lnk", "normal"],
+      search: null,
+    });
+    expect(sidebar.captureViewState().expandedRelPaths).toEqual(["normal"]);
+
+    // 展開後にリンク先が消滅した自動更新では折りたたみ＋通知される
+    brokenFails = false;
+    await sidebar.restoreViewState({
+      kind: "folder",
+      expandedRelPaths: ["broken.lnk", "normal"],
+      search: null,
+    });
+    expect(sidebar.captureViewState().expandedRelPaths).toEqual(["broken.lnk", "normal"]);
+
+    brokenFails = true;
+    await sidebar.refreshFolderEntries();
+    expect(sidebar.captureViewState().expandedRelPaths).toEqual(["normal"]);
+    expect(onExpandedLinkLost).toHaveBeenCalledWith(["broken.lnk"]);
   });
 });

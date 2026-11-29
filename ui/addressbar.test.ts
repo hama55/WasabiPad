@@ -230,6 +230,51 @@ describe("Feature: AddressBar breadcrumbs", () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  // Feature: リンク経由パスの論理パンくず表示と実パス編集
+  // Scenario: リンク経由ファイル表示時は論理パンくずとリンク印を表示し、編集・コピー・クリックは実パスを使う
+  // Given: フォルダタブのルート C:\Work\ProjA 内の docs.lnk (リンク先 D:\Shared\Specs) 配下 api\design.md の論理セグメントを渡す
+  // When: パンくずを描画し、各セグメントをクリックし、編集モードから Escape/blur で戻る
+  // Then: パンくずに docs.lnk ↗ と実パスツールチップが表示され、ルートクリックは現在タブ・リンク/配下クリックは実パス新規タブ、入力欄は実パス、Escape/blur後も論理パンくずが維持される
+  it("Scenario: 論理パンくずを表示し、クリック・編集は実パスを扱いEscape後も論理パンくずを維持する", () => {
+    const { host, ports } = addressBarFixture();
+    const addressbar = new AddressBar(host, ports);
+    const segments = [
+      { label: "C:", path: "C:\\" },
+      { label: "Work", path: "C:\\Work" },
+      { label: "ProjA", path: "C:\\Work\\ProjA" },
+      { label: "docs.lnk", path: "D:\\Shared\\Specs", isLink: true, targetPath: "D:\\Shared\\Specs", openInNewTab: true },
+      { label: "api", path: "D:\\Shared\\Specs\\api", openInNewTab: true },
+      { label: "design.md", path: "D:\\Shared\\Specs\\api\\design.md", openInNewTab: true },
+    ];
+    addressbar.render("D:\\Shared\\Specs\\api\\design.md", "C:\\Work\\ProjA", false, segments);
+
+    expect(addressbar.path).toBe("D:\\Shared\\Specs\\api\\design.md");
+    const crumbs = host.querySelectorAll<HTMLButtonElement>(".addressbar-crumb");
+    expect(crumbs).toHaveLength(6);
+    expect(crumbs[2].classList.contains("addressbar-crumb-root")).toBe(true);
+    expect(crumbs[3].textContent).toContain("docs.lnk");
+    expect(crumbs[3].querySelector(".addressbar-crumb-link")?.textContent).toBe("↗");
+    expect(crumbs[3].title).toBe("D:\\Shared\\Specs");
+
+    crumbs[2].click();
+    crumbs[3].click();
+    crumbs[4].click();
+    expect(ports.onOpen.mock.calls).toEqual([
+      ["C:\\Work\\ProjA", false],
+      ["D:\\Shared\\Specs", true],
+      ["D:\\Shared\\Specs\\api", true],
+    ]);
+
+    // 編集モードから Escape で戻っても論理パンくずが潰れない
+    addressbar.edit();
+    const input = host.querySelector<HTMLInputElement>("#addressbar")!;
+    expect(input.value).toBe("D:\\Shared\\Specs\\api\\design.md");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    const crumbsAfterEsc = host.querySelectorAll<HTMLButtonElement>(".addressbar-crumb");
+    expect(crumbsAfterEsc).toHaveLength(6);
+    expect(crumbsAfterEsc[3].querySelector(".addressbar-crumb-link")?.textContent).toBe("↗");
+  });
+
 });
 
 describe("Feature: AddressBar layout", () => {

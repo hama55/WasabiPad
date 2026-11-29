@@ -100,7 +100,9 @@ body {
 #addressbar-breadcrumb { display: flex; align-items: center; gap: 2px; width: 100%; height: 100%; box-sizing: border-box; padding: 0 8px; overflow: hidden; white-space: nowrap; }
 #addressbar-breadcrumb[hidden] { display: none; }
 #addressbar-breadcrumb:empty::after { content: "パスを入力して Enter で開く"; color: var(--fg-dim); }
-.addressbar-crumb { flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; border: 0; border-radius: 3px; padding: 2px 4px; background: none; color: inherit; font: inherit; cursor: default; }
+.addressbar-crumb { display: inline-flex; align-items: center; gap: 3px; flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; border: 0; border-radius: 3px; padding: 2px 4px; background: none; color: inherit; font: inherit; cursor: default; }
+.addressbar-crumb-text { overflow: hidden; text-overflow: ellipsis; }
+.addressbar-crumb-link { flex: none; color: var(--fg-dim); font-size: 11px; }
 .addressbar-crumb:hover { background: var(--hover); }
 .addressbar-crumb-root { background: var(--hover); box-shadow: inset 0 0 0 1px var(--accent); }
 .addressbar-sep { flex: none; color: var(--fg-dim); }
@@ -410,6 +412,7 @@ body.diagram-dragging iframe { pointer-events: none; }
 .fv-folder-rows { width: max-content; min-width: 100%; }
 .fv-folder-rows > .fv-row { width: auto; }
 .fv-name { flex: 1 0 auto; min-width: 0; }
+.fv-link-badge { margin-left: 4px; color: var(--fg-dim); font-size: 11px; flex: none; }
 .fv-tree.fv-auto-fit { overflow-x: hidden; }
 .fv-tree.fv-auto-fit .fv-folder-rows { width: 100%; min-width: 0; }
 .fv-tree.fv-auto-fit .fv-folder-rows > .fv-row { width: 100%; min-width: 0; }
@@ -669,20 +672,24 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
 /* ---- ステータスバー ---- */
 #statusbar {
   display: flex; align-items: center; gap: 12px;
-  height: 22px; background: var(--bg-status); color: #fff;
+  height: 22px; background: var(--bg-side); color: var(--fg);
+  border-top: 1px solid var(--border-strong); box-sizing: border-box;
   padding: 0 10px; font-size: 12px; flex: none;
+  white-space: nowrap; overflow: hidden;
 }
-#file-statusbar, #editing-statusbar { display: flex; align-items: center; gap: 12px; min-width: 0; }
-#file-statusbar { flex: none; padding-right: 12px; border-right: 1px solid #ffffff55; }
-#editing-statusbar { flex: 1; }
-.st-spacer { flex: 1; }
-.st-sep { width: 1px; height: 14px; background: #ffffff55; flex: none; }
+#file-statusbar, #editing-statusbar { display: flex; align-items: center; gap: 12px; min-width: 0; white-space: nowrap; }
+#file-statusbar { flex: none; padding-right: 12px; border-right: 1px solid var(--border-strong); }
+#editing-statusbar { flex: 1; min-width: 0; overflow: hidden; }
+#file-statusbar > *, #editing-statusbar > :not(.st-spacer) { flex-shrink: 0; white-space: nowrap; }
+.st-spacer { flex: 1 1 0; min-width: 0; }
+.st-sep { width: 1px; height: 14px; background: var(--border-strong); flex: none; }
 #statusbar button, #statusbar select {
-  background: none; border: none; color: #fff;
+  background: none; border: none; color: inherit;
   font-size: 12px; font-family: var(--font-ui); cursor: default;
+  white-space: nowrap; flex-shrink: 0;
 }
 #statusbar input {
-  width: 42px; border: 0; border-bottom: 1px solid #ffffff88;
+  width: 42px; border: 0; border-bottom: 1px solid var(--border-strong);
   background: transparent; color: inherit; font: inherit; text-align: center;
 }
 #statusbar button:hover, #statusbar select:hover { background: var(--hover); }
@@ -690,8 +697,8 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
 #st-delimiter { display: flex; align-items: center; gap: 4px; }
 #st-delimiter[hidden] { display: none; }
 #st-mode:empty { display: none; }
-#st-mode { background: #c586c0; color: #1e1e1e; padding: 0 6px; border-radius: 3px; }
-#st-size.is-huge { background: #8a9a3c; padding: 0 4px; border-radius: 3px; }
+#st-mode { background: #c586c0; color: #1e1e1e; padding: 0 6px; border-radius: 3px; flex-shrink: 0; }
+#st-size.is-huge { background: #8a9a3c; color: #1e1e1e; padding: 0 4px; border-radius: 3px; flex-shrink: 0; }
 
 /* ---- ドロップダウンメニュー ---- */
 .dd-menu {

@@ -2745,4 +2745,42 @@ describe("Feature: TabManager", () => {
     expect(manager.state.tabs.map((tab) => tab.id)).toEqual(["c"]);
     expect(manager.state.activeId).toBe("c");
   });
+
+  // Feature: リンク項目のリンク先消失フォールバック
+  // Scenario: 起動時復元にリンク先が消失していた場合は欠損画面にせず元フォルダへフォールバックする
+  // Given: selectedRelPath に "docs.lnk/note.md" を持つフォルダタブがある
+  // When: selectTabEntry が DOCUMENT_NOT_FOUND で失敗する状態で tabs.init を呼ぶ
+  // Then: showMissingDocument を呼ばずに selectedRelPath をクリアして元フォルダへ戻り、エラー通知を出す
+  it("Scenario: リンク先消失時は欠損画面にせず元フォルダへフォールバックする", async () => {
+    const { doc, host } = fixture();
+    Object.assign(doc, { selectTabEntry: vi.fn(async () => { throw "document_not_found"; }) });
+    const onError = vi.fn();
+    const onMissingDocument = vi.fn();
+    const manager = new TabManager(host, doc, {
+      onChange: () => {},
+      onError,
+      onMissingDocument,
+      workspace: {
+        capture: () => ({ kind: "folder", expandedRelPaths: ["docs.lnk"], search: null }),
+        reset: () => {},
+        restore: vi.fn(),
+        isLinkPath: (relPath) => relPath.startsWith("docs.lnk"),
+      },
+    }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [{
+        id: "folder-1",
+        path: "C:\\Work\\ProjA",
+        kind: "folder",
+        label: "ProjA",
+        selectedRelPath: "docs.lnk/note.md",
+      }],
+      activeId: "folder-1",
+    }, null);
+
+    expect(onMissingDocument).not.toHaveBeenCalled();
+    expect(manager.state.tabs[0].selectedRelPath).toBeUndefined();
+    expect(onError).toHaveBeenCalled();
+  });
 });

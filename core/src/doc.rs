@@ -25,7 +25,6 @@ pub use crate::document_types::{
 };
 use crate::fileio::{self, Encoding, Eol};
 use crate::filename::next_available_path;
-use crate::folder::join_relative;
 use crate::merge;
 use crate::preview_cache::PreviewCache;
 pub use crate::folder::FolderEntry;
@@ -98,44 +97,16 @@ fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
 
 fn resolve_workspace_entry(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let normalized = normalize_move_path(relative, false)?;
-    let target = join_relative(root, &normalized);
-    let metadata = std::fs::symlink_metadata(&target)?;
-    if is_symlink_or_reparse_point(&metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "シンボリックリンクは参照できません",
-        ));
-    }
-    let canonical_root = root.canonicalize()?;
-    let canonical_target = target.canonicalize()?;
-    if !canonical_target.starts_with(&canonical_root) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "フォルダの外は参照できません",
-        ));
-    }
-    Ok(target)
+    crate::link::resolve_workspace_target(root, &normalized)
 }
 
 fn resolve_workspace_dir(root: &Path, rel_dir: &str) -> io::Result<PathBuf> {
     let normalized = normalize_move_path(rel_dir, true)?;
-    if normalized.is_empty() {
-        return Ok(root.to_path_buf());
-    }
-    let dir = join_relative(root, &normalized);
-    let metadata = std::fs::symlink_metadata(&dir)?;
-    if is_symlink_or_reparse_point(&metadata) {
+    let dir = crate::link::resolve_workspace_target(root, &normalized)?;
+    if !std::fs::metadata(&dir)?.is_dir() {
         return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "シンボリックリンクは参照できません",
-        ));
-    }
-    let canonical_root = root.canonicalize()?;
-    let canonical_dir = dir.canonicalize()?;
-    if !canonical_dir.starts_with(&canonical_root) || !canonical_dir.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "フォルダの外は参照できません",
+            io::ErrorKind::NotFound,
+            "指定されたフォルダが見つかりません",
         ));
     }
     Ok(dir)
@@ -299,6 +270,16 @@ struct EntryPaths {
     source: PathBuf,
     target_dir: PathBuf,
     canonical_source: PathBuf,
+    target_rel_dir: String,
+    source_is_link: bool,
+}
+
+fn join_logical_rel_path(rel_dir: &str, name: &str) -> String {
+    if rel_dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{rel_dir}/{name}")
+    }
 }
 
 fn resolve_entry_paths(
@@ -309,28 +290,34 @@ fn resolve_entry_paths(
 ) -> io::Result<EntryPaths> {
     let source_rel_path = normalize_move_path(source_rel_path, false)?;
     let target_rel_dir = normalize_move_path(target_rel_dir, true)?;
-    let source = join_relative(root, &source_rel_path);
-    let target_dir = join_relative(root, &target_rel_dir);
+    let source_loc = crate::link::resolve_workspace_entry_itself(root, &source_rel_path)?;
+    let source_is_link = source_loc.is_link();
+    let source_is_reparse = source_loc.is_reparse_link;
+    let source = source_loc.entry_path;
+    let target_dir = resolve_workspace_dir(root, &target_rel_dir)?;
     let source_metadata = std::fs::symlink_metadata(&source)?;
-    if source_metadata.file_type().is_symlink() {
+    if source_is_reparse && operation == "コピー" {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("シンボリックリンクは{operation}できません"),
+            "シンボリックリンクはコピーできません",
         ));
     }
-    let canonical_root = root.canonicalize()?;
-    let canonical_source = source.canonicalize()?;
     let canonical_target_dir = target_dir.canonicalize()?;
-    if !canonical_source.starts_with(&canonical_root)
-        || !canonical_target_dir.starts_with(&canonical_root)
-        || !canonical_target_dir.is_dir()
-    {
+    if !canonical_target_dir.is_dir() {
         return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("フォルダの外へは{operation}できません"),
+            io::ErrorKind::NotFound,
+            format!("{operation}先のフォルダが見つかりません"),
         ));
     }
-    if source_metadata.is_dir() && canonical_target_dir.starts_with(&canonical_source) {
+    let canonical_source = if source_is_reparse {
+        source.clone()
+    } else {
+        source.canonicalize()?
+    };
+    if !source_is_reparse
+        && source_metadata.is_dir()
+        && canonical_target_dir.starts_with(&canonical_source)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("フォルダ自身やその配下へは{operation}できません"),
@@ -340,6 +327,8 @@ fn resolve_entry_paths(
         source,
         target_dir,
         canonical_source,
+        target_rel_dir,
+        source_is_link,
     })
 }
 
@@ -815,7 +804,7 @@ impl FolderEntriesPlan {
     pub fn read(self) -> io::Result<Vec<FolderEntry>> {
         let mut entries = crate::folder::list_children(&self.root, &self.rel_dir)?;
         if let Some(path) = self.archive_override {
-            let listed_dir = join_relative(&self.root, &self.rel_dir);
+            let listed_dir = crate::link::resolve_workspace_target(&self.root, &self.rel_dir)?;
             if path.parent() == Some(listed_dir.as_path()) {
                 if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
                     if let Some(entry) = entries.iter_mut().find(|entry| entry.name == name) {
@@ -1111,6 +1100,8 @@ impl Doc {
         open_as: Option<OpenAs>,
         progress: Option<&mut fileio::LoadProgress<'_>>,
     ) -> io::Result<Doc> {
+        let resolved_path = crate::link::resolve_direct_open_path(path)?;
+        let path = resolved_path.as_path();
         let archive_port = archive_port::system();
         if path.is_dir() {
             if let Err(error) = archive_port.cleanup_stale_workspaces(path) {
@@ -1165,8 +1156,11 @@ impl Doc {
         open_as: Option<OpenAs>,
     ) -> Option<Self> {
         let root = self.workspace_root()?;
+        let resolved = crate::link::resolve_workspace_target(&root, rel_path).ok();
         if crate::folder::split_archive_entry_path(rel_path).is_some()
-            || (self.source.path() == Some(join_relative(&root, rel_path).as_path())
+            || (resolved
+                .as_deref()
+                .is_some_and(|target| self.source.path() == Some(target))
                 && self.open_as == open_as)
         {
             return None;
@@ -2101,12 +2095,11 @@ impl Doc {
 
     fn prepare_destination(
         &mut self,
-        root: &Path,
         destination: &Path,
+        destination_rel_path: &str,
         overwrite: bool,
         collision_message: &str,
     ) -> io::Result<Option<String>> {
-        let destination_rel_path = relative_entry_path(root, destination)?;
         let exists = match std::fs::symlink_metadata(destination) {
             Ok(_) => true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -2121,8 +2114,8 @@ impl Doc {
                 collision_message,
             ));
         }
-        self.delete_entry(&destination_rel_path)?;
-        Ok(Some(destination_rel_path))
+        self.delete_entry(destination_rel_path)?;
+        Ok(Some(destination_rel_path.to_string()))
     }
 
     fn restore_replaced_destination(&mut self, destination_rel_path: Option<&str>) {
@@ -2141,25 +2134,11 @@ impl Doc {
             .folder_root()
             .map(Path::to_path_buf)
             .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let old_abs = join_relative(&root, &rel_path);
-        let metadata = std::fs::symlink_metadata(&old_abs)?;
-        if metadata.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "シンボリックリンクは名前変更できません",
-            ));
-        }
-        let canonical_root = root.canonicalize()?;
-        let canonical_old = old_abs.canonicalize()?;
-        if canonical_old == canonical_root || !canonical_old.starts_with(&canonical_root) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "フォルダの外は名前変更できません",
-            ));
-        }
-        let parent = old_abs
-            .parent()
-            .ok_or_else(|| io::Error::other("不正なパスです"))?;
+        let loc = crate::link::resolve_workspace_entry_itself(&root, &rel_path)?;
+        let is_link_self = loc.is_link();
+        let old_abs = loc.entry_path;
+        let _metadata = std::fs::symlink_metadata(&old_abs)?;
+        let parent = &loc.parent_real_dir;
         let new_abs = parent.join(new_name);
         if std::fs::symlink_metadata(&new_abs).is_ok()
             && !equivalent_existing_path(&old_abs, &new_abs)
@@ -2169,9 +2148,18 @@ impl Doc {
                 "同名のファイルまたはフォルダが既にあります",
             ));
         }
-        let asset_plan = markdown_asset_move_plan(&old_abs, &new_abs)?;
+        let asset_plan = if is_link_self {
+            None
+        } else {
+            markdown_asset_move_plan(&old_abs, &new_abs)?
+        };
         let current_path = self.source.display_path().map(Path::to_path_buf);
-        let affected = is_delete_target_affected(current_path.as_deref(), &canonical_old)?;
+        let affected = if is_link_self {
+            false
+        } else {
+            let canonical_old = old_abs.canonicalize()?;
+            is_delete_target_affected(current_path.as_deref(), &canonical_old)?
+        };
         with_markdown_asset_move(asset_plan, || {
             let mut held_target =
                 affected.then(|| std::mem::replace(&mut self.source.target, Target::None));
@@ -2245,6 +2233,8 @@ impl Doc {
             source,
             target_dir,
             canonical_source,
+            target_rel_dir,
+            source_is_link: _,
         } = resolve_entry_paths(&root, source_rel_path, target_rel_dir, "コピー")?;
         let source_name = source.file_name().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "コピー元の名前を取得できません")
@@ -2255,6 +2245,8 @@ impl Doc {
             crate::validate_windows_file_name(target_name)?;
             std::ffi::OsString::from(target_name)
         };
+        let name_str = name.to_string_lossy().into_owned();
+        let destination_rel_path = join_logical_rel_path(&target_rel_dir, &name_str);
         let destination = target_dir.join(name);
         if destination == source
             || std::fs::canonicalize(&destination).ok().is_some_and(|path| path == canonical_source)
@@ -2265,16 +2257,14 @@ impl Doc {
             ));
         }
         let replaced = self.prepare_destination(
-            &root,
             &destination,
+            &destination_rel_path,
             overwrite,
             "コピー先に同名のファイルまたはフォルダがあります",
         )?;
         if let Err(error) = copy_entry_recursive(&source, &destination) {
             if std::fs::symlink_metadata(&destination).is_ok() {
-                let _ = self.delete_entry_without_backup(
-                    &relative_entry_path(&root, &destination)?,
-                );
+                let _ = self.delete_entry_without_backup(&destination_rel_path);
             }
             self.restore_replaced_destination(replaced.as_deref());
             return Err(error);
@@ -2309,6 +2299,8 @@ impl Doc {
             source,
             target_dir,
             canonical_source,
+            target_rel_dir,
+            source_is_link,
         } = resolve_entry_paths(&root, source_rel_path, target_rel_dir, "移動")?;
         let source_name = source.file_name().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "移動元の名前を取得できません")
@@ -2319,6 +2311,8 @@ impl Doc {
             crate::validate_windows_file_name(target_name)?;
             std::ffi::OsString::from(target_name)
         };
+        let name_str = name.to_string_lossy().into_owned();
+        let destination_rel_path = join_logical_rel_path(&target_rel_dir, &name_str);
         let destination = target_dir.join(name);
         if destination == source
             || std::fs::canonicalize(&destination).ok().is_some_and(|path| path == canonical_source)
@@ -2330,12 +2324,20 @@ impl Doc {
                 .unwrap_or_else(|| root.to_string_lossy().into_owned());
             return self.info(path);
         }
-        let asset_plan = markdown_asset_move_plan(&source, &destination)?;
+        let asset_plan = if source_is_link {
+            None
+        } else {
+            markdown_asset_move_plan(&source, &destination)?
+        };
         let current_path = self.source.display_path().map(Path::to_path_buf);
-        let affected = is_delete_target_affected(current_path.as_deref(), &canonical_source)?;
+        let affected = if source_is_link {
+            false
+        } else {
+            is_delete_target_affected(current_path.as_deref(), &canonical_source)?
+        };
         let replaced = self.prepare_destination(
-            &root,
             &destination,
+            &destination_rel_path,
             overwrite,
             "移動先に同名のファイルまたはフォルダがあります",
         )?;
@@ -2417,25 +2419,19 @@ impl Doc {
             .folder_root()
             .map(Path::to_path_buf)
             .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let target = join_relative(&root, &rel_path);
-        let metadata = std::fs::symlink_metadata(&target)?;
-        if metadata.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "シンボリックリンクは削除できません",
-            ));
-        }
-        let canonical_root = root.canonicalize()?;
-        let canonical_target = target.canonicalize()?;
-        if canonical_target == canonical_root || !canonical_target.starts_with(&canonical_root) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "フォルダの外は削除できません",
-            ));
-        }
+        let loc = crate::link::resolve_workspace_entry_itself(&root, &rel_path)?;
+        let is_link_self = loc.is_link();
+        let is_reparse_link = loc.is_reparse_link;
+        let target = loc.entry_path;
+        let _metadata = std::fs::symlink_metadata(&target)?;
 
         let current_path = self.source.display_path().map(Path::to_path_buf);
-        let affected = is_delete_target_affected(current_path.as_deref(), &canonical_target)?;
+        let affected = if is_link_self {
+            false
+        } else {
+            let canonical_target = target.canonicalize()?;
+            is_delete_target_affected(current_path.as_deref(), &canonical_target)?
+        };
         let mut held_target = if affected {
             Some(std::mem::replace(&mut self.source.target, Target::None))
         } else {
@@ -2446,7 +2442,7 @@ impl Doc {
             .map(release_target_file)
             .unwrap_or(false);
         let released_mapping = affected && self.buf.release_mapping();
-        let backup = if record_backup {
+        let backup = if record_backup && !is_reparse_link {
             match create_delete_backup(&target) {
                 Ok(backup) => Some(backup),
                 Err(error) => {
@@ -2527,36 +2523,19 @@ impl Doc {
             .folder_root()
             .map(Path::to_path_buf)
             .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let target = join_relative(&root, &rel_path);
+        let loc = match crate::link::resolve_workspace_entry_itself(&root, &rel_path) {
+            Ok(loc) => loc,
+            Err(error) => {
+                self.deleted_entries.insert(index, entry);
+                return Err(error);
+            }
+        };
+        let target = loc.entry_path;
         if std::fs::symlink_metadata(&target).is_ok() {
             self.deleted_entries.insert(index, entry);
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "元の場所に同名のファイルまたはフォルダがあります",
-            ));
-        }
-        let parent = target
-            .parent()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "元の場所が不正です"))?;
-        let canonical_root = match root.canonicalize() {
-            Ok(path) => path,
-            Err(error) => {
-                self.deleted_entries.insert(index, entry);
-                return Err(error);
-            }
-        };
-        let canonical_parent = match parent.canonicalize() {
-            Ok(path) => path,
-            Err(error) => {
-                self.deleted_entries.insert(index, entry);
-                return Err(error);
-            }
-        };
-        if !canonical_parent.starts_with(&canonical_root) {
-            self.deleted_entries.insert(index, entry);
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "フォルダの外へは戻せません",
             ));
         }
         if let Err(error) = copy_entry_recursive(&entry.backup, &target) {
@@ -7207,5 +7186,114 @@ mod tests {
         assert!(entries.iter().any(|entry| entry.name == "alpha.txt"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: リンク境界に従うファイル操作
+    // Scenario: リンク本体への操作はリンク自体に作用し、リンク配下への操作はリンク先実フォルダに作用する
+    // Given: ワークスペース外の実フォルダを指す docs.lnk を配置したフォルダタブを開く
+    // When: docs.lnk 配下で新規作成・名前変更・コピー・移動・削除を行い、さらに docs.lnk 本体も名前変更・削除する
+    // Then: 配下操作はリンク先実フォルダに反映され、docs.lnk 本体の名前変更・削除では実フォルダの中身が消えない
+    #[cfg(windows)]
+    #[test]
+    fn scenario_link_entry_operations_and_descendant_operations() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let ws = std::env::temp_dir().join(format!("wasabipad_doc_lnk_ws_{}_{unique}", std::process::id()));
+        let ext = std::env::temp_dir().join(format!("wasabipad_doc_lnk_ext_{}_{unique}", std::process::id()));
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(ext.join("api")).unwrap();
+        let docs_lnk = ws.join("docs.lnk");
+        crate::link::create_test_lnk(&docs_lnk, &ext.to_string_lossy()).unwrap();
+
+        let mut d = Doc::open(&ws).unwrap();
+        // リンク配下に新規メモ作成
+        let created = d
+            .create_note(
+                Some("docs.lnk/api"),
+                "spec.md",
+                Encoding::Utf8 { bom: false },
+                Eol::Lf,
+            )
+            .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&created.path).unwrap(),
+            std::fs::canonicalize(ext.join("api/spec.md")).unwrap()
+        );
+        // リンク配下にフォルダ作成
+        let dir_name = d.create_folder("docs.lnk/api", "sub").unwrap();
+        assert!(ext.join("api").join(&dir_name).is_dir());
+        // リンク配下のファイルを名前変更
+        d.rename_entry("docs.lnk/api/spec.md", "spec2.md").unwrap();
+        assert!(ext.join("api/spec2.md").exists());
+        assert!(!ext.join("api/spec.md").exists());
+        // リンク配下のファイルをコピー・移動
+        d.copy_entry_as("docs.lnk/api/spec2.md", "docs.lnk/api/sub", "copied.md", false)
+            .unwrap();
+        assert!(ext.join("api/sub/copied.md").exists());
+        d.move_entry_as("docs.lnk/api/sub/copied.md", "docs.lnk", "moved.md", false)
+            .unwrap();
+        assert!(ext.join("moved.md").exists());
+        // リンク配下のファイルを削除（復元も可）
+        d.delete_entry("docs.lnk/moved.md").unwrap();
+        assert!(!ext.join("moved.md").exists());
+        d.restore_deleted_entry("docs.lnk/moved.md").unwrap();
+        assert!(ext.join("moved.md").exists());
+
+        // リンク本体の名前変更と削除はリンク本体にのみ作用し、実フォルダは維持される
+        d.rename_entry("docs.lnk", "docs_renamed.lnk").unwrap();
+        assert!(ws.join("docs_renamed.lnk").exists());
+        assert!(!docs_lnk.exists());
+        assert!(ext.join("api/spec2.md").exists());
+
+        d.delete_entry("docs_renamed.lnk").unwrap();
+        assert!(!ws.join("docs_renamed.lnk").exists());
+        assert!(ext.join("api/spec2.md").exists());
+
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&ext);
+    }
+
+    // Feature: ファイルリンクの閲覧と上書き保存
+    // Scenario: ファイル .lnk を選択するとリンク先実ファイルが開き、編集・上書き保存が実ファイルへ反映される
+    // Given: ワークスペース外のテキストファイルを指す note.lnk を配置したフォルダタブを開く
+    // When: select_entry("note.lnk") で開き、本文を編集して save() する
+    // Then: DocInfo.path が実ファイルパスとなり、保存内容がリンク先実ファイルへ書き込まれる
+    #[cfg(windows)]
+    #[test]
+    fn scenario_file_lnk_opens_and_saves_target_file() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let ws = std::env::temp_dir().join(format!("wasabipad_doc_filelnk_ws_{}_{unique}", std::process::id()));
+        let ext = std::env::temp_dir().join(format!("wasabipad_doc_filelnk_ext_{}_{unique}", std::process::id()));
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+        let target = ext.join("real.md");
+        std::fs::write(&target, "before").unwrap();
+        let file_lnk = ws.join("note.lnk");
+        crate::link::create_test_lnk(&file_lnk, &target.to_string_lossy()).unwrap();
+
+        let mut d = Doc::open(&ws).unwrap();
+        let info = d.select_entry("note.lnk").unwrap().unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&info.path).unwrap(),
+            std::fs::canonicalize(&target).unwrap()
+        );
+        d.edit(
+            PosC { line: 0, col: 0 },
+            PosC { line: 0, col: 6 },
+            PosC { line: 0, col: 6 },
+            "after",
+            false,
+        );
+        d.save(Path::new(&info.path), Encoding::Utf8 { bom: false }, Eol::Lf)
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "after");
+
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&ext);
     }
 }

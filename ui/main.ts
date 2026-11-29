@@ -1453,6 +1453,17 @@ const workspaceHost = new WorkspaceHost(
       },
       onDropEntries: (request) => folderActions.dropEntries(request),
       onUndoLastDrop: () => folderActions.undoLastDrop(),
+      onExpandedLinkLost: (collapsedRelPaths) => {
+        const selected = doc.current.selectedRelPath;
+        if (selected && collapsedRelPaths.some((lost) => selected === lost || selected.startsWith(`${lost}/`))) {
+          if (!doc.current.dirty) {
+            doc.markDeleted();
+          } else {
+            doc.setSelectedRelPath("");
+            addressbar.render(doc.current.displayPath, doc.current.folderRoot);
+          }
+        }
+      },
       onTreeError: async (error) => {
         if (!isPasswordCancelled(error)) await showError("フォルダを展開できませんでした", error);
       },
@@ -1522,7 +1533,9 @@ void api.onDocumentLoadProgress((progress) => {
 async function openInNewTab(relPath: string, goto?: api.Pos): Promise<boolean> {
   const root = doc.current.folderRoot;
   if (!root) return false;
-  return tabs.openInNewTab(joinWindowsRoot(root, relPath), goto);
+  const resolved = sidebar.resolveRealPath(relPath)
+    ?? await api.resolveWorkspacePath(relPath).catch(() => joinWindowsRoot(root, relPath));
+  return tabs.openInNewTab(resolved, goto);
 }
 
 const windowChrome = new WindowChrome($("titlebar"), win, {
@@ -2014,6 +2027,7 @@ tabs = new TabManager($("tabs"), doc, {
   workspace: {
     capture: () => ({ ...sidebar.captureViewState(), fileTreeWidth: manualSidebarWidth, gitPreviewPath: gitPreviewTarget?.path ?? null }),
     reset: () => { ++gitSelectionGeneration; gitPreviewTarget = null; sidebar.resetViewState(); },
+    isLinkPath: (relPath) => sidebar.hasLinkInPath(relPath),
     restore: async (state) => {
       const owner = tabs.state.activeId;
       setSidebarWidth(state?.fileTreeWidth ?? getSetting("sidebarWidth"));

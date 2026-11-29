@@ -56,4 +56,16 @@ describe("Feature: viewer viewport layout", () => {
     expect(style).not.toMatch(/\.viewer-caret-line\s*\{[^}]*padding-left:/s);
   });
 
+  // Feature: ビューアステータスバーのテーマ枠色化と1行固定
+  // Scenario: 別ウィンドウビューアのステータスバーもテーマ枠色と1行固定に統一する
+  // Given: viewer.css のステータスバー定義を読み込む
+  // When: 背景色・文字色・境界線・Lightテーマ警告色・ボタン縮小抑止を確認する
+  // Then: --bg-side と --fg と --border-strong を使い、Lightテーマでも警告文が判読可能でボタンが縮まない
+  it("Scenario: ビューアのステータスバーをテーマ枠色と1行固定にする", () => {
+    expect(style).toMatch(/#statusbar\s*\{[^}]*background:\s*var\(--bg-side\);[^}]*color:\s*var\(--fg\);[^}]*border-top:\s*1px solid var\(--border-strong\);[^}]*box-sizing:\s*border-box;/s);
+    expect(style).toMatch(/:root\[data-theme="light"\]\s+#viewer-summary\.warning\s*\{[^}]*color:\s*#8a5300;/s);
+    expect(style).toMatch(/\.st-spacer\s*\{[^}]*flex:\s*1 1 0;[^}]*min-width:\s*0;/s);
+    expect(style).toMatch(/#statusbar button\s*\{[^}]*color:\s*inherit;[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s);
+  });
+
 });

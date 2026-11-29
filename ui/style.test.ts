@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const style = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+const themeStyle = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const viewerHtml = readFileSync(new URL("../viewer.html", import.meta.url), "utf8");
 const viewerStyle = readFileSync(new URL("./viewer.css", import.meta.url), "utf8");
@@ -250,5 +251,37 @@ describe("Feature: 自動調整時のファイル名省略と横スクロール�
     expect(style).toMatch(/\.fv-tree\.fv-auto-fit\s+\.fv-folder-rows\s*>\s*\.fv-row\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;/s);
     expect(style).toMatch(/\.fv-tree\.fv-auto-fit\s+\.fv-name\s*\{[^}]*flex:\s*1 1 0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/s);
     expect(style).toMatch(/\.fv-tree\.fv-auto-fit\s+\.fv-rename-input\s*\{[^}]*flex:\s*1 1 0;[^}]*width:\s*auto;[^}]*max-width:\s*320px;/s);
+  });
+});
+
+describe("Feature: ステータスバーのテーマ枠色化と1行固定", () => {
+  // Feature: ステータスバーのテーマ枠色化
+  // Scenario: ステータスバーを青固定にせず各テーマの枠色と前景色で描画する
+  // Given: style.css と theme.css のステータスバー定義を読み込む
+  // When: #statusbar 周辺の背景色・文字色・区切り線・バッジ色を確認する
+  // Then: --bg-side と --fg と --border-strong を使い、白半透明固定や --bg-status をステータスバー背景に使わない（--bg-status 定義自体は他所用に残る）
+  it("Scenario: ステータスバーを各テーマの枠色と文字色に統一する", () => {
+    expect(style).toMatch(/#statusbar\s*\{[^}]*background:\s*var\(--bg-side\);[^}]*color:\s*var\(--fg\);[^}]*border-top:\s*1px solid var\(--border-strong\);[^}]*box-sizing:\s*border-box;/s);
+    expect(style).not.toMatch(/#statusbar\s*\{[^}]*--bg-status/s);
+    expect(style).toMatch(/#file-statusbar\s*\{[^}]*border-right:\s*1px solid var\(--border-strong\);/s);
+    expect(style).toMatch(/\.st-sep\s*\{[^}]*background:\s*var\(--border-strong\);/s);
+    expect(style).toMatch(/#statusbar button, #statusbar select\s*\{[^}]*color:\s*inherit;/s);
+    expect(style).toMatch(/#statusbar input\s*\{[^}]*border-bottom:\s*1px solid var\(--border-strong\);/s);
+    expect(style).toMatch(/#st-size\.is-huge\s*\{[^}]*color:\s*#1e1e1e;/s);
+    expect(themeStyle).toContain("--bg-status: #007acc;");
+  });
+
+  // Feature: ステータスバーの1行固定表示
+  // Scenario: 横幅を狭めても2行へ折り返さず後ろの項目から順に隠す
+  // Given: style.css のステータスバー配置規則を読み込む
+  // When: 折り返し禁止・クリップ・縮小抑止の規則を確認する
+  // Then: #statusbar と #editing-statusbar が nowrap + overflow: hidden になり、可変スペーサー以外の項目が flex-shrink: 0 で1行を維持する
+  it("Scenario: 横幅縮小時に2行化せず1行のまま右端から隠す", () => {
+    expect(style).toMatch(/#statusbar\s*\{[^}]*white-space:\s*nowrap;[^}]*overflow:\s*hidden;/s);
+    expect(style).toMatch(/#file-statusbar, #editing-statusbar\s*\{[^}]*white-space:\s*nowrap;/s);
+    expect(style).toMatch(/#editing-statusbar\s*\{[^}]*overflow:\s*hidden;/s);
+    expect(style).toMatch(/#file-statusbar > \*, #editing-statusbar > :not\(\.st-spacer\)\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/s);
+    expect(style).toMatch(/\.st-spacer\s*\{[^}]*flex:\s*1 1 0;[^}]*min-width:\s*0;/s);
+    expect(style).toMatch(/#statusbar button, #statusbar select\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s);
   });
 });

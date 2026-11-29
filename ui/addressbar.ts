@@ -14,9 +14,17 @@ export interface AddressBarPorts {
   onSettings: () => void;
 }
 
+export interface BreadcrumbSegment {
+  label: string;
+  path: string;
+  isLink?: boolean;
+  targetPath?: string;
+  openInNewTab?: boolean;
+}
+
 // ドライブ文字は "C:\" で1区切り、以降は各フォルダ名。パンくずの各項目が
 // そのまま「開く対象の絶対パス」になるよう、累積したパスを持たせる。
-export function pathSegments(path: string): { label: string; path: string }[] {
+export function pathSegments(path: string): BreadcrumbSegment[] {
   const normalized = path.replaceAll("/", "\\");
   const drive = normalized.match(/^[A-Za-z]:\\/);
   if (!drive) return [{ label: path, path }];
@@ -38,6 +46,7 @@ export class AddressBar {
   private breadcrumb: HTMLElement;
   private folderRoot: string | null = null;
   private draftPath: string | null = null;
+  private lastRender: { path: string; segments?: BreadcrumbSegment[] } | null = null;
 
   constructor(private host: HTMLElement, private ports: AddressBarPorts) {
     this.input = this.pick<HTMLInputElement>("addressbar");
@@ -45,9 +54,9 @@ export class AddressBar {
 
     this.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && this.path && !this.isDraftPath(this.path)) this.ports.onOpen(this.path);
-      else if (e.key === "Escape") this.renderPath(this.input.value);
+      else if (e.key === "Escape") this.restoreBreadcrumb();
     });
-    this.input.addEventListener("blur", () => this.renderPath(this.input.value));
+    this.input.addEventListener("blur", () => this.restoreBreadcrumb());
     this.breadcrumb.addEventListener("click", () => this.edit());
     this.pick("addressbar-fav").addEventListener("click", ports.onFavorite);
     this.pick("addressbar-save").addEventListener("click", ports.onSave);
@@ -67,20 +76,31 @@ export class AddressBar {
     return this.input.value.trim();
   }
 
-  render(path: string, folderRoot: string | null = null, draft = false) {
+  render(path: string, folderRoot: string | null = null, draft = false, segments?: BreadcrumbSegment[]) {
     this.folderRoot = folderRoot;
     this.draftPath = draft ? path : null;
-    this.renderPath(path);
+    this.lastRender = { path, segments };
+    this.renderPath(path, segments);
+  }
+
+  private restoreBreadcrumb() {
+    const current = this.input.value;
+    if (this.lastRender && current === this.lastRender.path) {
+      this.renderPath(this.lastRender.path, this.lastRender.segments);
+    } else {
+      this.renderPath(current);
+    }
   }
 
   private isDraftPath(path: string): boolean {
     return this.draftPath !== null && comparablePath(path) === comparablePath(this.draftPath);
   }
 
-  private renderPath(path: string) {
+  private renderPath(path: string, segments?: BreadcrumbSegment[]) {
     const folderRootKey = this.folderRoot ? comparablePath(this.folderRoot) : null;
     this.input.value = path;
-    this.breadcrumb.replaceChildren(...pathSegments(path).flatMap((segment, index) => {
+    const list = segments && segments.length > 0 ? segments : pathSegments(path);
+    this.breadcrumb.replaceChildren(...list.flatMap((segment, index) => {
       const items: Node[] = [];
       if (index) {
         const separator = document.createElement("span");
@@ -90,13 +110,25 @@ export class AddressBar {
       }
       const button = document.createElement("button");
       button.className = "addressbar-crumb";
-      button.textContent = segment.label;
-      button.title = segment.path;
+      if (segment.isLink) {
+        const label = document.createElement("span");
+        label.className = "addressbar-crumb-text";
+        label.textContent = segment.label;
+        const badge = document.createElement("span");
+        badge.className = "addressbar-crumb-link";
+        badge.setAttribute("aria-hidden", "true");
+        badge.textContent = "↗";
+        button.append(label, badge);
+        button.title = segment.targetPath ?? segment.path;
+      } else {
+        button.textContent = segment.label;
+        button.title = segment.path;
+      }
       if (this.isDraftPath(segment.path)) {
         button.disabled = true;
         button.title = `${segment.path}（未保存）`;
       }
-      const isFolderRoot = folderRootKey !== null && comparablePath(segment.path) === folderRootKey;
+      const isFolderRoot = !segment.openInNewTab && folderRootKey !== null && comparablePath(segment.path) === folderRootKey;
       if (isFolderRoot) {
         button.classList.add("addressbar-crumb-root");
         button.setAttribute("aria-current", "location");
@@ -106,7 +138,7 @@ export class AddressBar {
       };
       button.addEventListener("click", (event) => {
         event.stopPropagation();
-        open(!isFolderRoot);
+        open(segment.openInNewTab ? true : !isFolderRoot);
       });
       button.addEventListener("auxclick", (event) => {
         if (!preventMiddleClickDefault(event)) return;

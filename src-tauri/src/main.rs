@@ -283,13 +283,28 @@ async fn folder_metadata(
         .ok_or_else(|| "no folder".to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         paths.into_iter().map(|path| {
-            let relative = std::path::Path::new(&path);
-            if relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-                return Err("invalid path".to_string());
-            }
-            Ok(wasabipad_core::tree_metadata(&root.join(relative), include_counts))
+            let entry_path = wasabipad_core::resolve_workspace_entry_path(&root, &path)
+                .map_err(|e| e.to_string())?;
+            Ok(wasabipad_core::tree_metadata(&entry_path, include_counts))
         }).collect()
     }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn resolve_workspace_path(
+    rel_path: String,
+    window: tauri::WebviewWindow,
+    state: State<'_>,
+) -> Result<String, String> {
+    access::require_main_window(&window)?;
+    let root = state::with_doc(&state, |doc| doc.workspace_root())?
+        .ok_or_else(|| "no folder".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        wasabipad_core::resolve_workspace_path_string(&root, &rel_path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1980,6 +1995,7 @@ fn main() {
             set_archive_password,
             list_folder_entries,
             folder_metadata,
+            resolve_workspace_path,
             workspace_search,
             workspace_search_cancel,
             create_note,

@@ -57,6 +57,8 @@ export interface FolderActionsSidebarPort {
   refreshFolderEntries: () => void | Promise<void>;
   clearFolderMoveUndo?: () => void;
   expandAllFolder: (relDir: string) => void | Promise<void>;
+  resolveRealPath?: (relPath: string) => string | null;
+  resolveEntryRealPath?: (relPath: string) => string | null;
 }
 
 export type FolderActionsApi = Pick<
@@ -131,7 +133,11 @@ export class FolderActions {
   }
 
   private toAbsolute(relPath: string): string {
-    return joinWindowsRoot(this.root!, relPath);
+    return this.ports.sidebar.resolveEntryRealPath?.(relPath) ?? joinWindowsRoot(this.root!, relPath);
+  }
+
+  private toTargetAbsolute(relPath: string): string {
+    return this.ports.sidebar.resolveRealPath?.(relPath) ?? joinWindowsRoot(this.root!, relPath);
   }
 
   private pathContains(selectedRelPath: string, relPath: string): boolean {
@@ -158,7 +164,7 @@ export class FolderActions {
     const root = this.root;
     if (!root) return; // アーカイブ閲覧中はファイル操作の対象がない
     const revealPath = target ? this.toAbsolute(target.relPath) : root;
-    const revealIsDir = target ? target.isDir : true;
+    const revealIsDir = target ? target.isDir && !/\.lnk$/i.test(revealPath) : true;
     const items: MenuItem[] = [];
     items.push({
       label: MENU_LABELS.explorer,
@@ -216,7 +222,7 @@ export class FolderActions {
       items.push({
         label: MENU_LABELS.newWindow,
         iconClass: MENU_ICON.newWindow,
-        action: () => this.ports.onOpenInNewWindow(this.toAbsolute(target.relPath), target.goto),
+        action: () => this.ports.onOpenInNewWindow(this.toTargetAbsolute(target.relPath), target.goto),
       });
       if (target.isDir) {
         items.push({
@@ -231,7 +237,7 @@ export class FolderActions {
         pushPaste();
       }
       if (!target.isDir) {
-        const externalPath = this.toAbsolute(target.relPath);
+        const externalPath = this.toTargetAbsolute(target.relPath);
         if (operationTargets.some((entry) => entry.relPath === target.relPath)) {
           items.push(createOpenAsMenu((openAs) => this.ports.onOpenAs(target.relPath, openAs)));
         }
@@ -255,7 +261,7 @@ export class FolderActions {
         label: MENU_LABELS.address,
         iconClass: MENU_ICON.address,
         sep: !target.isDir,
-        action: () => this.ports.onOpenPath(this.toAbsolute(target.relPath)),
+        action: () => this.ports.onOpenPath(this.toTargetAbsolute(target.relPath)),
       });
       if (target.isDir && operationTargets.length && this.services.writeClipboardText) {
         items.push({
@@ -268,7 +274,7 @@ export class FolderActions {
     const favoriteItem: MenuItem = {
       label: MENU_LABELS.favorite,
       iconClass: MENU_ICON.favorite,
-      action: () => this.ports.onAddFavorite(revealPath),
+      action: () => this.ports.onAddFavorite(target ? this.toTargetAbsolute(target.relPath) : root),
       sep: target?.isDir !== false,
     };
     if (target) items.push(favoriteItem);
@@ -741,10 +747,9 @@ export class FolderActions {
           operation.eol,
         );
         if (!sameWindowsPath(this.root, expectedRoot)) return;
-        const root = this.root;
-        const actualRelPath = info.path && root
-          ? relativePathFromRoot(root, info.path)
-          : operation.relPath;
+        const parent = parentRelPath(operation.relPath);
+        const actualName = info.path ? basename(info.path) : basename(operation.relPath);
+        const actualRelPath = parent ? `${parent}/${actualName}` : actualName;
         operation.relPath = actualRelPath;
         this.doc.setSelectedRelPath(actualRelPath);
         this.doc.applyDocInfo(info);
@@ -759,7 +764,7 @@ export class FolderActions {
   }
 
   private registeredCommandMenu(relPath: string): MenuItem {
-    const path = this.toAbsolute(relPath);
+    const path = this.toTargetAbsolute(relPath);
     return createRegisteredCommandMenu(path, {
       promptFields: this.services.promptFields,
       confirmMessage: this.services.confirmMessage,
@@ -774,7 +779,7 @@ export class FolderActions {
       await this.reportError("新規メモを作成できませんでした", new Error("フォルダを開いていません"));
       return;
     }
-    const directory = relDir ? joinWindowsRoot(root, relDir) : root;
+    const directory = relDir ? this.toTargetAbsolute(relDir) : root;
     let spec: MemoCreationSpec | null;
     try {
       spec = await this.doc.promptMemoSpec(directory);
@@ -792,9 +797,8 @@ export class FolderActions {
       return;
     }
     if (!sameWindowsPath(this.root, root)) return;
-    const relPath = info.path && root
-      ? relativePathFromRoot(root, info.path)
-      : relDir ? `${relDir}/${requestedName}` : requestedName;
+    const actualName = info.path ? basename(info.path) : requestedName;
+    const relPath = relDir ? `${relDir}/${actualName}` : actualName;
     this.recordOperations([{
       kind: "create",
       relPath,
@@ -957,9 +961,11 @@ export class FolderActions {
         parentRelPath(rebase.newRelPath),
         basename(rebase.newRelPath),
       );
-      const selectedRelPath = rebasedSelected !== currentSelected ? rebasedSelected : infoRelPath;
-      this.doc.applyRenamed(info, selectedRelPath);
+      const selectedRelPath = rebasedSelected !== currentSelected
+        ? rebasedSelected
+        : (currentSelected || infoRelPath);
       await this.ports.sidebar.selectByRelPath(selectedRelPath);
+      this.doc.applyRenamed(info, selectedRelPath);
     }
   }
 

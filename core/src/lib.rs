@@ -17,6 +17,7 @@ mod folder;
 mod fuzzy;
 mod git_preview;
 mod hugebuf;
+mod link;
 mod merge;
 pub mod office_preview;
 mod preview_cache;
@@ -41,6 +42,7 @@ pub use doc::{
 pub use fileio::{Encoding, EncodingId, Eol};
 pub use filename::{next_available_path, validate_windows_file_name};
 pub use folder::{tree_metadata, TreeMetadata};
+pub use link::{resolve_workspace_entry_path, resolve_workspace_path_string};
 pub use git_preview::{resolve_git_worktree_file, read_git_worktree_files, read_git_worktree_diff, read_git_branches, read_git_history, read_git_files, read_git_diff, GitBranch, GitCommit, GitHistory, GitChangedFile, GitFileDiff};
 pub use office_preview::{
     office_kind_for_extension, office_kind_for_path, parse_office_document, ExcelCell,
