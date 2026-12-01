@@ -323,3 +323,50 @@ it.each([
     expect(relay).not.toHaveBeenCalled();
   } finally { controller.abort(); frame.remove(); }
 });
+
+// Feature: 外部HTML子フレームからのメッセージは opaque origin ("null") のみ受理する
+// Scenario: frame.contentWindow 由来でも origin が "null" 以外ならナビゲーション・設定要求を拒否する
+// Given: bindExternalSourceNavigation と bindExternalPreviewPreferences を接続した iframe
+// When: source が frame.contentWindow かつ origin が "https://evil.example" の MessageEvent を送る
+// Then: どちらの relay も呼ばれない
+it("Scenario: rejects non-opaque origin messages even when source matches frame.contentWindow", () => {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const navRelay = vi.fn();
+  const prefRelay = vi.fn();
+  const controller = new AbortController();
+  bindExternalSourceNavigation(frame, "render-origin", navRelay, controller.signal);
+  bindExternalPreviewPreferences(frame, "render-origin", prefRelay, controller.signal);
+  window.dispatchEvent(new MessageEvent("message", {
+    source: window.parent,
+    origin: window.location.origin,
+    data: { type: "wasabipad-external-preference-ready", render_id: "render-origin" },
+  }));
+  try {
+    window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow,
+      origin: "https://evil.example",
+      data: {
+        type: "wasabipad-external-source-navigation",
+        request_id: 1,
+        offset: 0,
+        source_hash: "a".repeat(64),
+      },
+    }));
+    window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow,
+      origin: "https://evil.example",
+      data: {
+        type: "wasabipad-external-preference-request",
+        request_id: 1,
+        key: "display.option",
+        value: true,
+      },
+    }));
+    expect(navRelay).not.toHaveBeenCalled();
+    expect(prefRelay).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
+    frame.remove();
+  }
+});

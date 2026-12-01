@@ -1340,8 +1340,22 @@ settingsPorts = {
   setTheme: applyTheme,
   getSetting,
   setSetting,
-  applyFontFamily: (family) => editor.setFont(family, getSetting("fontSize"), "family"),
-  applyFontSize: (size) => editor.setFont(getSetting("fontFamily"), size, "size"),
+  applyFontFamily: (family) => {
+    restoringEditorFont = true;
+    try {
+      editor.setFont(family, getSetting("fontSize"), "family");
+    } finally {
+      restoringEditorFont = false;
+    }
+  },
+  applyFontSize: (size) => {
+    restoringEditorFont = true;
+    try {
+      editor.setFont(getSetting("fontFamily"), size, "size");
+    } finally {
+      restoringEditorFont = false;
+    }
+  },
   applyIndent: (size) => {
     editor.setTabSize(size);
     editingStatusbar.setIndent(size);

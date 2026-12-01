@@ -54,7 +54,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build
-        run: npm run tauri build
+        shell: bash
+        run: npm run tauri -- build --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: Collect files
         shell: pwsh

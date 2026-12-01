@@ -749,6 +749,28 @@ export function createOfficePreviewController(
     }
   };
 
+  const OFFICE_MEDIA_LOAD_CONCURRENCY = 3;
+  let mediaQueue: Array<() => Promise<void>> = [];
+  let mediaInFlight = 0;
+  let mediaRenderGeneration = 0;
+
+  const resetMediaLoads = () => {
+    mediaRenderGeneration += 1;
+    mediaQueue = [];
+    mediaAssets.revokeAll();
+  };
+
+  const pumpMediaQueue = () => {
+    while (mediaInFlight < OFFICE_MEDIA_LOAD_CONCURRENCY && mediaQueue.length > 0) {
+      const task = mediaQueue.shift()!;
+      mediaInFlight += 1;
+      void task().finally(() => {
+        mediaInFlight -= 1;
+        pumpMediaQueue();
+      });
+    }
+  };
+
   const queueMediaLoad = (
     img: HTMLImageElement,
     placeholder: HTMLElement,
@@ -757,17 +779,27 @@ export function createOfficePreviewController(
     mimeType: string,
     generation: number,
   ) => {
-    void ports.readMedia(sessionId, mediaId).then((buffer) => {
-      if (disposed || generation !== loadGeneration || activeSessionId !== sessionId) return;
-      const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-      const url = mediaAssets.track(createUrl(bytes, mimeType));
-      img.src = url;
-      img.hidden = false;
-      placeholder.remove();
-    }).catch(() => {
-      if (disposed || generation !== loadGeneration) return;
-      placeholder.textContent = `[画像読込失敗: ${mediaId}]`;
+    const mediaGen = mediaRenderGeneration;
+    mediaQueue.push(async () => {
+      if (disposed || generation !== loadGeneration || mediaGen !== mediaRenderGeneration || activeSessionId !== sessionId) {
+        return;
+      }
+      try {
+        const buffer = await ports.readMedia(sessionId, mediaId);
+        if (disposed || generation !== loadGeneration || mediaGen !== mediaRenderGeneration || activeSessionId !== sessionId) {
+          return;
+        }
+        const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+        const url = mediaAssets.track(createUrl(bytes, mimeType));
+        img.src = url;
+        img.hidden = false;
+        placeholder.remove();
+      } catch {
+        if (disposed || generation !== loadGeneration || mediaGen !== mediaRenderGeneration) return;
+        placeholder.textContent = `[画像読込失敗: ${mediaId}]`;
+      }
     });
+    pumpMediaQueue();
   };
 
   const renderBlocks = (
@@ -1436,7 +1468,17 @@ export function createOfficePreviewController(
       zoomFitBtn.classList.toggle("active", zoomMode === "fit");
     };
 
+    let slideListeners: AbortController | null = null;
+    listeners.signal.addEventListener("abort", () => {
+      slideListeners?.abort();
+      slideListeners = null;
+    }, { once: true });
+
     const renderSlides = () => {
+      slideListeners?.abort();
+      slideListeners = new AbortController();
+      const slideSignal = slideListeners.signal;
+      resetMediaLoads();
       toc.replaceChildren();
       slidesContainer.replaceChildren();
       slidesContainer.classList.toggle("office-ppt-mode-slides", viewMode === "slides");
@@ -1458,7 +1500,7 @@ export function createOfficePreviewController(
         if (slide.hidden) card.classList.add("office-slide-hidden");
         tocBtn.addEventListener("click", () => {
           card.scrollIntoView?.({ behavior: "smooth", block: "start" });
-        }, { signal: listeners.signal });
+        }, { signal: slideSignal });
         toc.appendChild(tocBtn);
 
         const header = document.createElement("header");

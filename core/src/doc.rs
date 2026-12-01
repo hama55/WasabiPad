@@ -167,7 +167,8 @@ fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn markdown_asset_move_plan(source: &Path, destination: &Path) -> io::Result<Option<MarkdownAssetMovePlan>> {
-    if !std::fs::symlink_metadata(source)?.is_file() {
+    let source_doc_metadata = std::fs::symlink_metadata(source)?;
+    if !source_doc_metadata.is_file() || is_symlink_or_reparse_point(&source_doc_metadata) {
         return Ok(None);
     }
     let (Some(source_asset), Some(destination_asset)) = (markdown_asset_dir(source), markdown_asset_dir(destination))
@@ -179,14 +180,14 @@ fn markdown_asset_move_plan(source: &Path, destination: &Path) -> io::Result<Opt
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !source_metadata.is_dir() {
+    if !source_metadata.is_dir() || is_symlink_or_reparse_point(&source_metadata) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "文書画像フォルダの場所にフォルダ以外の項目があります",
         ));
     }
     match std::fs::symlink_metadata(&destination_asset) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
+        Ok(metadata) if is_symlink_or_reparse_point(&metadata) => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "移動先に同名の文書画像フォルダがあります",
@@ -273,7 +274,7 @@ fn with_markdown_asset_move<T>(
 
 fn copy_entry_recursive(source: &Path, destination: &Path) -> io::Result<()> {
     let metadata = std::fs::symlink_metadata(source)?;
-    if metadata.file_type().is_symlink() {
+    if is_symlink_or_reparse_point(&metadata) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "シンボリックリンクはコピーできません",
@@ -357,12 +358,74 @@ fn resolve_entry_paths(
     })
 }
 
+const MAX_DELETE_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DELETE_BACKUP_ENTRIES: usize = 5_000;
+
+struct CopyBudget {
+    max_bytes: u64,
+    max_entries: usize,
+    bytes: u64,
+    entries: usize,
+}
+
+fn copy_entry_recursive_limited(
+    source: &Path,
+    destination: &Path,
+    budget: &mut CopyBudget,
+) -> io::Result<()> {
+    budget.entries = budget.entries.saturating_add(1);
+    if budget.entries > budget.max_entries {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "削除バックアップのファイル数が上限を超えています",
+        ));
+    }
+    let metadata = std::fs::symlink_metadata(source)?;
+    if is_symlink_or_reparse_point(&metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "シンボリックリンクはコピーできません",
+        ));
+    }
+    if metadata.is_dir() {
+        std::fs::create_dir(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_entry_recursive_limited(&entry.path(), &destination.join(entry.file_name()), budget)?;
+        }
+    } else {
+        budget.bytes = budget.bytes.saturating_add(metadata.len());
+        if budget.bytes > budget.max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "削除バックアップの合計サイズが上限を超えています",
+            ));
+        }
+        std::fs::copy(source, destination)?;
+    }
+    Ok(())
+}
+
 fn create_delete_backup(source: &Path) -> io::Result<PathBuf> {
+    create_delete_backup_with_limit(source, MAX_DELETE_BACKUP_BYTES, MAX_DELETE_BACKUP_ENTRIES)
+}
+
+fn create_delete_backup_with_limit(
+    source: &Path,
+    max_bytes: u64,
+    max_entries: usize,
+) -> io::Result<PathBuf> {
     let id = NEXT_DELETE_BACKUP.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("wasabipad-delete-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&root)?;
     let backup = root.join("entry");
-    if let Err(error) = copy_entry_recursive(source, &backup) {
+    let mut budget = CopyBudget {
+        max_bytes,
+        max_entries,
+        bytes: 0,
+        entries: 0,
+    };
+    if let Err(error) = copy_entry_recursive_limited(source, &backup, &mut budget) {
         let _ = std::fs::remove_dir_all(&root);
         return Err(error);
     }
@@ -708,6 +771,8 @@ struct PendingExternalMerge {
     theirs: Vec<String>,
     stamp: fileio::FileStamp,
     byte_len: u64,
+    enc: Encoding,
+    eol: Eol,
 }
 
 struct CachedArchiveAsset {
@@ -1398,6 +1463,8 @@ impl Doc {
         self.buf = TextBuffer::from_text(&result.merged.join("\n"));
         self.undo.clear();
         self.replace_progress = None;
+        self.enc = pending.enc;
+        self.eol = pending.eol;
         self.byte_len = pending.byte_len;
         self.merge_base = Some(pending.theirs);
         self.source.set_stamp(Some(pending.stamp));
@@ -1427,6 +1494,8 @@ impl Doc {
             theirs: buffer_lines(&opened.buf),
             stamp,
             byte_len: opened.byte_len,
+            enc: opened.enc,
+            eol: opened.eol,
         })
     }
 
@@ -1468,6 +1537,8 @@ impl Doc {
             io::Error::new(io::ErrorKind::InvalidInput, "外部変更を基準にできません")
         })?;
         self.source.set_stamp(Some(stamp));
+        self.enc = opened.enc;
+        self.eol = opened.eol;
         self.byte_len = opened.byte_len;
         self.is_binary = opened_is_binary(&opened, &path, self.open_as);
         self.merge_base = (!self.is_binary).then(|| buffer_lines(&opened.buf));
@@ -3303,7 +3374,7 @@ impl Doc {
             use_regex,
             whole_word,
             budget,
-        );
+        )?;
         if result.count > 0 {
             self.pending_merge = None;
         }
@@ -7541,6 +7612,73 @@ mod tests {
             assert!(!reloaded.view_only);
             assert_eq!(d.lines(0, 2), vec![replacement, "line2"]);
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: 外部変更マージ・無視時の文字コード・改行コード引き継ぎ
+    // Scenario: UTF-8/LF で開いた文書が外部で Shift_JIS/CRLF に変更された場合、merge_external と ack_external が enc/eol を引き継ぐ
+    // Given: UTF-8/LF のテキストファイルを開いてローカル編集した Doc
+    // When: 外部で Shift_JIS/CRLF に書き換え、preview_external_merge + merge_external および ack_external を実行する
+    // Then: どちらも返却 DocInfo の enc が Shift_JIS、eol が Crlf になる
+    #[test]
+    fn merge_external_and_ack_external_preserve_external_encoding_and_eol() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad_doc_merge_enc_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("memo.txt");
+        std::fs::write(&path, "a\nb\nc\n").unwrap();
+
+        let (sjis_bytes, _, _) = encoding_rs::SHIFT_JIS.encode("日本語\r\nb\r\nc\r\n");
+
+        // 1. merge_external
+        let mut d1 = Doc::open(&path).unwrap();
+        d1.edit(pos(2, 0), pos(2, 1), pos(2, 0), "c_mine", false).unwrap();
+        std::fs::write(&path, sjis_bytes.as_ref()).unwrap();
+        d1.external_merge_preview().unwrap();
+        let merged = d1.merge_external().unwrap();
+        assert_eq!(merged.enc, fileio::EncodingId::ShiftJis);
+        assert_eq!(merged.eol, Eol::Crlf);
+
+        // 2. ack_external
+        std::fs::write(&path, "a\nb\nc\n").unwrap();
+        let mut d2 = Doc::open(&path).unwrap();
+        std::fs::write(&path, sjis_bytes.as_ref()).unwrap();
+        let acked = d2.ack_external().unwrap();
+        assert_eq!(acked.enc, fileio::EncodingId::ShiftJis);
+        assert_eq!(acked.eol, Eol::Crlf);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: フォルダ削除バックアップの上限保護
+    // Scenario: 合計バイト数またはファイル数上限を超えるフォルダの削除バックアップを中断し一時ディレクトリを残さない
+    // Given: 合計 100 バイトのファイル 2 個を含むフォルダ
+    // When: max_bytes=50 および max_entries=2 で create_delete_backup_with_limit を実行する
+    // Then: どちらも InvalidData エラーで中断され、一時ディレクトリは作成後に清掃される
+    #[test]
+    fn delete_backup_enforces_byte_and_entry_limits() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad_doc_backup_limit_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.bin"), vec![1u8; 60]).unwrap();
+        std::fs::write(root.join("b.bin"), vec![2u8; 40]).unwrap();
+
+        let byte_err = create_delete_backup_with_limit(&root, 50, 100).unwrap_err();
+        assert_eq!(byte_err.kind(), io::ErrorKind::InvalidData);
+
+        let entry_err = create_delete_backup_with_limit(&root, 1024, 2).unwrap_err();
+        assert_eq!(entry_err.kind(), io::ErrorKind::InvalidData);
+
+        let ok = create_delete_backup_with_limit(&root, 1024, 10).unwrap();
+        assert!(ok.exists());
+        remove_delete_backup(&ok);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

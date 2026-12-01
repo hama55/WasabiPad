@@ -352,6 +352,26 @@ export function createSqlitePreviewController(
     };
   }
 
+  const SQLITE_MAX_CACHED_PAGES = 20;
+
+  function cachePage(offset: number, rows: SqliteCell[][]) {
+    pages.delete(offset);
+    pages.set(offset, rows);
+    while (pages.size > SQLITE_MAX_CACHED_PAGES) {
+      const oldest = pages.keys().next().value;
+      if (oldest === undefined || oldest === offset) break;
+      pages.delete(oldest);
+    }
+  }
+
+  function touchPage(offset: number) {
+    const existing = pages.get(offset);
+    if (existing !== undefined) {
+      pages.delete(offset);
+      pages.set(offset, existing);
+    }
+  }
+
   async function readPage(
     offset: number,
     includeMetadata: boolean,
@@ -362,7 +382,7 @@ export function createSqlitePreviewController(
       ? await ports.read(sourcePath, selectedName, offset, pageSize, includeMetadata)
       : await ports.read(sourcePath, selectedName, offset, pageSize, includeMetadata, querySql);
     if (!isCurrent(id)) return null;
-    pages.set(offset, result.rows);
+    cachePage(offset, result.rows);
     knownRows = Math.max(knownRows, offset + result.rows.length);
     hasMore = result.hasMore;
     if (result.totalRows !== null) totalRows = result.totalRows;
@@ -380,7 +400,10 @@ export function createSqlitePreviewController(
     const firstPage = Math.floor(start / pageSize) * pageSize;
     const lastPage = Math.floor((end - 1) / pageSize) * pageSize;
     for (let offset = firstPage; offset <= lastPage; offset += pageSize) {
-      if (pages.has(offset)) continue;
+      if (pages.has(offset)) {
+        touchPage(offset);
+        continue;
+      }
       try {
         if (!await readPage(offset, false, id)) return false;
       } catch (error) {

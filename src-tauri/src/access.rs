@@ -142,6 +142,47 @@ pub(crate) fn authorize_scoped_path(
     Ok(canonical)
 }
 
+fn valid_viewer_archive_entry(entry: &str) -> bool {
+    if entry.is_empty() || entry.starts_with('/') || entry.starts_with('\\') {
+        return false;
+    }
+    !entry
+        .split(['/', '\\'])
+        .any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+pub(crate) fn authorize_viewer_archive_asset(
+    caller_label: &str,
+    requested_archive: &str,
+    requested_entry: &str,
+    expected_archive: Option<&Path>,
+    expected_entry: Option<&str>,
+    allow_related_entries: bool,
+    denied_message: &str,
+) -> Result<(), String> {
+    require_viewer_or_main_label(caller_label)?;
+    if is_main_window_label(caller_label) {
+        return Ok(());
+    }
+    let _ = authorize_scoped_path(
+        caller_label,
+        requested_archive,
+        expected_archive,
+        false,
+        denied_message,
+    )?;
+    let Some(expected_entry) = expected_entry else {
+        return Err(denied_message.to_owned());
+    };
+    if !valid_viewer_archive_entry(requested_entry) {
+        return Err(denied_message.to_owned());
+    }
+    if !allow_related_entries && requested_entry != expected_entry {
+        return Err(denied_message.to_owned());
+    }
+    Ok(())
+}
+
 pub(crate) fn allow_asset_scope_for_path(app: &tauri::AppHandle, path: &Path) {
     if path.as_os_str().is_empty() {
         return;
@@ -882,5 +923,36 @@ mod tests {
             true,
         )
         .is_err());
+    }
+
+    // Feature: viewer-* ウィンドウのアーカイブアセット読込認可
+    // Scenario: viewer-* は自身のアーカイブと許可されたエントリのみ取得でき、別アーカイブ・別エントリ・トラバーサルは拒否される
+    // Given: 実在する archive_a.zip と archive_b.zip
+    // When: main と viewer-1 から authorize_viewer_archive_asset を呼ぶ
+    // Then: main は許可され、viewer-1 は別アーカイブ・未設定・非関連形式の別エントリ・トラバーサルが拒否され、Markdown/Image の関連エントリのみ許可される
+    #[test]
+    fn authorizes_viewer_archive_asset_by_archive_and_entry_policy() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_access_archive_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let archive_a = dir.join("a.zip");
+        let archive_b = dir.join("b.zip");
+        std::fs::write(&archive_a, b"a").unwrap();
+        std::fs::write(&archive_b, b"b").unwrap();
+
+        let a_str = archive_a.to_string_lossy().into_owned();
+        let b_str = archive_b.to_string_lossy().into_owned();
+
+        assert!(authorize_viewer_archive_asset("main", &a_str, "x.png", None, None, false, "denied").is_ok());
+        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "doc.pdf", Some(&archive_a), Some("doc.pdf"), false, "denied").is_ok());
+        assert!(authorize_viewer_archive_asset("viewer-1", &b_str, "doc.pdf", Some(&archive_a), Some("doc.pdf"), false, "denied").is_err());
+        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "other.pdf", Some(&archive_a), Some("doc.pdf"), false, "denied").is_err());
+        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "img/bg.png", Some(&archive_a), Some("notes/a.md"), true, "denied").is_ok());
+        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "../secret.txt", Some(&archive_a), Some("notes/a.md"), true, "denied").is_err());
+        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "doc.pdf", Some(&archive_a), None, true, "denied").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

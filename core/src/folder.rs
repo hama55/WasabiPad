@@ -72,14 +72,42 @@ pub fn is_lazy_archive_path(path: &Path) -> bool {
 // サブフォルダの中身は再帰しない (ツリーの展開ボタンで都度呼ばれる想定)。
 pub fn list_children(root: &Path, rel_dir: &str) -> std::io::Result<Vec<FolderEntry>> {
     let dir = crate::link::resolve_workspace_target(root, rel_dir)?;
-    let mut items = Vec::new();
+    let mut raw_entries = Vec::new();
     for entry in std::fs::read_dir(&dir)? {
-        let entry = entry?;
+        let Ok(entry) = entry else {
+            continue;
+        };
         let entry_path = entry.path();
-        let symlink_meta = std::fs::symlink_metadata(&entry_path)?;
+        let Ok(symlink_meta) = std::fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_link_candidate = crate::link::is_lnk_file(&entry_path, &symlink_meta)
+            || crate::link::is_reparse_link(&entry_path, &symlink_meta);
+        // フォルダまたはフォルダになり得るリンク候補を優先して先に並べ、
+        // 上限を超える通常ファイルに対する不要な .lnk 解決を避ける。
+        let priority_dir = symlink_meta.is_dir() || is_link_candidate;
+        raw_entries.push((priority_dir, name, entry_path, symlink_meta));
+    }
+    raw_entries.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| natural_name_cmp(&a.1, &b.1))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    // .lnk がファイルだった場合にも通常ファイルが MAX_ENTRIES 分残るよう、
+    // リンク候補数 + MAX_ENTRIES を上限として安全に解決対象を絞る。
+    let resolve_limit = MAX_ENTRIES.saturating_add(
+        raw_entries
+            .iter()
+            .take(MAX_ENTRIES)
+            .filter(|(priority, _, _, meta)| *priority && !meta.is_dir())
+            .count(),
+    );
+    let mut items = Vec::with_capacity(raw_entries.len().min(resolve_limit));
+    for (_, name, entry_path, symlink_meta) in raw_entries.into_iter().take(resolve_limit) {
         let link_info = crate::link::inspect_link_entry(&entry_path, &symlink_meta);
         items.push(FolderEntry {
-            name: entry.file_name().to_string_lossy().into_owned(),
+            name,
             is_archive: !link_info.is_dir && !link_info.is_link && is_lazy_archive_path(&entry_path),
             is_dir: link_info.is_dir,
             is_link: link_info.is_link.then_some(true),
@@ -286,5 +314,28 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&ext);
+    }
+
+    // Feature: フォルダ列挙の上限とリンク優先保護
+    // Scenario: MAX_ENTRIES を超えるファイルがあるフォルダでもサブフォルダが欠落せず上限件数で返る
+    // Given: 2050 個のファイルと 2 個のサブフォルダを持つディレクトリ
+    // When: list_children を呼ぶ
+    // Then: 返却件数は MAX_ENTRIES (2000) 件で、先頭に 2 個のサブフォルダが含まれる
+    #[test]
+    fn list_children_preserves_directories_and_truncates_to_max_entries() {
+        let root = std::env::temp_dir().join(format!("wasabipad_folder_cap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("z_dir_1")).unwrap();
+        std::fs::create_dir_all(root.join("z_dir_2")).unwrap();
+        for i in 0..2050 {
+            std::fs::write(root.join(format!("file_{i:04}.txt")), b"").unwrap();
+        }
+
+        let entries = list_children(&root, "").unwrap();
+        assert_eq!(entries.len(), super::MAX_ENTRIES);
+        assert!(entries[0].is_dir && entries[0].name == "z_dir_1");
+        assert!(entries[1].is_dir && entries[1].name == "z_dir_2");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

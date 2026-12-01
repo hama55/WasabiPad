@@ -11,7 +11,7 @@ export interface ViewerDelimiterDialogOptions {
   onApply: (value: string) => void;
 }
 
-export function openViewerDelimiterDialog(options: ViewerDelimiterDialogOptions) {
+export function openViewerDelimiterDialog(options: ViewerDelimiterDialogOptions): () => void {
   const overlay = document.createElement("div");
   overlay.className = "viewer-dialog-overlay";
   const dialog = document.createElement("div");
@@ -96,4 +96,5 @@ export function openViewerDelimiterDialog(options: ViewerDelimiterDialogOptions)
     finish();
     options.onApply(encodeCsvDelimiters([...new Set(values)]));
   });
+  return finish;
 }

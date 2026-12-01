@@ -1398,6 +1398,24 @@ async fn read_archive_asset(
     app: AppHandle,
 ) -> Result<tauri::ipc::Response, String> {
     access::require_viewer_or_main(&window)?;
+    let label = window.label().to_string();
+    if !access::is_main_window_label(&label) {
+        let store = app.state::<ViewerStore>();
+        let guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
+        let payload = guard.get(&label);
+        let expected_archive = payload.and_then(|p| p.archive_path.as_deref()).map(std::path::Path::new);
+        let expected_entry = payload.and_then(|p| p.archive_entry.as_deref());
+        let allow_related = payload.is_some_and(|p| matches!(p.format, ViewerFormat::Markdown | ViewerFormat::Image));
+        access::authorize_viewer_archive_asset(
+            &label,
+            &archive_path,
+            &entry,
+            expected_archive,
+            expected_entry,
+            allow_related,
+            "別のアーカイブまたはエントリのアセットは読み込めません",
+        )?;
+    }
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
         document::read_archive_asset(archive_path, entry, cache_directory, state)
@@ -1415,6 +1433,14 @@ async fn read_file_asset(
     app: AppHandle,
 ) -> Result<tauri::ipc::Response, String> {
     access::require_viewer_or_main(&window)?;
+    let label = window.label().to_string();
+    let _ = resolve_authorized_source_path(
+        &app,
+        &label,
+        &path,
+        true,
+        "別のファイルのアセットは読み込めません",
+    )?;
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
         document::read_file_asset(path, cache_directory, state)

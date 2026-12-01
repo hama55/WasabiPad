@@ -69,8 +69,13 @@ function displayChartNumber(value: number): string {
 export function histogramData(values: string[]): HistogramData {
   const numbers = values.map(parseChartNumber).filter((value): value is number => value !== null);
   if (!numbers.length) return { labels: [], values: [] };
-  const min = Math.min(...numbers);
-  const max = Math.max(...numbers);
+  let min = numbers[0];
+  let max = numbers[0];
+  for (let i = 1; i < numbers.length; i += 1) {
+    const value = numbers[i];
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
   if (min === max) return { labels: [displayChartNumber(min)], values: [numbers.length] };
 
   const binCount = Math.max(1, Math.min(50, Math.ceil(Math.sqrt(numbers.length))));

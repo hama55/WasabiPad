@@ -153,7 +153,8 @@ export function bindExternalSourceNavigation(
 ) {
   window.addEventListener("message", event => {
     if (!frame.isConnected || signal.aborted) return;
-    if (event.source === frame.contentWindow && isExternalSourceNavigationRequest(event.data)) {
+    if (event.source === frame.contentWindow && event.origin === "null"
+      && isExternalSourceNavigationRequest(event.data)) {
       relay({ type: event.data.type, request_id: event.data.request_id, offset: event.data.offset,
         source_hash: event.data.source_hash, render_id: renderId,
         ...(event.data.end_offset === undefined ? {} : { end_offset: event.data.end_offset }) });
@@ -181,7 +182,7 @@ export function bindExternalPreviewPreferences(
   frame.addEventListener("load", notifyReady, { signal });
   window.addEventListener("message", event => {
     if (!frame.isConnected || signal.aborted) return;
-    if (event.source === frame.contentWindow) {
+    if (event.source === frame.contentWindow && event.origin === "null") {
       if (event.data?.type === EXTERNAL_PREFERENCE_READY) notifyReady();
       else if (ready && isExternalPreferenceRequest(event.data)) {
         relay({ type: event.data.type, request_id: event.data.request_id, key: event.data.key,

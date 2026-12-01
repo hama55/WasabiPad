@@ -112,6 +112,18 @@ fn read_sqlite_preview_with_timeout(
         .map_err(map_sqlite_error)?;
     let _ = connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
     let _ = connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+    for (limit, value) in [
+        (rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024),
+        (rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_QUERY_SQL_BYTES as i32),
+        (rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH, 100),
+        (rusqlite::limits::Limit::SQLITE_LIMIT_COMPOUND_SELECT, 50),
+        (rusqlite::limits::Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 1024),
+        (rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0),
+        (rusqlite::limits::Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 0),
+        (rusqlite::limits::Limit::SQLITE_LIMIT_WORKER_THREADS, 0),
+    ] {
+        connection.set_limit(limit, value).map_err(map_sqlite_error)?;
+    }
     connection
         .execute_batch("PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;")
         .map_err(map_sqlite_error)?;
@@ -736,6 +748,31 @@ mod tests {
             .err()
             .expect("infinite query should time out");
         assert!(query_err.contains("タイムアウト"), "unexpected error: {query_err}");
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    // Feature: SQLiteプレビューの単一命令メモリ上限
+    // Scenario: SQLITE_LIMIT_LENGTH を超える巨大 BLOB 生成クエリを OOM 前に拒否する
+    // Given: 空の SQLite データベース
+    // When: SELECT zeroblob(33554432) を一時クエリとして実行する
+    // Then: SQLITE_LIMIT_LENGTH 超過により即座にエラーが返る
+    #[test]
+    fn oversized_zeroblob_query_is_rejected_by_sqlite_limit() {
+        let path = test_path();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY);").unwrap();
+        drop(connection);
+
+        let result = read_sqlite_preview(
+            &path,
+            None,
+            0,
+            10,
+            false,
+            Some("SELECT zeroblob(33554432)"),
+        );
+        assert!(result.is_err(), "oversized zeroblob should be rejected by SQLITE_LIMIT_LENGTH");
 
         let _ = std::fs::remove_file(path);
     }

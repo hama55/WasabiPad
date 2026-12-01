@@ -118,9 +118,12 @@ export function renderCsvTable(options: CsvTableRenderOptions): CsvTableRenderRe
   const fragment = document.createDocumentFragment();
   const rows: HTMLTableRowElement[] = [];
   const maxColumns = values.reduce((max, row) => Math.max(max, row.length), 0);
-  const columns = createCsvColumnGroup(table, Math.min(maxColumns, MAX_TABLE_COLUMNS), options.columnWidths);
+  const renderedColumns = Math.min(maxColumns, MAX_TABLE_COLUMNS);
+  const columns = createCsvColumnGroup(table, renderedColumns, options.columnWidths);
+  const maxRowsByCells = Math.max(1, Math.floor(100_000 / Math.max(1, renderedColumns)));
+  const renderedRowLimit = Math.min(MAX_TABLE_ROWS, maxRowsByCells);
 
-  values.slice(0, MAX_TABLE_ROWS).forEach((row, rowIndex) => {
+  values.slice(0, renderedRowLimit).forEach((row, rowIndex) => {
     const sourceRow = sourceRows[rowIndex] ?? { values: row, text: "", line: rowIndex };
     const tr = document.createElement("tr");
     tr.dataset.sourceLine = String(sourceRow.line);

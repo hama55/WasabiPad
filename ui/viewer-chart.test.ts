@@ -145,4 +145,27 @@ describe("Feature: Chart viewer drawing boundary", () => {
     expect(content.hidden).toBe(false);
     expect(run).toHaveBeenCalledOnce();
   });
+
+  // Feature: グラフ設定モーダルの後始末と大量行上限
+  // Scenario: clear() で開いているグラフ設定モーダルが確実に閉じ、MAX_CHART_ROWS を超える行は先頭上限で切り詰める
+  // Given: 5005 行のデータを持つ ViewerChartController
+  // When: openDialog() のあと clear() を呼び、再度データを設定してグラフを描画する
+  // Then: clear() 後にモーダルが DOM から除去され、描画時は MAX_CHART_ROWS (5000) 行に制限される
+  it("Scenario: clear() で設定モーダルを閉じ、大量データ時は MAX_CHART_ROWS で切り詰める", () => {
+    const { controller } = createController();
+    controller.openDialog();
+    expect(document.querySelector(".viewer-dialog-overlay")).not.toBeNull();
+
+    controller.clear();
+    expect(document.querySelector(".viewer-dialog-overlay")).toBeNull();
+
+    const rows: string[][] = [["label", "value"]];
+    for (let i = 0; i < 5005; i += 1) rows.push([`r${i}`, String(i)]);
+    controller.setRows(rows);
+    controller.openDialog();
+    document.querySelector<HTMLButtonElement>(".viewer-dialog-buttons .primary")?.click();
+
+    const config = chartConfig();
+    expect(config.data.datasets[0].data).toHaveLength(5000);
+  });
 });

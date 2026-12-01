@@ -342,7 +342,8 @@ export class TabManager {
   }
 
   async open(path: string, goto?: Pos): Promise<boolean> {
-    const existing = this.tabs.find((tab) => tab.path?.toLocaleLowerCase("en-US") === path.toLocaleLowerCase("en-US"));
+    const normalizedPath = comparablePath(path);
+    const existing = this.tabs.find((tab) => tab.path != null && comparablePath(tab.path) === normalizedPath);
     if (existing) {
       if (goto) existing.goto = goto;
       else delete existing.goto;
@@ -437,10 +438,10 @@ export class TabManager {
   addLinks(items: { path: string; kind: "file" | "folder" }[]) {
     if (this.initializing && !this.initialized) return;
     const known = new Set(this.tabs.flatMap((tab) =>
-      tab.path ? [tab.path.toLocaleLowerCase("en-US")] : []
+      tab.path ? [comparablePath(tab.path)] : []
     ));
     for (const item of items) {
-      const key = item.path.toLocaleLowerCase("en-US");
+      const key = comparablePath(item.path);
       if (known.has(key)) continue;
       const tab = this.link(item.path);
       tab.kind = item.kind;

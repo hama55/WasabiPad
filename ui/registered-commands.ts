@@ -20,7 +20,7 @@ export const STRING_ONE_LINE_PLACEHOLDER = "{string_one_line}";
 export const COPY_STRING_CLIPBOARD_PLACEHOLDER = "{copy_string_clipboard}";
 
 const STRING_PLACEHOLDER_PATTERN = /\{(?:string_in_url|string_one_line|copy_string_clipboard|string)\}/g;
-const SHELL_METACHAR_PATTERN = /[&|<>^%"\r\n]/;
+const SHELL_METACHAR_PATTERN = /[&|<>^%!'"`$;\r\n\0]/;
 
 export function isShellCommandTemplate(prefix: string, command: string): boolean {
   const combined = [prefix.trim(), command.trim()].filter(Boolean).join(" ");

@@ -580,6 +580,8 @@ function disposeViewer() {
     console.error("アーカイブ資産の後始末に失敗しました", error);
   }
   try {
+    closeDelimiterDialog?.();
+    closeDelimiterDialog = null;
     chartController.clear();
   } catch (error) {
     console.error("グラフの後始末に失敗しました", error);
@@ -1681,8 +1683,11 @@ async function renderPayload(
   return true;
 }
 
+let closeDelimiterDialog: (() => void) | null = null;
+
 function openDelimiterDialog() {
-  openViewerDelimiterDialog({
+  closeDelimiterDialog?.();
+  closeDelimiterDialog = openViewerDelimiterDialog({
     value: delimiter,
     onApply: (value) => {
       applyDelimiter(value);
@@ -1905,6 +1910,8 @@ async function start() {
           videoPreview = null;
           disposeImagePan?.();
           disposeImagePan = null;
+          closeDelimiterDialog?.();
+          closeDelimiterDialog = null;
           chartController.clear();
           currentRows = [];
           selectCsvCell(null);

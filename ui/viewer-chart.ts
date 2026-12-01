@@ -48,10 +48,13 @@ export interface ViewerChartOptions {
   onClose: () => void;
 }
 
+export const MAX_CHART_ROWS = 5_000;
+
 export class ViewerChartController {
   private rows: string[][] = [];
   private chart: ChartInstance | null = null;
   private columns: ChartColumns | null = null;
+  private closeDialog: (() => void) | null = null;
 
   constructor(private readonly options: ViewerChartOptions) {}
 
@@ -69,6 +72,7 @@ export class ViewerChartController {
   }
 
   openDialog() {
+    this.closeDialog?.();
     if (this.rows.length < 2) return;
     const headers = this.rows[0];
     const width = this.rows.reduce((max, row) => Math.max(max, row.length), 0);
@@ -170,9 +174,11 @@ export class ViewerChartController {
     const finish = () => {
       if (closed) return;
       closed = true;
+      if (this.closeDialog === finish) this.closeDialog = null;
       window.removeEventListener("keydown", onKey, true);
       overlay.remove();
     };
+    this.closeDialog = finish;
     cancel.addEventListener("click", finish);
     overlay.addEventListener("mousedown", (event) => {
       if (event.target === overlay) finish();
@@ -199,8 +205,10 @@ export class ViewerChartController {
   render() {
     if (!this.columns || this.rows.length < 2) return;
     const headers = this.rows[0];
-    const rows = this.rows.slice(1);
-    if (this.columns.reverseX) rows.reverse();
+    const allRows = this.rows.slice(1);
+    if (this.columns.reverseX) allRows.reverse();
+    const truncated = allRows.length > MAX_CHART_ROWS;
+    const rows = truncated ? allRows.slice(0, MAX_CHART_ROWS) : allRows;
     const style = getComputedStyle(document.documentElement);
     const foreground = style.getPropertyValue("--fg").trim();
     const grid = style.getPropertyValue("--border-strong").trim();
@@ -272,12 +280,13 @@ export class ViewerChartController {
     });
     this.options.title.textContent = `${spec.label}: ${chartColumnLabel(headers, this.columns.x)}${
       spec.requiresY === false ? "" : ` × ${this.columns.y.map((column) => chartColumnLabel(headers, column)).join(", ")}`
-    }`;
+    }${truncated ? ` (先頭${MAX_CHART_ROWS.toLocaleString("ja-JP")}行)` : ""}`;
     this.options.content.hidden = true;
     this.options.panel.hidden = false;
   }
 
   close() {
+    this.closeDialog?.();
     const wasOpen = this.chart !== null || this.columns !== null;
     this.options.panel.hidden = true;
     this.options.content.hidden = false;

@@ -186,5 +186,9 @@ describe("Feature: registered commands", () => {
     expect(commandRequiresShellConfirmation("cmd.exe /D /C", "echo {file}", "C:\\work\\memo.txt", "file")).toBe(false);
     expect(commandRequiresShellConfirmation("", "notepad.exe {file}", "C:\\work\\a & calc.txt", "file")).toBe(false);
     expect(commandRequiresShellConfirmation("cmd.exe /D /C", 'start "" https://example.com/?q={string_in_url}', "a & b", "string")).toBe(false);
+    // PowerShell / cmd 共通のメタ文字 (; $ ` ' !) でも確認を要求する
+    for (const ch of [";", "$", "`", "'", "!"]) {
+      expect(commandRequiresShellConfirmation("powershell.exe -Command", "echo {string}", `val${ch}x`, "string")).toBe(true);
+    }
   });
 });

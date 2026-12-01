@@ -697,4 +697,84 @@ describe("Feature: OfficeプレビューUI", () => {
     expect(tabs[1].classList.contains("active")).toBe(false);
     controller.dispose();
   });
+
+  // Scenario: PowerPoint の画像読込は並列上限 3 に制御され、表示モード切替で旧 Blob URL を解放する
+  // Given: 5 枚の画像を含む PowerPoint プレビュー
+  // When: load() して同時実行中 readMedia 数を観測し、全読込後にテキスト表示へ切り替える
+  // Then: 同時実行数は 3 を超えず、切替時に旧 Blob URL がすべて revokeObjectUrl で解放される
+  it("Scenario: PowerPoint画像読込の並列数を3に制限しモード切替で旧Blob URLを解放する", async () => {
+    const { host, summary } = makeHosts();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    const preview: OfficePreview = {
+      sessionId: "sess-ppt-media",
+      officeKind: "powerpoint",
+      warnings: [],
+      content: {
+        kind: "powerPoint",
+        presentation: {
+          slideWidthEmu: 12_192_000,
+          slideHeightEmu: 6_858_000,
+          slides: [
+            {
+              slideNumber: 1,
+              title: "画像集",
+              hidden: false,
+              elements: Array.from({ length: 5 }, (_, idx) => ({
+                elementIndex: idx,
+                bounds: { xEmu: idx * 1000, yEmu: 0, widthEmu: 1000, heightEmu: 1000 },
+                blocks: [{ kind: "image" as const, mediaId: `img-${idx}`, mimeType: "image/png", alt: `図${idx}` }],
+              })),
+              notes: [],
+            },
+          ],
+        },
+      },
+    };
+    let blobSeq = 0;
+    const createObjectUrl = vi.fn(() => `blob:mock/img-${++blobSeq}`);
+    const revokeObjectUrl = vi.fn();
+    const readMedia = vi.fn(() => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      return new Promise<ArrayBuffer>((resolve) => {
+        resolvers.push(() => {
+          inFlight -= 1;
+          resolve(new Uint8Array([1, 2, 3]).buffer);
+        });
+      });
+    });
+    const ports = makePorts({
+      readPreview: vi.fn().mockResolvedValue(preview),
+      readMedia,
+      createObjectUrl,
+      revokeObjectUrl,
+    });
+    const controller = createOfficePreviewController(
+      host,
+      summary,
+      { sourcePath: "C:\\doc\\imgs.pptx", archivePath: null, archiveEntry: null, effectiveExtension: null },
+      ports,
+    );
+
+    await controller.load();
+    expect(peakInFlight).toBeLessThanOrEqual(3);
+    expect(inFlight).toBe(3);
+
+    // Drain all 5 image loads
+    while (resolvers.length > 0) {
+      resolvers.shift()!();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await vi.waitFor(() => expect(createObjectUrl).toHaveBeenCalledTimes(5));
+    expect(peakInFlight).toBe(3);
+
+    // Switch to text mode: all 5 previous Blob URLs must be revoked immediately
+    const textBtn = host.querySelector<HTMLButtonElement>('[data-ppt-mode="text"]')!;
+    textBtn.click();
+    expect(revokeObjectUrl).toHaveBeenCalledTimes(5);
+    controller.dispose();
+  });
 });
