@@ -110,13 +110,72 @@ pub(crate) fn find_all_in_range(
     Ok(matches)
 }
 
-fn bytes_eq(a: &[u8], b: &[u8], case: bool) -> bool {
-    a.len() == b.len()
-        && if case {
-            a == b
-        } else {
-            a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+fn line_equals(line: &str, seg: &str, match_case: bool) -> bool {
+    if match_case {
+        line == seg
+    } else if line.is_ascii() && seg.is_ascii() {
+        line.eq_ignore_ascii_case(seg)
+    } else {
+        line.to_lowercase() == seg.to_lowercase()
+    }
+}
+
+fn suffix_match_start(line: &str, seg: &str, match_case: bool) -> Option<usize> {
+    if seg.is_empty() {
+        return Some(line.len());
+    }
+    if match_case {
+        return line.ends_with(seg).then(|| line.len() - seg.len());
+    }
+    if line.is_ascii() && seg.is_ascii() {
+        if line.len() < seg.len() {
+            return None;
         }
+        let col0 = line.len() - seg.len();
+        return line[col0..].eq_ignore_ascii_case(seg).then_some(col0);
+    }
+    let seg_lower = seg.to_lowercase();
+    let seg_chars = seg_lower.chars().count();
+    let mut matched_chars = 0usize;
+    for (idx, ch) in line.char_indices().rev() {
+        matched_chars += ch.to_lowercase().count();
+        if matched_chars == seg_chars {
+            return (line[idx..].to_lowercase() == seg_lower).then_some(idx);
+        }
+        if matched_chars > seg_chars {
+            return None;
+        }
+    }
+    None
+}
+
+fn prefix_match_end(line: &str, seg: &str, match_case: bool) -> Option<usize> {
+    if seg.is_empty() {
+        return Some(0);
+    }
+    if match_case {
+        return line.starts_with(seg).then_some(seg.len());
+    }
+    if line.is_ascii() && seg.is_ascii() {
+        if line.len() < seg.len() {
+            return None;
+        }
+        return line[..seg.len()].eq_ignore_ascii_case(seg).then_some(seg.len());
+    }
+    let seg_lower = seg.to_lowercase();
+    let seg_chars = seg_lower.chars().count();
+    let mut matched_chars = 0usize;
+    for (idx, ch) in line.char_indices() {
+        matched_chars += ch.to_lowercase().count();
+        let end = idx + ch.len_utf8();
+        if matched_chars == seg_chars {
+            return (line[..end].to_lowercase() == seg_lower).then_some(end);
+        }
+        if matched_chars > seg_chars {
+            return None;
+        }
+    }
+    None
 }
 
 // 改行を含むパターンについて、行 l を開始行とする一致があるかどうか (位置フィルタなし)。
@@ -128,25 +187,15 @@ fn multiline_match_at(buf: &TextBuffer, segs: &[&str], l: usize, match_case: boo
         return None;
     }
     let first = buf.line(l);
-    let s0 = segs[0];
-    if first.len() < s0.len() {
-        return None;
-    }
-    let col0 = first.len() - s0.len();
-    if !first.is_char_boundary(col0) || !bytes_eq(&first.as_bytes()[col0..], s0.as_bytes(), match_case) {
-        return None;
-    }
+    let col0 = suffix_match_start(&first, segs[0], match_case)?;
     for (k, segment) in segs.iter().enumerate().take(m - 1).skip(1) {
-        if !bytes_eq(buf.line(l + k).as_bytes(), segment.as_bytes(), match_case) {
+        if !line_equals(&buf.line(l + k), segment, match_case) {
             return None;
         }
     }
     let last = buf.line(l + m - 1);
-    let sl = segs[m - 1];
-    if last.len() < sl.len() || !bytes_eq(&last.as_bytes()[..sl.len()], sl.as_bytes(), match_case) {
-        return None;
-    }
-    Some((Pos { line: l, col: col0 }, Pos { line: l + m - 1, col: sl.len() }))
+    let col_end = prefix_match_end(&last, segs[m - 1], match_case)?;
+    Some((Pos { line: l, col: col0 }, Pos { line: l + m - 1, col: col_end }))
 }
 
 // ---- 後方検索 (前へ / Shift+Enter): 対話的な利用頻度が低いため従来通り単発フルスキャン ----
@@ -382,6 +431,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    // Feature: 複数行検索の Unicode 大文字小文字無視
+    // Scenario: 非 ASCII の大文字・小文字を含む複数行パターンを大文字小文字無視で一致検出する
+    // Given: "prefix ÄÖÜ\nΣigma suffix" を含むバッファ
+    // When: "äöü\nσigma" を match_case=false で検索する
+    // Then: 2 行にまたがる正しい開始・終了バイト位置が返る
+    #[test]
+    fn multiline_case_insensitive_search_supports_unicode_case_folding() {
+        let buf = TextBuffer::from_text("prefix ÄÖÜ\nΣigma suffix");
+        let segs = ["äöü", "σigma"];
+        let found = multiline_match_at(&buf, &segs, 0, false);
+        assert_eq!(
+            found,
+            Some((Pos { line: 0, col: "prefix ".len() }, Pos { line: 1, col: "Σigma".len() }))
+        );
+        assert_eq!(multiline_match_at(&buf, &segs, 0, true), None);
     }
 }
 

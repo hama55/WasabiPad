@@ -55,8 +55,10 @@ pub(crate) fn display_path_string(path: &Path) -> String {
 
 fn is_unc_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    s.starts_with(r"\\") && !s.starts_with(r"\\?\")
+    (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
+        || s.starts_with("//")
         || s.starts_with(r"\\?\UNC\")
+        || s.starts_with(r"\\?\unc\")
 }
 
 pub(crate) fn is_lnk_file(path: &Path, symlink_meta: &fs::Metadata) -> bool {
@@ -745,5 +747,19 @@ mod tests {
 
         let ipc_path = resolve_workspace_path_string(ws.path(), "memo.lnk").unwrap();
         assert_eq!(fs::canonicalize(ipc_path).unwrap(), fs::canonicalize(&target).unwrap());
+    }
+
+    // Feature: UNC パス検出
+    // Scenario: バックスラッシュ・フォワードスラッシュ双方の UNC パスを検出する
+    // Given: `\\server\share`, `//server/share`, `\\?\UNC\server\share`, 通常パス `C:\work\a.txt`
+    // When: is_unc_path で判定する
+    // Then: UNC 形式はいずれも true、通常パスは false を返す
+    #[test]
+    fn is_unc_path_detects_forward_and_backslash_unc() {
+        assert!(is_unc_path(Path::new(r"\\server\share\file.txt")));
+        assert!(is_unc_path(Path::new("//server/share/file.txt")));
+        assert!(is_unc_path(Path::new(r"\\?\UNC\server\share\file.txt")));
+        assert!(!is_unc_path(Path::new(r"C:\work\file.txt")));
+        assert!(!is_unc_path(Path::new(r"\\?\C:\work\file.txt")));
     }
 }

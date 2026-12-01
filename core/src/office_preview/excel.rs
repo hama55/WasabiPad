@@ -993,7 +993,7 @@ fn format_numeric_cell(
     }
     if is_percent_format(num_fmt_id, custom_code) {
         let pct = num * 100.0;
-        if (pct - pct.round()).abs() < 1e-9 {
+        if (pct - pct.round()).abs() < 1e-9 && pct.abs() < 1e15 {
             return format!("{}%", pct.round() as i64);
         }
         return format!("{:.2}%", pct);
@@ -1348,5 +1348,22 @@ mod tests {
             })
             .unwrap();
         assert_eq!(found.total_matches, 1);
+    }
+
+    // Feature: Excel パーセント書式の巨大数値飽和防止
+    // Scenario: 1e20 のパーセント書式セルが i64::MAX に飽和しない
+    // Given: num_fmt_id=9 (%) のスタイルと値 "1e20"
+    // When: format_numeric_cell で書式化する
+    // Then: "9223372036854775807%" にならず浮動小数点書式で返る
+    #[test]
+    fn excel_percent_format_avoids_i64_saturation_for_huge_numbers() {
+        let styles = ExcelStyles::default();
+        let style = CellStyleInfo {
+            num_fmt_id: 9,
+            ..CellStyleInfo::default()
+        };
+        let formatted = format_numeric_cell("1e20", Some(&style), &styles, false);
+        assert!(!formatted.contains("9223372036854775807"));
+        assert!(formatted.ends_with('%'));
     }
 }

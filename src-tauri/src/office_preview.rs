@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasabipad_core::{
@@ -18,7 +18,7 @@ const MAX_OFFICE_STORE_BYTES: usize = 128 * 1024 * 1024;
 struct OfficeSession {
     id: String,
     owner_label: String,
-    doc: ParsedOfficeDocument,
+    doc: Arc<ParsedOfficeDocument>,
 }
 
 #[derive(Default)]
@@ -50,7 +50,7 @@ impl OfficeSessionStore {
         guard.push(OfficeSession {
             id: session_id,
             owner_label,
-            doc,
+            doc: Arc::new(doc),
         });
         Self::evict_if_needed(&mut guard);
         preview
@@ -76,16 +76,19 @@ impl OfficeSessionStore {
         missing_msg: &str,
         f: impl FnOnce(&ParsedOfficeDocument) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let idx = guard
-            .iter()
-            .position(|s| s.id == session_id)
-            .ok_or_else(|| missing_msg.to_string())?;
-        access::require_matching_viewer_label_str(caller_label, &guard[idx].owner_label)?;
-        let session = guard.remove(idx);
-        let result = f(&session.doc);
-        guard.push(session);
-        result
+        let doc = {
+            let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let idx = guard
+                .iter()
+                .position(|s| s.id == session_id)
+                .ok_or_else(|| missing_msg.to_string())?;
+            access::require_matching_viewer_label_str(caller_label, &guard[idx].owner_label)?;
+            let session = guard.remove(idx);
+            let doc = Arc::clone(&session.doc);
+            guard.push(session);
+            doc
+        };
+        f(&doc)
     }
 
     pub(crate) fn read_sheet_range(

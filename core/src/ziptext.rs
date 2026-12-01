@@ -250,7 +250,7 @@ fn decode_cd_entry(bytes: &[u8], e: &ZipEntryMeta) -> Option<(String, bool)> {
         }
         Err(ZipExtractError::Corrupt) => {
             if e.method == 8 {
-                Some((format!("(未対応の圧縮方式: method {})", e.method), false))
+                Some(("(圧縮データが破損しています)".to_string(), false))
             } else {
                 None
             }
