@@ -2324,4 +2324,44 @@ describe("Feature: Sidebar", () => {
     expect(onAutoFitChange).toHaveBeenCalledTimes(1);
     expect(onAutoFitChange).toHaveBeenCalledWith(false, 0);
   });
+
+  // Feature: 巨大ファイル読み込み中のツリー選択割り込み
+  // Scenario: 読み込み中のファイルAを割り込んで選んだファイルBが開けなくても、選択ハイライトを未完了のAへ戻さない
+  // Given: ok.txt・huge.txt・broken.txt が並び、ok.txt が選択済みで huge.txt の読み込みが進行中
+  // When: huge.txt の完了前に broken.txt をクリックし、huge.txt と broken.txt の両方が false で終了する
+  // Then: ツリーの選択ハイライトは huge.txt ではなく直前の確定済み項目 ok.txt へ戻る
+  it("Scenario: 読み込み中ファイルを割り込んだ先が失敗しても未完了ファイルへ選択を戻さない", async () => {
+    const { host, sidebar, ports } = mount();
+    let resolveHuge!: (value: boolean) => void;
+    ports.onSelect.mockImplementation((relPath: string) => {
+      if (relPath === "ok.txt") return Promise.resolve(true);
+      if (relPath === "huge.txt") {
+        return new Promise<boolean>((resolve) => {
+          resolveHuge = resolve;
+        });
+      }
+      return Promise.resolve(false);
+    });
+    sidebar.setEntries([
+      { name: "ok.txt", is_dir: false, is_archive: false },
+      { name: "huge.txt", is_dir: false, is_archive: false },
+      { name: "broken.txt", is_dir: false, is_archive: false },
+    ]);
+
+    const rowOf = (name: string) =>
+      [...host.querySelectorAll<HTMLElement>(".fv-row")].find((el) => el.textContent?.includes(name))!;
+
+    rowOf("ok.txt").click();
+    await vi.waitFor(() => expect(rowOf("ok.txt").classList.contains("sel")).toBe(true));
+
+    rowOf("huge.txt").click();
+    expect(rowOf("huge.txt").classList.contains("sel")).toBe(true);
+
+    rowOf("broken.txt").click();
+    resolveHuge(false);
+
+    await vi.waitFor(() => expect(rowOf("ok.txt").classList.contains("sel")).toBe(true));
+    expect(rowOf("huge.txt").classList.contains("sel")).toBe(false);
+    expect(rowOf("broken.txt").classList.contains("sel")).toBe(false);
+  });
 });

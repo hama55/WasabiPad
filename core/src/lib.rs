@@ -39,7 +39,7 @@ pub use doc::{
     ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview, FindCursor, FindOutcome,
     FindResult, FolderEntry, OpenAs, PosC, ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
 };
-pub use fileio::{Encoding, EncodingId, Eol};
+pub use fileio::{is_load_cancelled, Encoding, EncodingId, Eol, LOAD_CANCELLED_ERROR};
 pub use filename::{next_available_path, validate_windows_file_name};
 pub use folder::{tree_metadata, TreeMetadata};
 pub use link::{resolve_workspace_entry_path, resolve_workspace_path_string};

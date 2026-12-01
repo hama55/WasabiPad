@@ -40,8 +40,15 @@ const DEFAULT_MEMO_FORMAT: SaveFormat = { encoding: "utf8", eol: "crlf" };
 export const DOCUMENT_NOT_FOUND = "document_not_found";
 const DOCUMENT_OPEN_CANCELLED = "document_open_cancelled";
 
+function isDocumentOpenCancelled(error: unknown): boolean {
+  return error === DOCUMENT_OPEN_CANCELLED
+    || (error instanceof Error && error.message === DOCUMENT_OPEN_CANCELLED);
+}
+
 function awaitDocumentLoad(pending: Promise<api.DocInfo>, signal?: AbortSignal): Promise<api.DocInfo | null> {
   if (!signal) return pending;
+  // キャンセル後に元の IPC Promise が reject されても未処理 rejection にしない
+  pending.catch(() => {});
   return Promise.race([
     pending,
     new Promise<null>(resolve => {
@@ -294,7 +301,7 @@ export class DocumentController {
       this.applyDocInfo(info);
       return true;
     } catch (e) {
-      if (signal?.aborted || e === DOCUMENT_OPEN_CANCELLED) return false;
+      if (signal?.aborted || isDocumentOpenCancelled(e)) return false;
       if (restoreTab && request === this.loadRequest && e === DOCUMENT_NOT_FOUND) throw e;
       if (request === this.loadRequest) {
         await this.reportError("開けませんでした", e === DOCUMENT_NOT_FOUND ? `ファイルが見つかりません: ${path}` : e);
@@ -354,7 +361,7 @@ export class DocumentController {
       if (request !== this.loadRequest) return false;
       return true;
     } catch (error) {
-      if (signal?.aborted || error === DOCUMENT_OPEN_CANCELLED) return false;
+      if (signal?.aborted || isDocumentOpenCancelled(error)) return false;
       if (restoreTab && request === this.loadRequest && error === DOCUMENT_NOT_FOUND) throw error;
       if (request === this.loadRequest && !this.services.isPasswordCancelled(error)) {
         await this.reportError("開けませんでした",

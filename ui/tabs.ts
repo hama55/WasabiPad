@@ -109,6 +109,7 @@ export class TabManager {
   private activeNavigation: Promise<boolean> | null = null;
   private cancellingOpen: Promise<void> | null = null;
   private activationRequest = 0;
+  private navigationRequest = 0;
   private navigationInProgress = false;
   private navigationBusy = false;
   private navigationHistory = new Map<string, NavigationHistory>();
@@ -522,7 +523,8 @@ export class TabManager {
           : await this.doc.openPath(path, false);
         if (succeeded) this.openAsStates.delete(this.activeId);
         return succeeded;
-      })
+      }),
+      { interruptible: true },
     );
   }
 
@@ -548,8 +550,12 @@ export class TabManager {
     const selectionOpenAs = requestedOpenAs ?? inheritedArchiveOpenAs;
     // 同じファイルを検索結果から再度選んだだけなら、再読込も確認も不要。
     // dirty と編集中のバッファを維持したまま、呼び出し側が一致位置を扱う。
+    // ただし別ファイルの読み込みが進行中なら中断してから元の選択中文書へ留まる。
     if (!requestedOpenAs && this.doc.current.folderRoot
       && comparableDocumentPath(this.doc.current.selectedRelPath) === comparableDocumentPath(relPath)) {
+      if (this.cancellingOpen || this.pendingTabOpen) {
+        return this.interruptTabOpen().then(() => true);
+      }
       return Promise.resolve(true);
     }
     return this.runNavigationCommand(() =>
@@ -579,7 +585,8 @@ export class TabManager {
           });
         } else this.openAsStates.delete(this.activeId);
         return true;
-      })
+      }),
+      { interruptible: true },
     );
   }
 
@@ -591,8 +598,16 @@ export class TabManager {
     return this.runNavigationCommand(() => this.travel("forward"));
   }
 
-  private runNavigationCommand(operation: () => Promise<boolean>): Promise<boolean> {
-    if (this.navigationBusy || this.transitionTarget) return Promise.resolve(false);
+  private async runNavigationCommand(
+    operation: () => Promise<boolean>,
+    options: { interruptible?: boolean } = {},
+  ): Promise<boolean> {
+    const request = ++this.navigationRequest;
+    if (options.interruptible && (this.cancellingOpen || this.pendingTabOpen)) {
+      await this.interruptTabOpen();
+    }
+    if (request !== this.navigationRequest) return false;
+    if (this.navigationBusy || this.transitionTarget) return false;
     this.navigationBusy = true;
     const navigation = operation().finally(() => {
       this.navigationBusy = false;
@@ -615,9 +630,17 @@ export class TabManager {
 
   private async navigateCurrent(operation: () => Promise<boolean>): Promise<boolean> {
     if (!this.active()) return false;
+    const wasInterrupted = this.interruptedTabId === this.activeId;
     const run = await this.runDocumentNavigation(async () => {
       const succeeded = await operation();
-      if (!succeeded) return { succeeded: false, current: null };
+      if (!succeeded) {
+        if (wasInterrupted) {
+          this.interruptedTabId = null;
+          await this.doc.newFile(false, null, null);
+        }
+        return { succeeded: false, current: null };
+      }
+      if (this.interruptedTabId === this.activeId) this.interruptedTabId = null;
       this.syncActive(this.doc.current);
       await this.restoreWorkspaceWidth();
       return { succeeded: true, current: this.currentNavigationEntry() };

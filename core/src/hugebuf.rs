@@ -203,7 +203,9 @@ impl HugeBuf {
     ) -> io::Result<Option<(HugeBuf, Encoding, Eol)>> {
         let len = file.metadata()?.len();
         if let Some(report) = progress.as_deref_mut() {
-            report(0, len);
+            if !report(0, len) {
+                return Err(crate::fileio::load_cancelled_error());
+            }
         }
         file.seek(SeekFrom::Start(0))?;
         // 先頭 1MB でエンコーディング/EOL 判定
@@ -238,11 +240,15 @@ impl HugeBuf {
         let mut nlines: usize = 1; // 行0 は開始済み
         let mut buf = vec![0u8; SCAN_CHUNK];
         let mut offset: u64 = 0;
-        let mut last_percent = 0u8;
         let mut image_tag_lines = std::collections::BTreeSet::new();
         let mut image_line = 0usize;
         let mut image_tail = String::new();
         loop {
+            if let Some(report) = progress.as_deref_mut() {
+                if !report(offset, len) {
+                    return Err(crate::fileio::load_cancelled_error());
+                }
+            }
             let n = file.read(&mut buf)?;
             if n == 0 {
                 if let Some(decoder) = decoder.as_mut() {
@@ -279,16 +285,11 @@ impl HugeBuf {
                 nlines += 1;
             }
             offset += n as u64;
-            if let Some(report) = progress.as_deref_mut() {
-                let percent = ((offset.saturating_mul(100) / len.max(1)).min(99)) as u8;
-                if percent > last_percent {
-                    last_percent = percent;
-                    report(offset, len);
-                }
-            }
         }
         if let Some(report) = progress {
-            report(offset, offset);
+            if !report(offset, offset) {
+                return Err(crate::fileio::load_cancelled_error());
+            }
         }
         drop(buf);
         let total = nlines;
@@ -654,6 +655,40 @@ mod tests {
         assert!(
             crate::fileio::encode_buffer_to_bytes(&buf, Encoding::Utf8 { bom: false }, Eol::Lf)
                 .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: 巨大ファイル読み込みの実 IO 中断
+    // Scenario: 走査途中で進捗コールバックが false を返したら全量読み込み前に中断する
+    // Given: 複数の 4MB チャンクに跨る 9MB テキストファイルと、1チャンク読み込み後に false を返す進捗コールバック
+    // When: HugeBuf::open_with_progress を呼ぶ
+    // Then: is_load_cancelled なエラーが返り、通知された最大読み込みバイト数はファイル全長より小さい
+    #[test]
+    fn cancels_hugebuf_scan_midway_when_progress_returns_false() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_cancel_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("huge.txt");
+        let total_bytes = 9 * 1024 * 1024usize;
+        std::fs::write(&path, vec![b'a'; total_bytes]).unwrap();
+
+        let mut max_loaded = 0u64;
+        let mut progress = |loaded: u64, _total: u64| -> bool {
+            max_loaded = max_loaded.max(loaded);
+            loaded == 0
+        };
+        let err = HugeBuf::open_with_progress(File::open(&path).unwrap(), Some(&mut progress))
+            .err()
+            .expect("expected cancellation error");
+        assert!(crate::fileio::is_load_cancelled(&err), "unexpected error: {err}");
+        assert!(
+            max_loaded < total_bytes as u64,
+            "expected early cancel before {total_bytes}, got {max_loaded}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

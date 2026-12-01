@@ -1626,7 +1626,16 @@ impl Doc {
         rel_path: &str,
         cache: Option<&PreviewCache>,
     ) -> io::Result<Option<DocInfo>> {
-        self.select_entry_with_open_as(rel_path, None, cache)
+        self.select_entry_with_open_as(rel_path, None, cache, None)
+    }
+
+    pub fn select_entry_with_cache_and_progress(
+        &mut self,
+        rel_path: &str,
+        cache: Option<&PreviewCache>,
+        progress: Option<&mut fileio::LoadProgress<'_>>,
+    ) -> io::Result<Option<DocInfo>> {
+        self.select_entry_with_open_as(rel_path, None, cache, progress)
     }
 
     pub fn select_entry_as(
@@ -1643,7 +1652,17 @@ impl Doc {
         open_as: OpenAs,
         cache: Option<&PreviewCache>,
     ) -> io::Result<Option<DocInfo>> {
-        self.select_entry_with_open_as(rel_path, Some(open_as), cache)
+        self.select_entry_with_open_as(rel_path, Some(open_as), cache, None)
+    }
+
+    pub fn select_entry_as_with_cache_and_progress(
+        &mut self,
+        rel_path: &str,
+        open_as: OpenAs,
+        cache: Option<&PreviewCache>,
+        progress: Option<&mut fileio::LoadProgress<'_>>,
+    ) -> io::Result<Option<DocInfo>> {
+        self.select_entry_with_open_as(rel_path, Some(open_as), cache, progress)
     }
 
     fn select_entry_with_open_as(
@@ -1651,6 +1670,7 @@ impl Doc {
         rel_path: &str,
         open_as: Option<OpenAs>,
         cache: Option<&PreviewCache>,
+        progress: Option<&mut fileio::LoadProgress<'_>>,
     ) -> io::Result<Option<DocInfo>> {
         self.archive_asset = None;
         if let Some(root) = self.source.folder_root().map(Path::to_path_buf) {
@@ -1727,7 +1747,7 @@ impl Doc {
                 &path,
                 Arc::clone(&self.archive_port),
                 open_as,
-                None,
+                progress,
             )?;
             let path_str = path.to_string_lossy().into_owned();
             d.source.root = Some(root);

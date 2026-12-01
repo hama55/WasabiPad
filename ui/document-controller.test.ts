@@ -1026,6 +1026,41 @@ describe("Feature: DocumentController", () => {
       segments,
     );
   });
+
+  // Feature: 文書読み込み中断時のサイレント破棄
+  // Scenario: 読み込み中断後にバックエンドがキャンセルエラーを返してもエラー通知を出さない
+  // Given: openPath と selectEntry の IPC が未解決の Promise を返し、中断用 AbortController がある
+  // When: signal を abort して読み込みを中断し、直後に IPC Promise を document_open_cancelled で reject する
+  // Then: いずれも false を返し、showError は呼ばれず、loading 状態も解除される
+  it("Scenario: 読み込み中断後にキャンセルエラーが返ってもエラー通知を出さない", async () => {
+    vi.mocked(showError).mockClear();
+    const { view, controller } = fakeView();
+
+    let rejectOpen!: (reason?: unknown) => void;
+    vi.spyOn(api, "openPath").mockReturnValueOnce(new Promise((_, reject) => {
+      rejectOpen = reject;
+    }));
+    const openAbort = new AbortController();
+    const opening = controller.openPath("C:\\huge.txt", false, undefined, openAbort.signal);
+    openAbort.abort();
+    expect(await opening).toBe(false);
+    rejectOpen("document_open_cancelled");
+    await Promise.resolve();
+
+    let rejectSelect!: (reason?: unknown) => void;
+    vi.spyOn(api, "selectEntry").mockReturnValueOnce(new Promise((_, reject) => {
+      rejectSelect = reject;
+    }));
+    const selectAbort = new AbortController();
+    const selecting = controller.selectEntry("huge.txt", undefined, selectAbort.signal);
+    selectAbort.abort();
+    expect(await selecting).toBe(false);
+    rejectSelect(new Error("document_open_cancelled"));
+    await Promise.resolve();
+
+    expect(showError).not.toHaveBeenCalled();
+    expect(view.setLoading).toHaveBeenLastCalledWith(false);
+  });
 });
 
 describe("Feature: fileNameOf", () => {

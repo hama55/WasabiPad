@@ -94,7 +94,16 @@ impl Eol {
 pub const MMAP_THRESHOLD: u64 = 100 * 1024 * 1024;
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_UTF16_BYTES: u64 = 256 * 1024 * 1024;
-pub type LoadProgress<'a> = dyn FnMut(u64, u64) + 'a;
+pub const LOAD_CANCELLED_ERROR: &str = "document_open_cancelled";
+pub type LoadProgress<'a> = dyn FnMut(u64, u64) -> bool + 'a;
+
+pub fn load_cancelled_error() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, LOAD_CANCELLED_ERROR)
+}
+
+pub fn is_load_cancelled(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Interrupted && error.to_string() == LOAD_CANCELLED_ERROR
+}
 
 // 外部変更検知用のスナップショット。ハンドルを保持しない文書は開いた時点で記録し、
 // ポーリングや保存時に現在値と比較する。
@@ -1001,7 +1010,10 @@ mod tests {
         std::fs::write(&path, "line1\nline2\nあいう").unwrap();
         let total = std::fs::metadata(&path).unwrap().len();
         let mut reports = Vec::new();
-        let mut report = |loaded, total| reports.push((loaded, total));
+        let mut report = |loaded, total| {
+            reports.push((loaded, total));
+            true
+        };
 
         let opened = open_buffer_impl_with_progress(&path, &path, 0, Some(&mut report)).unwrap();
 

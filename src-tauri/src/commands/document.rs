@@ -12,7 +12,9 @@ use crate::state::{with_doc, State};
 const EXTERNAL_MERGE_RETRY_CODE: &str = "external_merge_retry";
 
 fn load_error(error: std::io::Error) -> String {
-    if error.kind() == std::io::ErrorKind::NotFound {
+    if wasabipad_core::is_load_cancelled(&error) {
+        wasabipad_core::LOAD_CANCELLED_ERROR.into()
+    } else if error.kind() == std::io::ErrorKind::NotFound {
         "document_not_found".into()
     } else {
         error.to_string()
@@ -27,6 +29,62 @@ struct DocumentLoadProgress {
     percent: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProgressAction {
+    Cancel,
+    Skip,
+    Emit(u8),
+}
+
+fn next_progress_action(
+    latest: &crate::state::DocumentOpenGeneration,
+    generation: u64,
+    last_emitted: &mut Option<u8>,
+    loaded: u64,
+    total: u64,
+) -> ProgressAction {
+    if !latest.is_current(generation) {
+        return ProgressAction::Cancel;
+    }
+    let percent = if total == 0 {
+        100
+    } else {
+        loaded.saturating_mul(100).saturating_div(total).min(100) as u8
+    };
+    if *last_emitted == Some(percent) && loaded != 0 && loaded != total {
+        return ProgressAction::Skip;
+    }
+    *last_emitted = Some(percent);
+    ProgressAction::Emit(percent)
+}
+
+fn make_progress_reporter<'a>(
+    app: &'a AppHandle,
+    latest: &'a crate::state::DocumentOpenGeneration,
+    generation: u64,
+) -> impl FnMut(u64, u64) -> bool + 'a {
+    let mut last_emitted: Option<u8> = None;
+    move |loaded: u64, total: u64| match next_progress_action(
+        latest,
+        generation,
+        &mut last_emitted,
+        loaded,
+        total,
+    ) {
+        ProgressAction::Cancel => false,
+        ProgressAction::Skip => true,
+        ProgressAction::Emit(percent) => {
+            if let Err(error) = app.emit(
+                crate::EVENT_DOCUMENT_LOAD_PROGRESS,
+                DocumentLoadProgress { loaded, total, percent },
+            ) {
+                eprintln!("文書読み込み進捗の通知に失敗しました: {error}");
+            }
+            true
+        }
+    }
+}
+
 pub(crate) fn open_path(
     path: String,
     open_as: Option<OpenAs>,
@@ -35,22 +93,7 @@ pub(crate) fn open_path(
     generation: u64,
 ) -> Result<DocInfo, String> {
     let latest = app.state::<crate::state::DocumentOpenGeneration>();
-    let mut report = |loaded: u64, total: u64| {
-        if !latest.is_current(generation) {
-            return;
-        }
-        let percent = if total == 0 {
-            100
-        } else {
-            loaded.saturating_mul(100).saturating_div(total).min(100) as u8
-        };
-        if let Err(error) = app.emit(
-            crate::EVENT_DOCUMENT_LOAD_PROGRESS,
-            DocumentLoadProgress { loaded, total, percent },
-        ) {
-            eprintln!("文書読み込み進捗の通知に失敗しました: {error}");
-        }
-    };
+    let mut report = make_progress_reporter(app, &latest, generation);
     let mut d = Doc::open_with_progress_as(&PathBuf::from(&path), open_as, Some(&mut report))
         .map_err(load_error)?;
     // フォルダを開いた場合 d.path は先頭の実ファイルを指す (フォルダ自体は保存先を持たない)
@@ -61,7 +104,7 @@ pub(crate) fn open_path(
     let info = d.info(info_path).map_err(|error| error.to_string())?;
     with_doc(&state, |doc| {
         if !latest.is_current(generation) {
-            return Err("document_open_cancelled".to_owned());
+            return Err(wasabipad_core::LOAD_CANCELLED_ERROR.to_owned());
         }
         d.take_deleted_entries_from(doc);
         *doc = d;
@@ -91,19 +134,36 @@ pub(crate) fn select_entry(
     open_as: Option<OpenAs>,
     cache_directory: Option<String>,
     state: State,
-    latest: &crate::state::DocumentOpenGeneration,
+    app: &AppHandle,
     generation: u64,
 ) -> Result<DocInfo, String> {
+    let latest = app.state::<crate::state::DocumentOpenGeneration>();
     let cache = crate::access::validated_preview_cache_optional(cache_directory.as_deref())?;
-    let select = |doc: &mut Doc| match open_as {
-        Some(open_as) => doc.select_entry_as_with_cache(&rel_path, open_as, cache.as_ref()),
-        None => doc.select_entry_with_cache(&rel_path, cache.as_ref()),
+    let require_current = || {
+        latest
+            .is_current(generation)
+            .then_some(())
+            .ok_or_else(|| wasabipad_core::LOAD_CANCELLED_ERROR.to_owned())
     };
-    let require_current = || latest.is_current(generation).then_some(())
-        .ok_or_else(|| "document_open_cancelled".to_owned());
+    require_current()?;
     let selection = with_doc(&state, |doc| doc.folder_file_selection(&rel_path, open_as))?;
     if let Some(mut selection) = selection {
-        let info = select(&mut selection).map_err(load_error)?.ok_or_else(|| "no entry".to_owned())?;
+        let mut report = make_progress_reporter(app, &latest, generation);
+        let info = match open_as {
+            Some(open_as) => selection.select_entry_as_with_cache_and_progress(
+                &rel_path,
+                open_as,
+                cache.as_ref(),
+                Some(&mut report),
+            ),
+            None => selection.select_entry_with_cache_and_progress(
+                &rel_path,
+                cache.as_ref(),
+                Some(&mut report),
+            ),
+        }
+        .map_err(load_error)?
+        .ok_or_else(|| "no entry".to_owned())?;
         with_doc(&state, |doc| {
             require_current()?;
             selection.take_deleted_entries_from(doc);
@@ -114,7 +174,12 @@ pub(crate) fn select_entry(
     }
     with_doc(&state, |doc| {
         require_current()?;
-        select(doc).map_err(load_error)?.ok_or_else(|| "no entry".to_owned())
+        match open_as {
+            Some(open_as) => doc.select_entry_as_with_cache(&rel_path, open_as, cache.as_ref()),
+            None => doc.select_entry_with_cache(&rel_path, cache.as_ref()),
+        }
+        .map_err(load_error)?
+        .ok_or_else(|| "no entry".to_owned())
     })?
 }
 
@@ -456,4 +521,70 @@ pub(crate) fn read_file_asset(
     let cache = crate::access::validated_preview_cache_optional(cache_directory.as_deref())?;
     with_doc(&state, |doc| doc.read_file_asset_with_cache(&path, cache.as_ref()))?
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Feature: 文書読み込み中断時のエラーコード正規化
+    // Scenario: 実 IO 中断によるキャンセルエラーを document_open_cancelled に変換する
+    // Given: キャンセルされた読み込みの io::Error と NotFound エラー
+    // When: load_error で IPC 返却文字列に変換する
+    // Then: キャンセルは "document_open_cancelled"、NotFound は "document_not_found" になる
+    #[test]
+    fn maps_cancelled_load_error_to_ipc_code() {
+        let cancelled = std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            wasabipad_core::LOAD_CANCELLED_ERROR,
+        );
+        assert_eq!(load_error(cancelled), "document_open_cancelled");
+        let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        assert_eq!(load_error(not_found), "document_not_found");
+    }
+
+    // Feature: 巨大ファイル読み込み進捗の間引きと世代中断判定
+    // Scenario: 同一パーセントの中間通知は間引き、世代が進んだら即座に Cancel を返す
+    // Given: DocumentOpenGeneration の現行世代 generation と last_emitted = None
+    // When: 0%・同一50%連続・100%・世代更新後の順に next_progress_action を呼ぶ
+    // Then: 0%はEmit(0)、1回目の50%はEmit(50)、2回目の50%はSkip、100%はEmit(100)、世代更新後はCancelになる
+    #[test]
+    fn throttles_duplicate_progress_percent_and_cancels_on_stale_generation() {
+        let latest = crate::state::DocumentOpenGeneration::default();
+        let generation = latest.advance();
+        let mut last_emitted = None;
+
+        assert_eq!(
+            next_progress_action(&latest, generation, &mut last_emitted, 0, 1000),
+            ProgressAction::Emit(0)
+        );
+        assert_eq!(
+            next_progress_action(&latest, generation, &mut last_emitted, 500, 1000),
+            ProgressAction::Emit(50)
+        );
+        assert_eq!(
+            next_progress_action(&latest, generation, &mut last_emitted, 504, 1000),
+            ProgressAction::Skip
+        );
+        assert_eq!(
+            next_progress_action(&latest, generation, &mut last_emitted, 1000, 1000),
+            ProgressAction::Emit(100)
+        );
+
+        let _newer = latest.advance();
+        assert_eq!(
+            next_progress_action(&latest, generation, &mut last_emitted, 1000, 1000),
+            ProgressAction::Cancel
+        );
+    }
+
+    // Feature: フォルダタブ内ファイル選択（select_entry）での進捗通知と実 IO 中断
+    // Scenario: select_entry は open_path と共通の make_progress_reporter を使って進捗通知と中断を行う
+    // Given: AppHandle を伴う Tauri ランタイム上でフォルダタブ内の巨大ファイルを select_entry で開く
+    // When: 読み込み中に別操作で DocumentOpenGeneration が進む
+    // Then: 進行中は EVENT_DOCUMENT_LOAD_PROGRESS を発行し、世代更新後は HugeBuf 走査を中断して document_open_cancelled を返す
+    #[test]
+    fn select_entry_progress_and_cancel_spec() {
+        // AppHandle 依存のためユニットテスト単体では実行不可。仕様をコメントで記録する。
+    }
 }

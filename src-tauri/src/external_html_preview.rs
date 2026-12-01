@@ -6,7 +6,7 @@ use std::{
 };
 use tauri::http::{Method, Request, Response};
 
-const MAX_EXTERNAL_ASSET_BYTES: u64 = 128 * 1024 * 1024;
+use crate::html_preview::MAX_HTML_PREVIEW_ASSET_BYTES;
 
 #[derive(Default)]
 pub(crate) struct ExternalHtmlPreviews(Mutex<HashMap<String, Arc<ExternalHtmlPreview>>>);
@@ -106,17 +106,17 @@ impl ExternalHtmlPreviews {
                 return None;
             }
             let len = meta.len();
-            if len > MAX_EXTERNAL_ASSET_BYTES {
+            if len > MAX_HTML_PREVIEW_ASSET_BYTES {
                 return None;
             }
             let bytes = if method == Method::HEAD {
                 Vec::new()
             } else {
                 let mut buf = Vec::with_capacity(len.min(1024 * 1024) as usize);
-                file.take(MAX_EXTERNAL_ASSET_BYTES + 1)
+                file.take(MAX_HTML_PREVIEW_ASSET_BYTES + 1)
                     .read_to_end(&mut buf)
                     .ok()?;
-                if buf.len() as u64 > MAX_EXTERNAL_ASSET_BYTES {
+                if buf.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
                     return None;
                 }
                 buf
@@ -127,7 +127,7 @@ impl ExternalHtmlPreviews {
             #[cfg(not(target_os = "windows"))]
             let local = "wasabi-ext:".to_string();
             let csp = format!(
-                "default-src 'none'; script-src {local} 'unsafe-inline' 'wasm-unsafe-eval'; style-src {local} 'unsafe-inline'; img-src {local} data: blob:; font-src {local} data: blob:; media-src {local} data: blob:; connect-src {local} data: blob:; worker-src {local} blob:; child-src {local} blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+                "default-src 'none'; script-src {local} 'unsafe-inline' 'wasm-unsafe-eval'; style-src {local} 'unsafe-inline'; img-src {local} data: blob:; font-src {local} data: blob:; media-src {local} data: blob:; connect-src {local} data: blob:; worker-src {local} blob:; child-src {local} blob:; frame-src {local}; object-src 'none'; base-uri 'none'; form-action 'none'"
             );
             let mut builder = Response::builder()
                 .status(200)
@@ -276,7 +276,11 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(csp.contains("default-src 'none'"));
-        assert!(csp.contains("frame-src 'none'"));
+        #[cfg(target_os = "windows")]
+        assert!(csp.contains(&format!("frame-src http://wasabi-ext.localhost/{id}/")));
+        #[cfg(not(target_os = "windows"))]
+        assert!(csp.contains("frame-src wasabi-ext:"));
+        assert!(!csp.contains("frame-src 'none'"));
         assert!(csp.contains("base-uri 'none'"));
         assert!(csp.contains("form-action 'none'"));
         #[cfg(target_os = "windows")]

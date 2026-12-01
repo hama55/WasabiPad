@@ -155,6 +155,245 @@ describe("Feature: TabManager", () => {
     expect(manager.state.activeId).toBe("a");
     expect(manager.state.tabs[1].path).toBe(stored.tabs[1].path);
   });
+
+  // Feature: 巨大ファイル読み込みの割り込み切り替え
+  // Scenario: フォルダタブ復帰時の巨大ファイル読み込み中にファイルツリーから別の小さいファイルへ割り込み切り替える
+  // Given: フォルダタブA（記憶された選択中文書 huge.txt）とタブBがあり、タブBからタブAへ戻って huge.txt を再読込中
+  // When: 読み込み完了を待たずに navigateEntry("small.txt") を呼ぶ
+  // Then: cancelDocumentOpen が呼ばれ、huge.txt の読み込みが中断され、small.txt が開かれる
+  it("Scenario: フォルダタブ復帰時の巨大ファイル読み込み中に別ファイルへ割り込み切り替える", async () => {
+    const { doc, host } = fixture();
+    const cancelDocumentOpen = vi.fn(async () => {});
+    const startHugeLoad = vi.fn();
+    let folderOpen = false;
+    const manager = new TabManager(host, {
+      ...doc,
+      openTabPath: async (path) => {
+        if (path === "C:\\folder") {
+          folderOpen = true;
+          doc.current.displayPath = "C:\\folder\\huge.txt";
+          doc.current.folderRoot = "C:\\folder";
+          doc.current.selectedRelPath = "";
+          return true;
+        }
+        folderOpen = false;
+        return doc.openPath(path);
+      },
+      selectTabEntry: async (relPath, _openAs, signal) => {
+        if (relPath === "huge.txt") {
+          startHugeLoad();
+          return new Promise<boolean>(resolve =>
+            signal.addEventListener("abort", () => resolve(false), { once: true }));
+        }
+        doc.current.selectedRelPath = relPath;
+        doc.current.displayPath = `C:\\folder\\${relPath}`;
+        return true;
+      },
+      selectEntry: async (relPath, _openAs, signal) => {
+        if (relPath === "huge.txt") {
+          startHugeLoad();
+          return new Promise<boolean>(resolve =>
+            signal?.addEventListener("abort", () => resolve(false), { once: true }));
+        }
+        expect(folderOpen).toBe(true);
+        doc.current.selectedRelPath = relPath;
+        doc.current.displayPath = `C:\\folder\\${relPath}`;
+        return true;
+      },
+    }, { onChange: () => {}, cancelDocumentOpen }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [
+        { id: "folder", path: "C:\\folder", label: "folder", kind: "folder", selectedRelPath: "huge.txt" },
+        { id: "other", path: "C:\\notes\\b.txt", label: "b.txt", kind: "file" },
+      ],
+      activeId: "other",
+    }, null);
+
+    const returning = manager.activate("folder");
+    await vi.waitFor(() => expect(startHugeLoad).toHaveBeenCalledOnce());
+    expect(await manager.navigateEntry("small.txt")).toBe(true);
+    await returning;
+
+    expect(cancelDocumentOpen).toHaveBeenCalledOnce();
+    expect(manager.state.activeId).toBe("folder");
+    expect(manager.state.tabs[0].selectedRelPath).toBe("small.txt");
+    expect(doc.current.selectedRelPath).toBe("small.txt");
+  });
+
+  // Feature: 巨大ファイル読み込みの割り込み切り替え
+  // Scenario: ファイル選択による巨大ファイル読み込み中にアドレスバーから別パスへ割り込み切り替える
+  // Given: フォルダタブで huge.txt を navigateEntry で読み込み中
+  // When: 読み込み完了を待たずに navigatePath("C:\\notes\\other.txt") を呼ぶ
+  // Then: cancelDocumentOpen が呼ばれ、huge.txt が中断され、C:\notes\other.txt が開かれる
+  it("Scenario: ファイル選択の読み込み中にアドレスバーから別パスへ割り込み切り替える", async () => {
+    const { doc, host } = fixture();
+    const cancelDocumentOpen = vi.fn(async () => {});
+    const startHugeLoad = vi.fn();
+    const manager = new TabManager(host, {
+      ...doc,
+      openPath: async (path) => {
+        if (path === "C:\\folder") {
+          doc.current.displayPath = "C:\\folder\\a.txt";
+          doc.current.folderRoot = "C:\\folder";
+          doc.current.selectedRelPath = "a.txt";
+          return true;
+        }
+        doc.current.folderRoot = null;
+        doc.current.selectedRelPath = "";
+        return doc.openPath(path);
+      },
+      selectEntry: async (relPath, _openAs, signal) => {
+        if (relPath === "huge.txt") {
+          startHugeLoad();
+          return new Promise<boolean>(resolve =>
+            signal?.addEventListener("abort", () => resolve(false), { once: true }));
+        }
+        doc.current.selectedRelPath = relPath;
+        return true;
+      },
+    }, { onChange: () => {}, cancelDocumentOpen }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [{ id: "folder", path: "C:\\folder", label: "folder", kind: "folder", selectedRelPath: "a.txt" }],
+      activeId: "folder",
+    }, null);
+
+    const loadingHuge = manager.navigateEntry("huge.txt");
+    await vi.waitFor(() => expect(startHugeLoad).toHaveBeenCalledOnce());
+    expect(await manager.navigatePath("C:\\notes\\other.txt")).toBe(true);
+    expect(await loadingHuge).toBe(false);
+
+    expect(cancelDocumentOpen).toHaveBeenCalledOnce();
+    expect(manager.state.tabs[0].path).toBe("C:\\notes\\other.txt");
+    expect(doc.current.displayPath).toBe("C:\\notes\\other.txt");
+  });
+
+  // Feature: 巨大ファイル読み込みの割り込み切り替え
+  // Scenario: 巨大ファイル読み込み中に割り込んだ先のファイルが開けなくても元の巨大ファイルへ戻さない
+  // Given: フォルダタブで huge.txt を読み込み中
+  // When: 開けない missing.txt へ navigateEntry で割り込む
+  // Then: huge.txt は中断されて再読込されず、navigateEntry は false を返す
+  it("Scenario: 割り込み先の読み込みが失敗しても元の巨大ファイルを再読込しない", async () => {
+    const { doc, host } = fixture();
+    const cancelDocumentOpen = vi.fn(async () => {});
+    const startHugeLoad = vi.fn();
+    const manager = new TabManager(host, {
+      ...doc,
+      openPath: async (path) => {
+        doc.current.displayPath = "C:\\folder\\a.txt";
+        doc.current.folderRoot = "C:\\folder";
+        doc.current.selectedRelPath = "a.txt";
+        return path === "C:\\folder";
+      },
+      selectEntry: async (relPath, _openAs, signal) => {
+        if (relPath === "huge.txt") {
+          startHugeLoad();
+          return new Promise<boolean>(resolve =>
+            signal?.addEventListener("abort", () => resolve(false), { once: true }));
+        }
+        return false;
+      },
+    }, { onChange: () => {}, cancelDocumentOpen }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [{ id: "folder", path: "C:\\folder", label: "folder", kind: "folder", selectedRelPath: "a.txt" }],
+      activeId: "folder",
+    }, null);
+
+    const loadingHuge = manager.navigateEntry("huge.txt");
+    await vi.waitFor(() => expect(startHugeLoad).toHaveBeenCalledOnce());
+    expect(await manager.navigateEntry("missing.txt")).toBe(false);
+    await loadingHuge;
+
+    expect(cancelDocumentOpen).toHaveBeenCalledOnce();
+    expect(startHugeLoad).toHaveBeenCalledOnce();
+  });
+
+  // Feature: 巨大ファイル読み込みの割り込み切り替え
+  // Scenario: 巨大ファイル読み込み中に直前確定済みの選択中文書を選び直すと読み込みを中断する
+  // Given: フォルダタブで a.txt が選択中文書として開いており、huge.txt の読み込みが進行中
+  // When: 読み込み完了を待たずに a.txt へ navigateEntry("a.txt") を呼ぶ
+  // Then: cancelDocumentOpen が呼ばれて huge.txt の読み込みが中断され、a.txt のまま留まる
+  it("Scenario: 巨大ファイル読み込み中に直前の選択中文書を選び直すと読み込みを中断する", async () => {
+    const { doc, host } = fixture();
+    const cancelDocumentOpen = vi.fn(async () => {});
+    const startHugeLoad = vi.fn();
+    const manager = new TabManager(host, {
+      ...doc,
+      openPath: async (path) => {
+        doc.current.displayPath = "C:\\folder\\a.txt";
+        doc.current.folderRoot = "C:\\folder";
+        doc.current.selectedRelPath = "a.txt";
+        return path === "C:\\folder";
+      },
+      selectEntry: async (relPath, _openAs, signal) => {
+        if (relPath === "huge.txt") {
+          startHugeLoad();
+          return new Promise<boolean>(resolve =>
+            signal?.addEventListener("abort", () => resolve(false), { once: true }));
+        }
+        return true;
+      },
+    }, { onChange: () => {}, cancelDocumentOpen }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [{ id: "folder", path: "C:\\folder", label: "folder", kind: "folder", selectedRelPath: "a.txt" }],
+      activeId: "folder",
+    }, null);
+
+    const loadingHuge = manager.navigateEntry("huge.txt");
+    await vi.waitFor(() => expect(startHugeLoad).toHaveBeenCalledOnce());
+    expect(await manager.navigateEntry("a.txt")).toBe(true);
+    expect(await loadingHuge).toBe(false);
+
+    expect(cancelDocumentOpen).toHaveBeenCalledOnce();
+    expect(doc.current.selectedRelPath).toBe("a.txt");
+  });
+
+  // Feature: 巨大ファイル読み込みの割り込み切り替え
+  // Scenario: タブ復帰の巨大ファイル読み込み中に割り込んだ別パスが開けなくても空白状態にして元へ戻さない
+  // Given: タブBから巨大ファイルタブAへ復帰して openTabPath が進行中
+  // When: 開けない別パスへ navigatePath で割り込む
+  // Then: 巨大ファイル読み込みが中断され、newFile で空白状態になり、元の巨大ファイルは再読込されない
+  it("Scenario: タブ復帰の巨大ファイル読み込み中に割り込んだ別パスが失敗したら空白状態にする", async () => {
+    const { doc, host } = fixture();
+    const cancelDocumentOpen = vi.fn(async () => {});
+    const startHugeOpen = vi.fn();
+    const manager = new TabManager(host, {
+      ...doc,
+      openTabPath: async (path, _format, signal) => {
+        if (path === "C:\\notes\\huge.txt") {
+          startHugeOpen();
+          return new Promise<boolean>(resolve =>
+            signal.addEventListener("abort", () => resolve(false), { once: true }));
+        }
+        return doc.openPath(path);
+      },
+      openPath: async (path) => {
+        if (path === "C:\\notes\\missing.txt") return false;
+        return doc.openPath(path);
+      },
+    }, { onChange: () => {}, cancelDocumentOpen }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [
+        { id: "huge", path: "C:\\notes\\huge.txt", label: "huge.txt", kind: "file" },
+        { id: "other", path: "C:\\notes\\b.txt", label: "b.txt", kind: "file" },
+      ],
+      activeId: "other",
+    }, null);
+
+    const returning = manager.activate("huge");
+    await vi.waitFor(() => expect(startHugeOpen).toHaveBeenCalledOnce());
+    vi.mocked(doc.newFile).mockClear();
+    expect(await manager.navigatePath("C:\\notes\\missing.txt")).toBe(false);
+    await returning;
+
+    expect(cancelDocumentOpen).toHaveBeenCalledOnce();
+    expect(startHugeOpen).toHaveBeenCalledOnce();
+    expect(doc.newFile).toHaveBeenCalledWith(false, null, null);
+  });
   // Feature: 仮名割り当ての非同期競合
   // Scenario: ＋の候補取得中に閉じた＋タブを復活する
   // Given: 閉じたmemo.txtのタブと、未完了の候補取得

@@ -218,7 +218,7 @@ async fn select_entry(
     let generation = app.state::<DocumentOpenGeneration>().advance();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        let info = document::select_entry(rel_path, open_as, cache_directory, state, &app.state(), generation)?;
+        let info = document::select_entry(rel_path, open_as, cache_directory, state, &app, generation)?;
         access::allow_asset_scope_for_path(&app, std::path::Path::new(&info.path));
         Ok(info)
     })

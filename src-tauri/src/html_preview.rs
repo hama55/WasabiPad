@@ -6,6 +6,8 @@ use std::{
 };
 use tauri::http::{Request, Response};
 
+pub(crate) const MAX_HTML_PREVIEW_ASSET_BYTES: u64 = 128 * 1024 * 1024;
+
 #[derive(Default)]
 pub(crate) struct HtmlPreviews(Mutex<HashMap<String, Arc<Preview>>>);
 
@@ -76,15 +78,14 @@ impl HtmlPreviews {
                 let path = scoped_asset(root, &path)?;
                 let mime = asset_type(&path)?;
                 let file = std::fs::File::open(path).ok()?;
-                const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
-                if file.metadata().ok()?.len() > MAX_ASSET_BYTES {
+                if file.metadata().ok()?.len() > MAX_HTML_PREVIEW_ASSET_BYTES {
                     return None;
                 }
                 let mut bytes = Vec::new();
-                file.take(MAX_ASSET_BYTES + 1)
+                file.take(MAX_HTML_PREVIEW_ASSET_BYTES + 1)
                     .read_to_end(&mut bytes)
                     .ok()?;
-                if bytes.len() as u64 > MAX_ASSET_BYTES {
+                if bytes.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
                     return None;
                 }
                 (mime, bytes)
@@ -103,7 +104,7 @@ impl HtmlPreviews {
             let csp = format!(
                 "default-src 'none'; script-src {local} 'unsafe-inline'; style-src {local} 'unsafe-inline'; \
                  img-src {local} data:; font-src {local} data:; media-src {local}; \
-                 base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'"
+                 base-uri 'none'; form-action 'none'; frame-src {local}; connect-src 'none'"
             );
             Response::builder()
                 .header("Content-Type", mime)
@@ -137,6 +138,7 @@ fn scoped_asset(root: &Path, relative: &str) -> Option<PathBuf> {
 fn asset_type(path: &Path) -> Option<&'static str> {
     Some(
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "html" | "htm" => "text/html; charset=utf-8",
             "js" | "mjs" => "text/javascript",
             "css" => "text/css",
             "svg" => "image/svg+xml",
@@ -238,5 +240,94 @@ mod tests {
         assert_eq!(previews.serve(req(id2)).status(), 200);
         previews.clear();
         assert_eq!(previews.serve(req(id2)).status(), 404);
+    }
+
+    // Feature: 動的HTML表示でのローカル子 iframe 配信
+    // Scenario: 同一フォルダ配下の子HTMLをフレーム許可CSP付きで配信し、32MiB超のローカルHTMLも許容し、親フォルダのHTMLは拒否する
+    // Given: 登録済み動的HTMLと同じフォルダに子HTML（通常サイズと33MiB超）とサブフォルダHTML、親フォルダに別HTMLがある
+    // When: 専用プロトコルで親HTML・各子HTML・親フォルダHTMLを要求する
+    // Then: 親・子HTMLともに同一プレビュー起点の frame-src と connect-src 'none' を持ち、33MiB超の子HTMLも200で返り、親フォルダHTMLは404になる
+    #[test]
+    fn serves_local_child_html_for_iframe_with_scoped_frame_src_and_allows_over_32_mib() {
+        let parent = std::env::temp_dir().join(format!(
+            "wasabipad-html-preview-iframe-{}",
+            std::process::id()
+        ));
+        let root = parent.join("report");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join("child.html"), "<!doctype html><p>child</p>").unwrap();
+        std::fs::write(sub.join("nested.htm"), "<!doctype html><p>nested</p>").unwrap();
+        let large_html = root.join("large_chart.html");
+        let large_len = 33 * 1024 * 1024;
+        {
+            let file = std::fs::File::create(&large_html).unwrap();
+            file.set_len(large_len as u64).unwrap();
+        }
+        std::fs::write(parent.join("outside.html"), "<!doctype html><p>secret</p>").unwrap();
+
+        let previews = HtmlPreviews::default();
+        let id = "725b41d8-d3a4-40af-979c-e9feb50e9ee9";
+        previews
+            .register(
+                id.into(),
+                "<iframe src='child.html'></iframe>".into(),
+                Some(root.join("index.html").to_string_lossy().into_owned()),
+                "main".into(),
+            )
+            .unwrap();
+        let request = |path: &str| {
+            Request::builder()
+                .uri(format!("/{id}/{path}"))
+                .body(Vec::new())
+                .unwrap()
+        };
+        let expected_frame_src = if cfg!(windows) {
+            format!("frame-src http://wasabi-html.localhost/{id}/")
+        } else {
+            "frame-src wasabi-html:".to_owned()
+        };
+
+        let main_doc = previews.serve(request("__wasabipad_document__.html"));
+        assert_eq!(main_doc.status(), 200);
+        let main_csp = main_doc
+            .headers()
+            .get("Content-Security-Policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(main_csp.contains(&expected_frame_src), "csp was: {main_csp}");
+        assert!(!main_csp.contains("frame-src 'none'"));
+        assert!(main_csp.contains("connect-src 'none'"));
+
+        let child = previews.serve(request("child.html"));
+        assert_eq!(child.status(), 200);
+        assert_eq!(
+            child.headers().get("Content-Type").unwrap(),
+            "text/html; charset=utf-8"
+        );
+        let child_csp = child
+            .headers()
+            .get("Content-Security-Policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(child_csp.contains(&expected_frame_src));
+        assert!(child_csp.contains("connect-src 'none'"));
+        assert_eq!(child.body(), b"<!doctype html><p>child</p>");
+
+        let nested = previews.serve(request("sub/nested.htm"));
+        assert_eq!(nested.status(), 200);
+        assert_eq!(
+            nested.headers().get("Content-Type").unwrap(),
+            "text/html; charset=utf-8"
+        );
+
+        let large = previews.serve(request("large_chart.html"));
+        assert_eq!(large.status(), 200);
+        assert_eq!(large.body().len(), large_len);
+
+        assert_eq!(previews.serve(request("%2e%2e/outside.html")).status(), 404);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 }

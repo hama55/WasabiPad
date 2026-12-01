@@ -121,6 +121,7 @@ export class Sidebar {
   private selectionAnchor: string | null = null;
   private selectionRequest = 0;
   private openRequest = 0;
+  private pendingOpenPrevious: string | null | undefined = undefined;
   private refreshRequest = 0;
   private treeStructureGeneration = 0;
   private activeTreeOps = 0;
@@ -1004,6 +1005,7 @@ export class Sidebar {
 
   private invalidateOpenRequests() {
     this.openRequest++;
+    this.pendingOpenPrevious = undefined;
   }
 
   private requestSelection(relPath: string, newTab: boolean) {
@@ -1037,7 +1039,8 @@ export class Sidebar {
   }
 
   private openFileRow(r: Row, keepFocus = false) {
-    const previous = this.sel;
+    const previous = this.pendingOpenPrevious !== undefined ? this.pendingOpenPrevious : this.sel;
+    this.pendingOpenPrevious = previous;
     const request = ++this.openRequest;
     try {
       this.sel = r.relPath;
@@ -1045,6 +1048,7 @@ export class Sidebar {
       this.selectionAnchor = r.relPath;
       this.render();
     } catch (error) {
+      this.pendingOpenPrevious = undefined;
       this.sel = previous;
       this.selected = previous ? new Set([previous]) : new Set();
       this.selectionAnchor = previous;
@@ -1060,9 +1064,11 @@ export class Sidebar {
     }
     void opening
       .then((opened) => {
+        if (request === this.openRequest) this.pendingOpenPrevious = undefined;
         if (opened === false) this.restoreSelection(previous, r.relPath, request);
       })
       .catch((error) => {
+        if (request === this.openRequest) this.pendingOpenPrevious = undefined;
         this.restoreSelection(previous, r.relPath, request);
         return this.reportTreeError(error);
       })
