@@ -42,6 +42,7 @@ export interface SettingsPanelPorts {
   applyMarkdownSoftBreaks: (enabled: boolean) => void;
   applyMarkdownLineHeight: (value: number) => void;
   applyMarkdownHeadingUnderlines: (enabled: boolean) => void;
+  applyPreviewCacheDirectory?: (directory: string | null) => void;
   pickPreviewCacheDirectory?: (defaultPath?: string) => string | null | Promise<string | null>;
   pickExternalPreviewTemporaryDirectory?: (defaultPath?: string) => string | null | Promise<string | null>;
   flushSettings: () => Promise<void>;
@@ -858,33 +859,45 @@ function previewCacheField(ports: SettingsPanelPorts): HTMLElement {
   pick.dataset.action = "pick-preview-cache-directory";
   pick.textContent = "保存場所を変更";
   pick.disabled = !ports.pickPreviewCacheDirectory;
-  pick.addEventListener("click", () => {
-    const pickDirectory = ports.pickPreviewCacheDirectory;
-    if (!pickDirectory || choosingPreviewCacheDirectory) return;
-    choosingPreviewCacheDirectory = true;
-    void (async () => {
-      if (previewCacheInfoRequest) {
-        await previewCacheInfoRequest.catch(() => null);
-      }
-      const directory = await pickDirectory(currentDirectory ?? undefined);
-      if (typeof directory !== "string" || directory.trim().length === 0) return;
-      currentDirectory = directory;
-      ports.setSetting("previewCacheDirectory", directory);
-      await ports.flushSettings?.();
-      location.textContent = directory;
-      location.title = directory;
-      refreshInfo();
-    })().finally(() => {
-      choosingPreviewCacheDirectory = false;
-    });
-  });
 
   const clear = document.createElement("button");
   clear.type = "button";
   clear.dataset.action = "clear-preview-cache";
   clear.textContent = "キャッシュを全削除";
   clear.disabled = !ports.clearPreviewCache;
+
+  pick.addEventListener("click", () => {
+    const pickDirectory = ports.pickPreviewCacheDirectory;
+    if (!pickDirectory || choosingPreviewCacheDirectory) return;
+    choosingPreviewCacheDirectory = true;
+    clear.disabled = true;
+    void (async () => {
+      if (previewCacheInfoRequest) {
+        await previewCacheInfoRequest.catch(() => null);
+      }
+      const directory = await pickDirectory(currentDirectory ?? undefined);
+      if (typeof directory !== "string" || directory.trim().length === 0) return;
+      const previousDirectory = currentDirectory;
+      ports.setSetting("previewCacheDirectory", directory);
+      try {
+        await ports.flushSettings?.();
+      } catch {
+        ports.setSetting("previewCacheDirectory", previousDirectory);
+        return;
+      }
+      currentDirectory = directory;
+      ports.applyPreviewCacheDirectory?.(directory);
+      location.textContent = directory;
+      location.title = directory;
+      refreshInfo();
+    })().finally(() => {
+      choosingPreviewCacheDirectory = false;
+      clear.disabled = !ports.clearPreviewCache;
+    });
+  });
+
   clear.addEventListener("click", () => {
+    if (choosingPreviewCacheDirectory) return;
     void Promise.resolve(ports.clearPreviewCache?.()).then(refreshInfo);
   });
 

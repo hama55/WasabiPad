@@ -59,6 +59,9 @@ describe("Feature: trusted external preview output", () => {
     expect(frame.getAttribute("sandbox")).toContain("allow-scripts");
     expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
     expect(frame.getAttribute("sandbox")).not.toContain("allow-top-navigation");
+    expect(frame.getAttribute("sandbox")).not.toContain("allow-popups");
+    expect(frame.getAttribute("sandbox")).not.toContain("allow-popups-to-escape-sandbox");
+    expect(frame.referrerPolicy).toBe("no-referrer");
     expect(frame.allow).toBe("autoplay; midi");
   });
 

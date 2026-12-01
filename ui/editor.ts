@@ -1478,16 +1478,22 @@ export class VirtualEditor {
 
   private async addCaretVert(delta: -1 | 1) {
     if (this.sel.hasSel()) return;
+    const generation = this.documentGeneration;
+    const revision = this.contentRevision;
     const from = this.sel.caret;
     const line = Math.max(0, Math.min(this.lineCount - 1, from.line + delta));
     if (line === from.line) return;
     const fromText = await this.lineCache.line(from.line);
+    if (generation !== this.documentGeneration || revision !== this.contentRevision
+      || this.sel.hasSel() || cmp(this.sel.caret, from) !== 0) return;
     const fromLine = this.lineElem(from.line);
     if (this.sel.multiCaretX === null && fromLine) {
       this.sel.multiCaretX = this.colToX(fromLine, fromText, from.col);
     }
     const x = this.sel.multiCaretX;
     await this.lineCache.line(line);
+    if (generation !== this.documentGeneration || revision !== this.contentRevision
+      || this.sel.hasSel() || cmp(this.sel.caret, from) !== 0) return;
     this.render();
     const targetText = this.lineCache.peek(line) ?? "";
     const targetLine = this.lineElem(line);
@@ -1664,12 +1670,13 @@ export class VirtualEditor {
   }
 
   // ---- 選択 ----
-  private async blockText(): Promise<string> {
+  private async blockText(generation: number, revision: number): Promise<string | null> {
     const block = this.sel.blockBounds();
     if (!block) return "";
     const parts: string[] = [];
     for (let line = block.first; line <= block.last; line += 1) {
       const value = await this.lineCache.line(line);
+      if (generation !== this.documentGeneration || revision !== this.contentRevision) return null;
       const range = blockRangeForLine(value, block);
       parts.push([...value].slice(range.start, range.end).join(""));
     }
@@ -1738,6 +1745,8 @@ export class VirtualEditor {
   }
 
   private async renderAfterEdit() {
+    const generation = this.documentGeneration;
+    const revision = this.contentRevision;
     const previousScrollLeft = this.scroll.scrollLeft;
     const visibleRows = Math.ceil(this.scroll.clientHeight / this.metrics.lineHeight) + OVERSCAN;
     const topLine = this.metrics.scaleMode ? Math.round(this.topLineF) : this.pxToLine(this.scroll.scrollTop);
@@ -1745,7 +1754,9 @@ export class VirtualEditor {
     const last = Math.min(this.lineCount - 1, topLine + visibleRows);
     for (let c = LineCache.chunkOf(first); c <= LineCache.chunkOf(last); c++) {
       await this.lineCache.fetch(c);
+      if (generation !== this.documentGeneration || revision !== this.contentRevision) return;
     }
+    if (generation !== this.documentGeneration || revision !== this.contentRevision) return;
     if (!this.wrap) this.ensureVisible();
     this.render();
     if (!this.wrap) this.scroll.scrollLeft = previousScrollLeft;
@@ -1765,14 +1776,33 @@ export class VirtualEditor {
 
   private async copy(cut: boolean) {
     if (!this.sel.hasSel()) return;
+    const generation = this.documentGeneration;
+    const revision = this.contentRevision;
     const block = this.sel.blockBounds();
+    const anchorBefore = { ...this.sel.anchor };
+    const caretBefore = { ...this.sel.caret };
     const text = block
-      ? await this.blockText()
+      ? await this.blockText(generation, revision)
       : await this.lineCache.textInRange(...this.sel.norm());
+    if (text === null || generation !== this.documentGeneration || revision !== this.contentRevision) return;
     this.rectangularClipboard.clear();
     await writeClipboardText(text);
+    if (generation !== this.documentGeneration) return;
     if (block) this.rectangularClipboard.set(text);
-    if (cut && !this.readOnly) await this.deleteSel();
+    if (!cut || this.readOnly) return;
+    if (revision !== this.contentRevision) return;
+    const currentBlock = this.sel.blockBounds();
+    const sameBlock = block
+      ? currentBlock !== null
+        && currentBlock.first === block.first
+        && currentBlock.last === block.last
+        && currentBlock.left === block.left
+        && currentBlock.right === block.right
+      : currentBlock === null
+        && cmp(this.sel.anchor, anchorBefore) === 0
+        && cmp(this.sel.caret, caretBefore) === 0;
+    if (!sameBlock) return;
+    await this.deleteSel();
   }
 
   private placeSecondaryCarets() {
@@ -2019,6 +2049,7 @@ export class VirtualEditor {
           this.applyResult(result, start.line, [{ start, end, text: edit.text }]);
           try {
             await this.renderAfterEdit();
+            if (generation !== this.documentGeneration) return;
             if (!this.liveViewers.has("markdown")) await this.openTextViewer("markdown");
           } catch (error) { await this.reportActionError("図は反映しましたが、プレビューを更新できませんでした", error); }
         } finally {
@@ -2077,8 +2108,11 @@ export class VirtualEditor {
   }
 
   private async gotoEnd(extend: boolean) {
+    const generation = this.documentGeneration;
+    const revision = this.contentRevision;
     const last = this.lineCount - 1;
     const len = await this.lineCache.lineLength(last);
+    if (generation !== this.documentGeneration || revision !== this.contentRevision) return;
     this.moveTo({ line: last, col: len }, extend);
   }
 
@@ -2575,7 +2609,9 @@ export class VirtualEditor {
         const [start, end] = this.sel.norm();
         const stringMenu = createRegisteredCommandMenu({
           path: this.registeredCommandPath,
-          value: () => this.sel.blockBounds() ? this.blockText() : this.lineCache.textInRange(start, end),
+          value: async () => (this.sel.blockBounds()
+            ? (await this.blockText(this.documentGeneration, this.contentRevision)) ?? ""
+            : this.lineCache.textInRange(start, end)),
           valueKind: "string",
         }, registeredCommandServices);
         if (commandsForKind("string").length) stringMenu.label = REGISTERED_COMMAND_LABELS.string;
@@ -2635,27 +2671,18 @@ export class VirtualEditor {
 
   private onGutterMouseDown(e: MouseEvent) {
     if (e.button !== 0 || this.busy) return;
+    this.dragCleanup?.();
     e.preventDefault();
     this.focus();
+    const generation = this.documentGeneration;
     const clicked = this.lineFromGutterY(e.clientY);
     const startLine = e.shiftKey ? this.sel.anchor.line : clicked;
     let revision = 0;
-    const update = (line: number, pos: Pos | null = null) => {
-      const current = ++revision;
-      this.dispatch("行選択を更新できませんでした", async () => {
-        const wholeLines = !pos || pos.line === startLine;
-        const lo = wholeLines ? Math.min(startLine, line) : startLine;
-        const hi = wholeLines ? Math.max(startLine, line) : startLine;
-        const end = hi + 1 < this.lineCount
-          ? { line: hi + 1, col: 0 }
-          : { line: hi, col: await this.lineCache.lineLength(hi) };
-        if (current !== revision) return;
-        this.sel.anchor = wholeLines || pos!.line > startLine ? { line: lo, col: 0 } : end;
-        this.moveTo(wholeLines ? end : pos!, true);
-      });
-    };
-    update(clicked);
     const move = (ev: MouseEvent) => {
+      if (generation !== this.documentGeneration) {
+        cleanup();
+        return;
+      }
       const hit = document.elementFromPoint?.(ev.clientX, ev.clientY);
       if (!hit || !this.scroll.contains(hit) || hit.closest(".ve-gutter")) {
         update(this.lineFromGutterY(ev.clientY));
@@ -2668,9 +2695,31 @@ export class VirtualEditor {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       window.removeEventListener("blur", cancel);
+      if (this.dragCleanup === cleanup) this.dragCleanup = null;
     };
     const cancel = () => cleanup();
     const up = () => cleanup();
+    this.dragCleanup = cleanup;
+    const update = (line: number, pos: Pos | null = null) => {
+      if (generation !== this.documentGeneration) {
+        cleanup();
+        return;
+      }
+      const current = ++revision;
+      const contentRev = this.contentRevision;
+      this.dispatch("行選択を更新できませんでした", async () => {
+        const wholeLines = !pos || pos.line === startLine;
+        const lo = wholeLines ? Math.min(startLine, line) : startLine;
+        const hi = wholeLines ? Math.max(startLine, line) : startLine;
+        const end = hi + 1 < this.lineCount
+          ? { line: hi + 1, col: 0 }
+          : { line: hi, col: await this.lineCache.lineLength(hi) };
+        if (current !== revision || generation !== this.documentGeneration || contentRev !== this.contentRevision) return;
+        this.sel.anchor = wholeLines || pos!.line > startLine ? { line: lo, col: 0 } : end;
+        this.moveTo(wholeLines ? end : pos!, true);
+      });
+    };
+    update(clicked);
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
     window.addEventListener("blur", cancel);
@@ -2729,6 +2778,7 @@ export class VirtualEditor {
       useRegex,
       wholeWord,
     );
+    if (myGen !== this.findGen) return false;
     if (!outcome || outcome.kind !== "Found") {
       this.lastFindMatch = null;
       return false;

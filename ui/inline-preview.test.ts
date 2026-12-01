@@ -1301,3 +1301,291 @@ it("Scenario: forwards save requests only for temporary outputs and promotes pat
   await preview.close(label!, true);
   host.remove();
 });
+
+// Feature: インラインプレビューのプレビューキャッシュ保存先同期
+// Scenario: setPreviewCacheDirectory が READY 後および変更時に iframe へ通知される
+// Given: READY_MESSAGE 受信済みの InlinePreview
+// When: setPreviewCacheDirectory("D:\\cache-new") に続けて setPreviewCacheDirectory(null) を呼ぶ
+// Then: PREVIEW_CACHE_DIRECTORY_MESSAGE が新パスと null で postMessage される
+it("Scenario: syncs previewCacheDirectory changes to the inline viewer iframe", () => {
+  const host = document.createElement("div");
+  host.append(document.createElement("iframe"));
+  document.body.append(host);
+  const preview = new InlinePreview(host);
+  const frame = host.querySelector("iframe")!;
+  const post = vi.spyOn(frame.contentWindow!, "postMessage");
+  window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data: { type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE },
+  }));
+
+  preview.setPreviewCacheDirectory("D:\\cache-new");
+  preview.setPreviewCacheDirectory(null);
+
+  const cacheMessages = post.mock.calls
+    .map(([message]) => message)
+    .filter((message) => message.type === INLINE_PREVIEW_MESSAGES.PREVIEW_CACHE_DIRECTORY_MESSAGE);
+  expect(cacheMessages).toEqual([
+    { type: INLINE_PREVIEW_MESSAGES.PREVIEW_CACHE_DIRECTORY_MESSAGE, directory: "D:\\cache-new" },
+    { type: INLINE_PREVIEW_MESSAGES.PREVIEW_CACHE_DIRECTORY_MESSAGE, directory: null },
+  ]);
+  host.remove();
+});
+
+// Feature: インラインプレビューの表示切替整合
+// Scenario: 外部プレビュー保留中に通常プレビューを開くと古い外部要求を破棄する
+// Given: 外部 HTML を open() して DISPLAY_COMMITTED_MESSAGE 未到着の保留状態である
+// When: 通常 Markdown を開き、その後古い外部 render_id の DISPLAY_COMMITTED_MESSAGE を受信する
+// Then: 古い外部 open() は null で解決・解放され、通常プレビューが送信・維持される
+it("Scenario: supersedes pending external open when switching to a standard preview", async () => {
+  const host = document.createElement("div");
+  host.append(document.createElement("iframe"));
+  document.body.append(host);
+  const onExternalOutputReleased = vi.fn();
+  const preview = new InlinePreview(host, { onExternalOutputReleased });
+  const frame = host.querySelector("iframe")!;
+  const post = vi.spyOn(frame.contentWindow!, "postMessage");
+  const receive = (data: unknown) => window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data,
+  }));
+  receive({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });
+
+  const pendingPath = "C:\\temp\\pending.html";
+  const pendingOpen = preview.open("html", "ext", null, pendingPath);
+  const externalRenderId = post.mock.calls
+    .map(([m]) => m)
+    .filter((m) => m.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE)
+    .at(-1)!.render_id;
+
+  const standardLabel = await preview.open("markdown", "# fresh", null, null);
+  expect(await pendingOpen).toBeNull();
+  expect(onExternalOutputReleased).toHaveBeenCalledWith(pendingPath);
+
+  const latestPayload = post.mock.calls
+    .map(([m]) => m)
+    .filter((m) => m.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE)
+    .at(-1)!;
+  expect(latestPayload.payload.format).toBe("markdown");
+  expect(latestPayload.payload.text).toBe("# fresh");
+
+  receive({ type: INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE, render_id: externalRenderId });
+  expect(await preview.update(standardLabel!, "# updated", null)).toBe(true);
+
+  await preview.close(standardLabel!, true);
+  host.remove();
+});
+
+// Feature: インラインプレビューの消去・取消タイムアウト
+// Scenario: contentWindow が null でも clear と cancelPendingExternalOpen がハングしない
+// Given: 外部プレビュー表示中または保留中の InlinePreview で contentWindow が null になる
+// When: clear() および cancelPendingExternalOpen() を呼ぶ
+// Then: 即時解決して host.hidden が true になり後続の clear() も詰まらない
+it("Scenario: resolves clear and cancelPendingExternalOpen immediately when contentWindow is null", async () => {
+  const host = document.createElement("div");
+  host.append(document.createElement("iframe"));
+  document.body.append(host);
+  const preview = new InlinePreview(host);
+  const frame = host.querySelector("iframe")!;
+  const post = vi.spyOn(frame.contentWindow!, "postMessage");
+  const receive = (data: unknown) => window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data,
+  }));
+  receive({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });
+
+  const opening = preview.open("html", "committed", null, "C:\\temp\\committed.html");
+  const renderId = post.mock.calls.map(([m]) => m).filter((m) => m.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE).at(-1)!.render_id;
+  receive({ type: INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE, render_id: renderId });
+  await opening;
+
+  const pending = preview.open("html", "ext", null, "C:\\temp\\pending.html");
+  Object.defineProperty(frame, "contentWindow", { value: null, configurable: true });
+  await preview.cancelPendingExternalOpen(true);
+  expect(await pending).toBeNull();
+
+  await preview.clear();
+  await preview.clear();
+  expect(host.hidden).toBe(true);
+  host.remove();
+});
+
+// Feature: インラインプレビューの消去・取消タイムアウト
+// Scenario: iframe から CLEARED_MESSAGE が返らなくてもタイムアウト後に clear が完了する
+// Given: ackTimeoutMs=200 で外部 HTML を確定表示している InlinePreview
+// When: clear() を呼び応答なしで 200ms 進める
+// Then: タイムアウトで clear() が完了し host.hidden === true になり後続の遅延 CLEARED_MESSAGE も安全に無視される
+it("Scenario: completes clear after ack timeout when viewer never replies with CLEARED_MESSAGE", async () => {
+  vi.useFakeTimers();
+  try {
+    const host = document.createElement("div");
+    host.append(document.createElement("iframe"));
+    document.body.append(host);
+    const preview = new InlinePreview(host, { ackTimeoutMs: 200 });
+    const frame = host.querySelector("iframe")!;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    const receive = (data: unknown) => window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow,
+      origin: window.location.origin,
+      data,
+    }));
+    receive({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });
+
+    const opening = preview.open("html", "ext", null, "C:\\temp\\ext.html");
+    const renderId = post.mock.calls.map(([m]) => m).filter((m) => m.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE).at(-1)!.render_id;
+    receive({ type: INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE, render_id: renderId });
+    await opening;
+
+    let cleared = false;
+    const clearing = preview.clear().then(() => { cleared = true; });
+    const clearRenderId = post.mock.calls.map(([m]) => m).filter((m) => m.type === INLINE_PREVIEW_MESSAGES.CLEAR_MESSAGE).at(-1)!.render_id;
+    await Promise.resolve();
+    expect(cleared).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(200);
+    await clearing;
+    expect(cleared).toBe(true);
+    expect(host.hidden).toBe(true);
+
+    receive({ type: INLINE_PREVIEW_MESSAGES.CLEARED_MESSAGE, render_id: clearRenderId });
+    host.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Feature: インラインプレビューの消去・取消タイムアウト
+// Scenario: ロールバック復元応答が欠落してもタイムアウトで reject し強制 clear で解放できる
+// Given: ackTimeoutMs=200 で旧外部 HTML を確定表示し新外部 HTML が保留中の InlinePreview
+// When: cancelPendingExternalOpen(true) を呼び応答なしで 200ms 進め、その後 clear() を実行する
+// Then: 復元待ちはタイムアウト reject しつつ pending を保持し、後続 clear() のタイムアウトで解放・閉鎖できる
+it("Scenario: rejects rollback restore on timeout while preserving path until forced clear completes", async () => {
+  vi.useFakeTimers();
+  try {
+    const host = document.createElement("div");
+    host.append(document.createElement("iframe"));
+    document.body.append(host);
+    const onExternalOutputReleased = vi.fn();
+    const preview = new InlinePreview(host, { ackTimeoutMs: 200, onExternalOutputReleased });
+    const frame = host.querySelector("iframe")!;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    const receive = (data: unknown) => window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow,
+      origin: window.location.origin,
+      data,
+    }));
+    receive({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });
+
+    const first = preview.open("html", "old", null, "C:\\temp\\old.html");
+    const firstId = post.mock.calls.map(([m]) => m).filter((m) => m.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE).at(-1)!.render_id;
+    receive({ type: INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE, render_id: firstId });
+    await first;
+
+    const second = preview.open("html", "new", null, "C:\\temp\\pending.html");
+    const cancelling = preview.cancelPendingExternalOpen(true);
+    const rejection = expect(cancelling).rejects.toThrow("External preview rollback timed out");
+    await vi.advanceTimersByTimeAsync(200);
+    await rejection;
+    expect(await second).toBeNull();
+    expect(preview.mayReferenceExternalOutputPath("C:\\temp\\pending.html")).toBe(true);
+
+    const clearing = preview.clear();
+    await vi.advanceTimersByTimeAsync(200);
+    await clearing;
+    expect(host.hidden).toBe(true);
+    expect(onExternalOutputReleased).toHaveBeenCalledWith("C:\\temp\\pending.html");
+    host.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Feature: プレビュー送信契約の統一
+// Scenario: CSV・動的HTML・動画・Markdown へのロールバック復元時に付随設定とトークンが欠落しない
+// Given: 全画面・Markdown設定済みで編集可能 CSV、動的 HTML、動画をそれぞれ表示中に外部 HTML を保留させる
+// When: cancelPendingExternalOpen(true) でロールバック送信する
+// Then: CSV の csv_edit_token・CSV_EDIT_STATE、動的 HTML の dynamic_html、動画の VISIBILITY、Markdown 設定がすべて送信される
+it("Scenario: preserves csv edit token, dynamic html flag, visibility, and markdown settings on rollback", async () => {
+  const host = document.createElement("div");
+  host.append(document.createElement("iframe"));
+  document.body.append(host);
+  const onCsvEdit = vi.fn(async () => {});
+  const preview = new InlinePreview(host, { canEditCsv: () => true, onCsvEdit });
+  const frame = host.querySelector("iframe")!;
+  const post = vi.spyOn(frame.contentWindow!, "postMessage");
+  const receive = (data: unknown) => window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data,
+  }));
+  receive({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });
+  preview.setFullscreen(true);
+  preview.setMarkdownSoftBreaks(false);
+  preview.setMarkdownLineHeight(1.8);
+  preview.setMarkdownHeadingUnderlines(true);
+
+  // 1) 編集可能 CSV のロールバック
+  const csvLabel = await preview.open("csv", "a,b\n1,2", null, null);
+  const ext1 = preview.open("html", "ext", null, "C:\\temp\\ext1.html");
+  post.mockClear();
+  const cancel1 = preview.cancelPendingExternalOpen(true);
+  const csvRollbackCalls = post.mock.calls.map(([m]) => m);
+  const csvRollbackPayload = csvRollbackCalls.find((m) => m.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE)!;
+  expect(typeof csvRollbackPayload.csv_edit_token).toBe("number");
+  expect(csvRollbackCalls).toContainEqual({
+    type: INLINE_PREVIEW_MESSAGES.CSV_EDIT_STATE_MESSAGE,
+    editable: true,
+  });
+  expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE)).toBe(true);
+  expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_SOFT_BREAKS_MESSAGE)).toBe(true);
+  expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_LINE_HEIGHT_MESSAGE)).toBe(true);
+  expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_HEADING_UNDERLINES_MESSAGE)).toBe(true);
+  receive({ type: INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE, render_id: csvRollbackPayload.render_id });
+  await cancel1;
+  await ext1;
+  receive({
+    type: INLINE_PREVIEW_MESSAGES.CSV_EDIT_MESSAGE,
+    token: csvRollbackPayload.csv_edit_token,
+    row: "1,2",
+    line: 1,
+    start: 0,
+    end: 1,
+    text: "9",
+  });
+  await vi.waitFor(() => expect(onCsvEdit).toHaveBeenCalledOnce());
+  await preview.close(csvLabel!, true);
+
+  // 2) 動的 HTML のロールバック
+  preview.setHtmlMode(true);
+  const htmlLabel = await preview.open("html", "<p>dyn</p>", null, null);
+  const ext2 = preview.open("html", "ext", null, "C:\\temp\\ext2.html");
+  post.mockClear();
+  const cancel2 = preview.cancelPendingExternalOpen(true);
+  const htmlRollbackPayload = post.mock.calls
+    .map(([m]) => m)
+    .find((m) => m.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE)!;
+  expect(htmlRollbackPayload.dynamic_html).toBe(true);
+  receive({ type: INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE, render_id: htmlRollbackPayload.render_id });
+  await cancel2;
+  await ext2;
+  await preview.close(htmlLabel!, true);
+
+  // 3) 動画のロールバック
+  preview.setVisibility(true, true);
+  const videoLabel = await preview.open("video", "", null, null);
+  const ext3 = preview.open("html", "ext", null, "C:\\temp\\ext3.html");
+  post.mockClear();
+  const cancel3 = preview.cancelPendingExternalOpen(true);
+  const videoCalls = post.mock.calls.map(([m]) => m);
+  expect(videoCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.VISIBILITY_MESSAGE)).toBe(true);
+  const videoRollbackPayload = videoCalls.find((m) => m.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE)!;
+  receive({ type: INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE, render_id: videoRollbackPayload.render_id });
+  await cancel3;
+  await ext3;
+  await preview.close(videoLabel!, true);
+
+  host.remove();
+});

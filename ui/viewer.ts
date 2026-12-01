@@ -81,6 +81,7 @@ import {
 import { isViewerPayload } from "./viewer-payload";
 import {
   createArchiveAssetSession,
+  createDefaultImageAssetSourcePorts,
   imageUrlFromArchive,
   imageUrlFromFile,
   imageUrlFromPath,
@@ -248,8 +249,10 @@ let releaseActivePdfPreview: (() => void) | null = null;
 let gitPreview: ReturnType<typeof createGitPreviewController> | null = null;
 let videoPreview: ReturnType<typeof createVideoPreview> | null = null;
 let previewVisible = true;
+let previewCacheDirectory = getSetting("previewCacheDirectory");
+const viewerImageSourcePorts = createDefaultImageAssetSourcePorts(() => previewCacheDirectory);
 const archiveAssetTracker = new ViewerAssetTracker(revokeImageUrl);
-const archiveAssetSession = createArchiveAssetSession();
+const archiveAssetSession = createArchiveAssetSession(viewerImageSourcePorts);
 let csvColumnWidths: number[] = [];
 let editableCsv = false;
 let csvEditToken: number | undefined;
@@ -1051,7 +1054,7 @@ async function renderAssetPreview(
     } else if (archivePath && archiveEntry) {
       assetUrl = state.format === "image"
         ? await archiveAssetSession.imageUrlFromArchive(archivePath, archiveEntry, mimeType)
-        : await imageUrlFromArchive(archivePath, archiveEntry, mimeType);
+        : await imageUrlFromArchive(archivePath, archiveEntry, mimeType, viewerImageSourcePorts);
       if (!retainAssetUrl(assetUrl, generation)) {
         assetUrl = null;
         discardTarget();
@@ -1059,7 +1062,7 @@ async function renderAssetPreview(
       }
       target.setSource(assetUrl);
     } else if (sourcePath && state.effectiveExtension) {
-      assetUrl = await imageUrlFromFile(sourcePath, mimeType);
+      assetUrl = await imageUrlFromFile(sourcePath, mimeType, viewerImageSourcePorts);
       if (!retainAssetUrl(assetUrl, generation)) {
         assetUrl = null;
         discardTarget();
@@ -1572,7 +1575,7 @@ async function renderOffice(
         archivePath: state.archivePath,
         archiveEntry: state.archiveEntry,
         effectiveExtension: state.effectiveExtension,
-        cacheDirectory: getSetting("previewCacheDirectory") || null,
+        cacheDirectory: previewCacheDirectory || null,
       },
       {
         readPreview: readOfficePreview,
@@ -1634,9 +1637,16 @@ function renderCurrentViewer(): Promise<boolean> {
   return renderViewerState(state, imageZoom);
 }
 
-async function renderPayload(payload: ViewerPayload, requireLoadedOutput = false, renderId?: string, inlineHtmlMode?: boolean): Promise<boolean> {
+async function renderPayload(
+  payload: ViewerPayload,
+  requireLoadedOutput = false,
+  renderId?: string,
+  inlineHtmlMode?: boolean,
+  nextCsvEditToken?: number,
+): Promise<boolean> {
   if (!isViewerPayload(payload)) throw new Error("ビューのデータが不正です");
   const previousState = currentViewerRenderState();
+  const previousDynamicHtml = dynamicHtml;
   const nextState = viewerRenderStateOf(payload, renderId);
   const sourceChanged = nextState.sourcePath !== previousState.sourcePath
     || nextState.effectiveExtension !== previousState.effectiveExtension
@@ -1644,6 +1654,7 @@ async function renderPayload(payload: ViewerPayload, requireLoadedOutput = false
     || nextState.archiveEntry !== previousState.archiveEntry
     || nextState.externalOutputPath !== previousState.externalOutputPath;
   const formatChanged = nextState.format !== previousState.format;
+  const startGeneration = renderGeneration;
   if (inlineHtmlMode !== undefined) dynamicHtml = inlineHtmlMode;
   else if (sourceChanged) dynamicHtml = false;
   if (nextState.format !== "git") { gitPreview?.dispose(); gitPreview = null; }
@@ -1658,7 +1669,13 @@ async function renderPayload(payload: ViewerPayload, requireLoadedOutput = false
     disposeSqlitePreview = null;
   }
   const committed = await renderViewerState(nextState, nextImageZoom, requireLoadedOutput);
-  if (viewerDisposed || !committed) return false;
+  if (viewerDisposed || !committed) {
+    if (!viewerDisposed && renderGeneration === startGeneration + 1) {
+      dynamicHtml = previousDynamicHtml;
+    }
+    return false;
+  }
+  csvEditToken = nextCsvEditToken;
   if (formatChanged || sourceChanged) csvColumnWidths = [];
   publishViewerRenderState(nextState, nextImageZoom);
   return true;
@@ -1829,12 +1846,20 @@ async function start() {
         }
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE) {
           if (!isViewerPayload(event.data.payload)) return;
-          csvEditToken = typeof event.data.csv_edit_token === "number" ? event.data.csv_edit_token : undefined;
+          const nextCsvEditToken = typeof event.data.csv_edit_token === "number"
+            ? event.data.csv_edit_token
+            : undefined;
           const renderId = event.data.render_id;
           if (typeof renderId === "string") {
             runViewerOperation("ビューを更新できませんでした", async () => {
               try {
-                const rendered = await renderPayload(event.data.payload, true, renderId, event.data.dynamic_html === true);
+                const rendered = await renderPayload(
+                  event.data.payload,
+                  true,
+                  renderId,
+                  event.data.dynamic_html === true,
+                  nextCsvEditToken,
+                );
                 postToParent({
                   type: rendered
                     ? INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE
@@ -1852,7 +1877,13 @@ async function start() {
             return;
           }
           runViewerOperation("ビューを更新できませんでした", () =>
-            renderPayload(event.data.payload, false, undefined, event.data.dynamic_html === true));
+            renderPayload(
+              event.data.payload,
+              false,
+              undefined,
+              event.data.dynamic_html === true,
+              nextCsvEditToken,
+            ));
           return;
         }
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.CLEAR_MESSAGE) {
@@ -1933,6 +1964,12 @@ async function start() {
             markdownHeadingUnderlines,
             event.data,
           );
+          return;
+        }
+        if (event.data?.type === INLINE_PREVIEW_MESSAGES.PREVIEW_CACHE_DIRECTORY_MESSAGE) {
+          const directory = event.data.directory;
+          if (directory !== null && typeof directory !== "string") return;
+          previewCacheDirectory = directory && directory.trim().length > 0 ? directory : null;
           return;
         }
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE) {

@@ -944,4 +944,68 @@ describe("Feature: settings modal", () => {
     expect(ports.setSetting).toHaveBeenCalledWith("registeredStrings", []);
     expect(ports.setSetting).toHaveBeenCalledWith("registeredCommands", []);
   });
+
+  // Feature: プレビューキャッシュ保存場所変更の原子性と通知
+  // Scenario: 保存場所変更中は全削除ボタンを抑止し flushSettings 完了後に applyPreviewCacheDirectory を呼ぶ
+  // Given: flushSettings が保留中の設定モーダル
+  // When: 「保存場所を変更」で新しいフォルダを選択し、flushSettings 完了前後の状態を確認する
+  // Then: 完了前は全削除ボタンが無効かつ applyPreviewCacheDirectory 未呼出、完了後に有効化され新パスで通知される
+  it("Scenario: プレビューキャッシュ保存場所変更中は全削除を抑止し保存完了後に反映通知する", async () => {
+    let resolveFlush: (() => void) | undefined;
+    const flushSettings = vi.fn(() => new Promise<void>((resolve) => { resolveFlush = resolve; }));
+    const applyPreviewCacheDirectory = vi.fn();
+    const pickPreviewCacheDirectory = vi.fn(() => "D:\\cache-new");
+    const ports = Object.assign(makePorts({ previewCacheDirectory: "D:\\cache-old" }), {
+      flushSettings,
+      pickPreviewCacheDirectory,
+      applyPreviewCacheDirectory,
+      clearPreviewCache: vi.fn(),
+    });
+    openSettingsModal(ports as SettingsPanelPorts);
+
+    const previewSection = document.querySelector<HTMLElement>("[data-settings-section=プレビュー]")!;
+    const pick = previewSection.querySelector<HTMLButtonElement>('[data-action="pick-preview-cache-directory"]')!;
+    const clear = previewSection.querySelector<HTMLButtonElement>('[data-action="clear-preview-cache"]')!;
+    pick.click();
+
+    await vi.waitFor(() => expect(flushSettings).toHaveBeenCalledOnce());
+    expect(clear.disabled).toBe(true);
+    expect(applyPreviewCacheDirectory).not.toHaveBeenCalled();
+
+    resolveFlush!();
+    await vi.waitFor(() => expect(applyPreviewCacheDirectory).toHaveBeenCalledWith("D:\\cache-new"));
+    expect(clear.disabled).toBe(false);
+  });
+
+  // Feature: プレビューキャッシュ保存場所変更の原子性と通知
+  // Scenario: flushSettings 失敗時にメモリ上の previewCacheDirectory を旧値へロールバックする
+  // Given: 現在値 D:\cache-old で flushSettings が reject する設定モーダル
+  // When: 「保存場所を変更」で D:\cache-new を選択する
+  // Then: setSetting("previewCacheDirectory", "D:\\cache-old") で復元し、applyPreviewCacheDirectory は呼ばれず表示も旧値を保つ
+  it("Scenario: プレビューキャッシュ保存場所の保存失敗時に旧値へロールバックする", async () => {
+    const flushSettings = vi.fn(async () => { throw new Error("disk full"); });
+    const applyPreviewCacheDirectory = vi.fn();
+    const getPreviewCacheInfo = vi.fn(async () => ({ directory: "D:\\cache-old", bytes: 10 }));
+    const pickPreviewCacheDirectory = vi.fn(() => "D:\\cache-new");
+    const ports = Object.assign(makePorts({ previewCacheDirectory: "D:\\cache-old" }), {
+      flushSettings,
+      pickPreviewCacheDirectory,
+      applyPreviewCacheDirectory,
+      getPreviewCacheInfo,
+    });
+    openSettingsModal(ports as SettingsPanelPorts);
+    await vi.waitFor(() => expect(getPreviewCacheInfo).toHaveBeenCalledTimes(1));
+
+    const previewSection = document.querySelector<HTMLElement>("[data-settings-section=プレビュー]")!;
+    previewSection.querySelector<HTMLButtonElement>('[data-action="pick-preview-cache-directory"]')!.click();
+
+    await vi.waitFor(() => expect(ports.setSetting).toHaveBeenLastCalledWith(
+      "previewCacheDirectory",
+      "D:\\cache-old",
+    ));
+    expect(applyPreviewCacheDirectory).not.toHaveBeenCalled();
+    expect(getPreviewCacheInfo).toHaveBeenCalledTimes(1);
+    expect(previewSection.querySelector('[data-setting="preview-cache-directory"]')?.textContent)
+      .toBe("D:\\cache-old");
+  });
 });

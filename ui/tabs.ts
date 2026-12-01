@@ -121,6 +121,8 @@ export class TabManager {
   private closedTabs: { tab: StoredTab; index: number; replacementId?: string }[] = [];
   private view: TabBarView;
   private newMemoPending = Promise.resolve();
+  private initialized = false;
+  private initializing = false;
 
   constructor(
     host: HTMLElement,
@@ -163,39 +165,46 @@ export class TabManager {
     initialSelectedRelPath?: string,
     initialViewState?: EditorViewState,
   ) {
-    this.navigationHistory.clear();
-    this.openAsStates.clear();
-    this.closedTabs = [];
-    this.workspaceStates.clear();
-    this.findHighlightStates.clear();
-    const initialTab = stored.tabs.length || initialPath
-      ? this.link(initialPath, initialPath ? initialGoto : undefined)
-      : await this.blankTab(null);
-    initialTab.selectedRelPath = initialSelectedRelPath;
-    initialTab.viewState = initialViewState;
-    this.tabs = stored.tabs.length ? stored.tabs.map((tab) => ({ ...tab })) : [initialTab];
-    const drafts = this.tabs.filter((tab) => tab.kind === "blank" && tab.draftSavePath !== undefined);
-    for (const tab of drafts) tab.draftSavePath = null;
-    for (const tab of drafts) {
-      tab.draftDirectory ??= await this.resolveDefaultSaveDirectory() ?? undefined;
-      tab.draftSavePath = await this.nextDraftSavePath(tab.draftDirectory ?? null);
+    this.initialized = false;
+    this.initializing = true;
+    try {
+      this.navigationHistory.clear();
+      this.openAsStates.clear();
+      this.closedTabs = [];
+      this.workspaceStates.clear();
+      this.findHighlightStates.clear();
+      const initialTab = stored.tabs.length || initialPath
+        ? this.link(initialPath, initialPath ? initialGoto : undefined)
+        : await this.blankTab(null);
+      initialTab.selectedRelPath = initialSelectedRelPath;
+      initialTab.viewState = initialViewState;
+      this.tabs = stored.tabs.length ? stored.tabs.map((tab) => ({ ...tab })) : [initialTab];
+      const drafts = this.tabs.filter((tab) => tab.kind === "blank" && tab.draftSavePath !== undefined);
+      for (const tab of drafts) tab.draftSavePath = null;
+      for (const tab of drafts) {
+        tab.draftDirectory ??= await this.resolveDefaultSaveDirectory() ?? undefined;
+        tab.draftSavePath = await this.nextDraftSavePath(tab.draftDirectory ?? null);
+      }
+      const incoming = initialPath && stored.tabs.length ? this.link(initialPath, initialGoto) : null;
+      if (incoming) {
+        incoming.selectedRelPath = initialSelectedRelPath;
+        incoming.viewState = initialViewState;
+      }
+      if (incoming) this.tabs.push(incoming);
+      this.activeId = incoming?.id ?? (stored.activeId && this.tabs.some((tab) => tab.id === stored.activeId)
+        ? stored.activeId
+        : this.tabs[0].id);
+      this.initialized = true;
+      this.render();
+      await this.loadActive(true, false);
+      const currentWorkspace = this.ports.workspace?.capture();
+      if (this.active()?.fileTreeWidth !== undefined && currentWorkspace && currentWorkspace.kind !== null) {
+        await this.restoreWorkspaceWidth();
+      }
+      this.renderAndPersist();
+    } finally {
+      this.initializing = false;
     }
-    const incoming = initialPath && stored.tabs.length ? this.link(initialPath, initialGoto) : null;
-    if (incoming) {
-      incoming.selectedRelPath = initialSelectedRelPath;
-      incoming.viewState = initialViewState;
-    }
-    if (incoming) this.tabs.push(incoming);
-    this.activeId = incoming?.id ?? (stored.activeId && this.tabs.some((tab) => tab.id === stored.activeId)
-      ? stored.activeId
-      : this.tabs[0].id);
-    this.render();
-    await this.loadActive(true, false);
-    const currentWorkspace = this.ports.workspace?.capture();
-    if (this.active()?.fileTreeWidth !== undefined && currentWorkspace && currentWorkspace.kind !== null) {
-      await this.restoreWorkspaceWidth();
-    }
-    this.renderAndPersist();
   }
 
   syncActive(session: Readonly<DocumentSession>) {
@@ -426,6 +435,7 @@ export class TabManager {
   }
 
   addLinks(items: { path: string; kind: "file" | "folder" }[]) {
+    if (this.initializing && !this.initialized) return;
     const known = new Set(this.tabs.flatMap((tab) =>
       tab.path ? [tab.path.toLocaleLowerCase("en-US")] : []
     ));
@@ -441,6 +451,7 @@ export class TabManager {
   }
 
   async activate(id: string): Promise<boolean> {
+    if (this.initializing && !this.initialized) return false;
     const request = ++this.activationRequest;
     if (this.cancellingOpen || id !== this.activeId) await this.interruptTabOpen();
     if (request !== this.activationRequest) return false;
@@ -793,6 +804,7 @@ export class TabManager {
   }
 
   private async restoreLastClosed(): Promise<boolean> {
+    if (this.initializing && !this.initialized) return false;
     const closed = this.closedTabs.at(-1);
     if (!closed || this.navigationBusy || this.transitionTarget) return false;
     this.transitionTarget = closed.tab.id;
@@ -828,8 +840,10 @@ export class TabManager {
 
   async saveForExit(onProceed: () => void | Promise<void> = () => {}): Promise<boolean> {
     return this.doc.confirmDiscard(async () => {
-      this.rememberActiveView();
-      this.persist();
+      if (this.initialized) {
+        this.rememberActiveView();
+        this.persist();
+      }
       await onProceed();
     });
   }
@@ -856,6 +870,7 @@ export class TabManager {
     tab: StoredTab,
     insert: (tabs: StoredTab[]) => boolean,
   ): Promise<boolean> {
+    if (this.initializing && !this.initialized) return false;
     if (this.cancellingOpen || this.pendingTabOpen) await this.interruptTabOpen();
     if (this.navigationBusy || this.transitionTarget) return false;
     this.transitionTarget = tab.id;

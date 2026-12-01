@@ -93,8 +93,9 @@ export function createTrustedExternalHtmlPreview(
   // Opaque origin prevents external content from reaching WasabiPad's origin.
   frame.setAttribute(
     "sandbox",
-    "allow-scripts allow-forms allow-modals allow-popups allow-downloads",
+    "allow-scripts allow-forms allow-modals allow-downloads",
   );
+  frame.referrerPolicy = "no-referrer";
   frame.allow = "autoplay; midi";
   frame.src = source.url;
   wrapper.appendChild(frame);

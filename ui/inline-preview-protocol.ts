@@ -20,6 +20,7 @@ export const INLINE_PREVIEW_MESSAGES = {
   MARKDOWN_SOFT_BREAKS_MESSAGE: "wasabipad-viewer-markdown-soft-breaks",
   MARKDOWN_LINE_HEIGHT_MESSAGE: "wasabipad-viewer-markdown-line-height",
   MARKDOWN_HEADING_UNDERLINES_MESSAGE: "wasabipad-viewer-markdown-heading-underlines",
+  PREVIEW_CACHE_DIRECTORY_MESSAGE: "wasabipad-viewer-preview-cache-directory",
   FONT_CHANGE_MESSAGE: "wasabipad-viewer-font-change",
   FULLSCREEN_CHANGE_MESSAGE: "wasabipad-viewer-fullscreen-change",
   FULLSCREEN_STATE_MESSAGE: "wasabipad-viewer-fullscreen-state",

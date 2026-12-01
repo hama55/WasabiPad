@@ -2783,4 +2783,46 @@ describe("Feature: TabManager", () => {
     expect(manager.state.tabs[0].selectedRelPath).toBeUndefined();
     expect(onError).toHaveBeenCalled();
   });
+
+  // Feature: 初期化前のタブ保護
+  // Scenario: init 完了前の saveForExit で保存済みセッションを空配列で上書きしない
+  // Given: init() 未完了の TabManager と onChange スパイ
+  // When: saveForExit(onProceed) を呼ぶ
+  // Then: onProceed は実行され true を返すが、onChange は 1 回も呼ばれない
+  it("Scenario: init 完了前の saveForExit は空のタブ状態を永続化しない", async () => {
+    const { doc, host } = fixture();
+    const onChange = vi.fn();
+    const onProceed = vi.fn();
+    const manager = new TabManager(host, doc, { onChange }, registeredCommandPorts);
+
+    await expect(manager.saveForExit(onProceed)).resolves.toBe(true);
+    expect(onProceed).toHaveBeenCalledOnce();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  // Feature: 初期化前のタブ保護
+  // Scenario: init が初期無題タブ作成を待機中の割り込み操作でタブ配列を破損しない
+  // Given: defaultMemoDirectory が保留中の manager.init(...)
+  // When: init 解決前に manager.open("C:\\work\\other.txt") を呼んでから defaultMemoDirectory を解決する
+  // Then: 割り込み open() は false を返し、init 完了後の manager.state.tabs が整合を保つ
+  it("Scenario: init 待機中の割り込み open を抑止してタブ配列の整合を保つ", async () => {
+    const { doc, host } = fixture();
+    let resolveMemoDir: ((dir: string) => void) | undefined;
+    const manager = new TabManager(host, doc, {
+      onChange: () => {},
+      defaultMemoDirectory: () => new Promise<string>((resolve) => { resolveMemoDir = resolve; }),
+      defaultSaveDirectory: async () => "C:\\Docs",
+    }, registeredCommandPorts);
+
+    const initPromise = manager.init({ tabs: [], activeId: null }, null);
+    await vi.waitFor(() => expect(resolveMemoDir).toBeDefined());
+
+    await expect(manager.open("C:\\work\\other.txt")).resolves.toBe(false);
+
+    resolveMemoDir!("C:\\Desktop");
+    await initPromise;
+
+    expect(manager.state.tabs).toHaveLength(1);
+    expect(manager.state.tabs[0].kind).toBe("blank");
+  });
 });

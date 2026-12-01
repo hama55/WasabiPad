@@ -486,4 +486,215 @@ describe("Feature: OfficeプレビューUI", () => {
     expect(officeCss).not.toMatch(/var\(--(?:bg|muted|danger|warn|panel)[,)]/);
     expect(officeCss).toMatch(/\.office-excel-table thead th\s*\{[^}]*background:\s*var\(--bg-side\)[^}]*color:\s*var\(--fg\)/);
   });
+
+  // Scenario: Excel シート高速切替で古いシートのチャンク応答が最新シートを上書きしない
+  // Given: 3 シートを持つ Excel プレビューで Sheet1/Sheet2 の readSheetRange が遅延応答する
+  // When: Sheet1 をクリック直後に Sheet2 をクリックし、Sheet2 が先に解決してから Sheet1 が遅れて解決する
+  // Then: 表示されるテーブルとアクティブタブは Sheet2 のまま維持される
+  it("Scenario: Excelシート高速切替時に古いシートの遅延応答で最新シートを上書きしない", async () => {
+    const { host, summary } = makeHosts();
+    const makeSheetChunk = (sheetIndex: number, cellValue: string): OfficeExcelSheetChunk => ({
+      sheetIndex,
+      rowStart: 0,
+      rowCount: 1,
+      colStart: 0,
+      colCount: 1,
+      totalRows: 1,
+      totalCols: 1,
+      defaultColWidth: null,
+      colWidths: [null],
+      rows: [{ rowIndex: 0, cells: [{ col: 0, text: cellValue, formula: null, isUncachedFormula: false, wrapText: false, bold: false, align: null }] }],
+      merges: [],
+      warnings: [],
+      truncated: false,
+    });
+    const preview: OfficePreview = {
+      sessionId: "sess-xlsx-race",
+      officeKind: "excel",
+      warnings: [],
+      content: {
+        kind: "excel",
+        workbook: {
+          sheets: [
+            { index: 0, name: "Sheet0", visibility: "visible" },
+            { index: 1, name: "Sheet1", visibility: "visible" },
+            { index: 2, name: "Sheet2", visibility: "visible" },
+          ],
+          initialSheet: makeSheetChunk(0, "VAL0"),
+        },
+      },
+    };
+    const pending = new Map<number, (chunk: OfficeExcelSheetChunk) => void>();
+    const ports = makePorts({
+      readPreview: vi.fn().mockResolvedValue(preview),
+      readSheetRange: vi.fn((_sid, sheetIndex) => new Promise<OfficeExcelSheetChunk>((resolve) => {
+        pending.set(sheetIndex, resolve);
+      })),
+    });
+    const controller = createOfficePreviewController(
+      host,
+      summary,
+      { sourcePath: "C:\\doc\\race.xlsx", archivePath: null, archiveEntry: null, effectiveExtension: null },
+      ports,
+    );
+    await controller.load();
+
+    const tabs = host.querySelectorAll<HTMLButtonElement>(".office-sheet-tab");
+    tabs[1].click();
+    await vi.waitFor(() => expect(pending.has(1)).toBe(true));
+    tabs[2].click();
+    await vi.waitFor(() => expect(pending.has(2)).toBe(true));
+
+    // Resolve Sheet2 first, then stale Sheet1
+    pending.get(2)!(makeSheetChunk(2, "VAL2"));
+    await vi.waitFor(() => expect(host.querySelector("td")?.textContent).toBe("VAL2"));
+
+    pending.get(1)!(makeSheetChunk(1, "STALE_VAL1"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(host.querySelector("td")?.textContent).toBe("VAL2");
+    expect(tabs[2].classList.contains("active")).toBe(true);
+    expect(tabs[1].classList.contains("active")).toBe(false);
+    controller.dispose();
+  });
+
+  // Scenario: Excel ページ取得で古いリクエストが失敗しても最新ページの描画をエラーで潰さない
+  // Given: 3 シートを持つ Excel プレビューで 2 回連続のシート要求が重なる
+  // When: 新しい要求が成功した後に古い要求が reject される
+  // Then: エラー表示に置き換わらず最新ページのセルが表示され続ける
+  it("Scenario: 古いExcelチャンク要求がrejectされても最新ページをエラー表示で上書きしない", async () => {
+    const { host, summary } = makeHosts();
+    const makeSheetChunk = (sheetIndex: number, cellValue: string): OfficeExcelSheetChunk => ({
+      sheetIndex,
+      rowStart: 0,
+      rowCount: 1,
+      colStart: 0,
+      colCount: 1,
+      totalRows: 1,
+      totalCols: 1,
+      defaultColWidth: null,
+      colWidths: [null],
+      rows: [{ rowIndex: 0, cells: [{ col: 0, text: cellValue, formula: null, isUncachedFormula: false, wrapText: false, bold: false, align: null }] }],
+      merges: [],
+      warnings: [],
+      truncated: false,
+    });
+    const preview: OfficePreview = {
+      sessionId: "sess-xlsx-reject",
+      officeKind: "excel",
+      warnings: [],
+      content: {
+        kind: "excel",
+        workbook: {
+          sheets: [
+            { index: 0, name: "Sheet0", visibility: "visible" },
+            { index: 1, name: "Sheet1", visibility: "visible" },
+            { index: 2, name: "Sheet2", visibility: "visible" },
+          ],
+          initialSheet: makeSheetChunk(0, "VAL0"),
+        },
+      },
+    };
+    let rejectSheet1!: (err: Error) => void;
+    let resolveSheet2!: (chunk: OfficeExcelSheetChunk) => void;
+    const ports = makePorts({
+      readPreview: vi.fn().mockResolvedValue(preview),
+      readSheetRange: vi.fn((_sid, sheetIndex) => {
+        if (sheetIndex === 1) {
+          return new Promise<OfficeExcelSheetChunk>((_resolve, reject) => { rejectSheet1 = reject; });
+        }
+        return new Promise<OfficeExcelSheetChunk>((resolve) => { resolveSheet2 = resolve; });
+      }),
+    });
+    const controller = createOfficePreviewController(
+      host,
+      summary,
+      { sourcePath: "C:\\doc\\reject.xlsx", archivePath: null, archiveEntry: null, effectiveExtension: null },
+      ports,
+    );
+    await controller.load();
+
+    const tabs = host.querySelectorAll<HTMLButtonElement>(".office-sheet-tab");
+    tabs[1].click();
+    await vi.waitFor(() => expect(rejectSheet1).toBeDefined());
+    tabs[2].click();
+    await vi.waitFor(() => expect(resolveSheet2).toBeDefined());
+
+    resolveSheet2(makeSheetChunk(2, "VAL2_OK"));
+    await vi.waitFor(() => expect(host.querySelector("td")?.textContent).toBe("VAL2_OK"));
+
+    rejectSheet1(new Error("stale sheet failure"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(host.querySelector("td")?.textContent).toBe("VAL2_OK");
+    expect(host.querySelector(".office-error")).toBeNull();
+    controller.dispose();
+  });
+
+  // Scenario: 別シート読込中に元のシートタブをクリックすると進行中シート読込をキャンセルする
+  // Given: Sheet0 表示中に Sheet1 をクリックし、Sheet1 の readSheetRange が未解決
+  // When: 完了前に Sheet0 のタブをクリックし、その後に Sheet1 の readSheetRange が解決する
+  // Then: Sheet0 の表示が維持され、Sheet1 へ切り替わらない
+  it("Scenario: 別シート読込中に元シートへ戻ると進行中のシート読込を無効化する", async () => {
+    const { host, summary } = makeHosts();
+    const makeSheetChunk = (sheetIndex: number, cellValue: string): OfficeExcelSheetChunk => ({
+      sheetIndex,
+      rowStart: 0,
+      rowCount: 1,
+      colStart: 0,
+      colCount: 1,
+      totalRows: 1,
+      totalCols: 1,
+      defaultColWidth: null,
+      colWidths: [null],
+      rows: [{ rowIndex: 0, cells: [{ col: 0, text: cellValue, formula: null, isUncachedFormula: false, wrapText: false, bold: false, align: null }] }],
+      merges: [],
+      warnings: [],
+      truncated: false,
+    });
+    const preview: OfficePreview = {
+      sessionId: "sess-xlsx-cancel",
+      officeKind: "excel",
+      warnings: [],
+      content: {
+        kind: "excel",
+        workbook: {
+          sheets: [
+            { index: 0, name: "Sheet0", visibility: "visible" },
+            { index: 1, name: "Sheet1", visibility: "visible" },
+          ],
+          initialSheet: makeSheetChunk(0, "ORIGINAL0"),
+        },
+      },
+    };
+    let resolveSheet1!: (chunk: OfficeExcelSheetChunk) => void;
+    const ports = makePorts({
+      readPreview: vi.fn().mockResolvedValue(preview),
+      readSheetRange: vi.fn(() => new Promise<OfficeExcelSheetChunk>((resolve) => { resolveSheet1 = resolve; })),
+    });
+    const controller = createOfficePreviewController(
+      host,
+      summary,
+      { sourcePath: "C:\\doc\\cancel.xlsx", archivePath: null, archiveEntry: null, effectiveExtension: null },
+      ports,
+    );
+    await controller.load();
+
+    const tabs = host.querySelectorAll<HTMLButtonElement>(".office-sheet-tab");
+    tabs[1].click();
+    await vi.waitFor(() => expect(resolveSheet1).toBeDefined());
+
+    // Return to Sheet0 before Sheet1 resolves
+    tabs[0].click();
+    resolveSheet1(makeSheetChunk(1, "CANCELLED1"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(host.querySelector("td")?.textContent).toBe("ORIGINAL0");
+    expect(tabs[0].classList.contains("active")).toBe(true);
+    expect(tabs[1].classList.contains("active")).toBe(false);
+    controller.dispose();
+  });
 });

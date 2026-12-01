@@ -23,11 +23,14 @@ const {
   MARKDOWN_SOFT_BREAKS_MESSAGE,
   MARKDOWN_LINE_HEIGHT_MESSAGE,
   MARKDOWN_HEADING_UNDERLINES_MESSAGE,
+  PREVIEW_CACHE_DIRECTORY_MESSAGE,
   FONT_CHANGE_MESSAGE,
   FULLSCREEN_CHANGE_MESSAGE,
   FULLSCREEN_STATE_MESSAGE,
   MARKDOWN_FRAGMENT_MESSAGE,
 } = INLINE_PREVIEW_MESSAGES;
+
+export const DEFAULT_VIEWER_ACK_TIMEOUT_MS = 5000;
 
 interface PendingExternalOpen {
   renderId: string;
@@ -35,13 +38,16 @@ interface PendingExternalOpen {
   payload: ViewerPayload;
   isCurrentRequest: () => boolean;
   resolve: (label: string | null) => void;
+  cancelled?: boolean;
   rollbackRenderId?: string;
+  rollbackTimer?: number;
   resolveCancellation?: () => void;
   rejectCancellation?: (error: Error) => void;
   cancellation?: Promise<void>;
 }
 
 export interface InlinePreviewPorts {
+  ackTimeoutMs?: number;
   onAvailabilityChange?: (available: boolean, label: string) => void;
   onFormatChange?: (format: ViewerFormat) => void;
   onHtmlModeChange?: (dynamic: boolean) => void;
@@ -99,6 +105,8 @@ export class InlinePreview {
   private markdownSoftBreaks = true;
   private markdownLineHeight: number | null = null;
   private markdownHeadingUnderlines: boolean | null = null;
+  private previewCacheDirectory: string | null | undefined = undefined;
+  private readonly ackTimeoutMs: number;
   private fullscreen = false;
   private visible = true;
   private pendingMarkdownFragment: string | null = null;
@@ -108,6 +116,10 @@ export class InlinePreview {
     private host: HTMLElement,
     private ports: InlinePreviewPorts = {},
   ) {
+    this.ackTimeoutMs =
+      ports.ackTimeoutMs !== undefined && Number.isFinite(ports.ackTimeoutMs) && ports.ackTimeoutMs >= 0
+        ? ports.ackTimeoutMs
+        : DEFAULT_VIEWER_ACK_TIMEOUT_MS;
     this.frame = host.querySelector<HTMLIFrameElement>("iframe") ?? document.createElement("iframe");
     if (!this.frame.parentElement) host.appendChild(this.frame);
     this.frame.title = "プレビュー";
@@ -171,7 +183,7 @@ export class InlinePreview {
       }
       if (event.data?.type === READY_MESSAGE) {
         this.ready = true;
-        if (this.pendingExternalOpen) this.sendPendingExternalOpen();
+        if (this.pendingExternalOpen && !this.pendingExternalOpen.cancelled) this.sendPendingExternalOpen();
         else this.send();
         this.sendPreviewStatus();
         this.sendOutputFolderState();
@@ -460,6 +472,11 @@ export class InlinePreview {
     this.sendMarkdownHeadingUnderlines();
   }
 
+  setPreviewCacheDirectory(directory: string | null) {
+    this.previewCacheDirectory = directory && directory.trim().length > 0 ? directory : null;
+    this.sendPreviewCacheDirectory();
+  }
+
   setFullscreen(fullscreen: boolean) {
     if (this.fullscreen === fullscreen) return;
     this.fullscreen = fullscreen;
@@ -473,7 +490,12 @@ export class InlinePreview {
   }
 
   private sendVisibility(reset = false) {
-    if (!this.ready || (this.payload?.format !== "video" && this.payload?.format !== "git")) return;
+    if (!this.payload) return;
+    this.sendVisibilityFor(this.payload, reset);
+  }
+
+  private sendVisibilityFor(payload: ViewerPayload, reset = false) {
+    if (!this.ready || (payload.format !== "video" && payload.format !== "git")) return;
     this.frame.contentWindow?.postMessage({
       type: INLINE_PREVIEW_MESSAGES.VISIBILITY_MESSAGE,
       visible: this.visible,
@@ -495,13 +517,8 @@ export class InlinePreview {
   ): Promise<string | null> {
     const label = `inline-preview-${++this.nextLabel}`;
     const payload = this.createPayload(format, text, selection, externalOutputPath);
+    const superseded = this.detachPendingExternalOpen();
     if (payload.external_output_path !== null || (this.payload?.external_output_path ?? null) !== null) {
-      if (this.pendingExternalOpen) {
-        const superseded = this.pendingExternalOpen;
-        this.pendingExternalOpen = null;
-        superseded.resolve(null);
-        this.releasePendingExternalOutput(superseded);
-      }
       return new Promise((resolve) => {
         const pending: PendingExternalOpen = {
           renderId: `inline-preview-render-${++this.nextRenderId}`,
@@ -511,11 +528,16 @@ export class InlinePreview {
           resolve,
         };
         this.pendingExternalOpen = pending;
+        if (superseded) this.releasePendingExternalOutput(superseded);
         if (this.ready) this.sendPendingExternalOpen();
       });
     }
     this.label = label;
     this.payload = payload;
+    this.activeRenderId = null;
+    this.pendingResendRenderIds.clear();
+    this.externalOutputPath = null;
+    if (superseded) this.releasePendingExternalOutput(superseded);
     this.host.hidden = false;
     this.notifyPort(() => this.ports.onAvailabilityChange?.(true, label));
     this.send();
@@ -557,6 +579,7 @@ export class InlinePreview {
     this.setVisibility(false, true);
     this.payload = null;
     this.activeRenderId = null;
+    for (const ack of [...this.pendingClearAcks.values()]) ack();
     this.pendingResendRenderIds.clear();
     this.externalSourceNavigators.clear();
     this.outputFolderAvailable = false;
@@ -577,9 +600,11 @@ export class InlinePreview {
     if (!label && !this.pendingExternalOpen) return Promise.resolve();
     const clearing = (async () => {
       let viewerAlreadyCleared = false;
-      if (this.pendingExternalOpen) {
+      const cancelledPending = this.pendingExternalOpen;
+      if (cancelledPending) {
         await this.cancelPendingExternalOpen(false);
         viewerAlreadyCleared = true;
+        if (this.pendingExternalOpen && this.pendingExternalOpen !== cancelledPending) return;
       }
       if (label && label === this.label) await this.close(label, viewerAlreadyCleared);
     })().catch((error) => this.reportPortError(error)).finally(() => {
@@ -593,25 +618,51 @@ export class InlinePreview {
     const pending = this.pendingExternalOpen;
     if (!pending) return Promise.resolve();
     if (pending.cancellation) return pending.cancellation;
-    if (!this.ready) {
+    const target = this.frame.contentWindow;
+    if (!this.ready || !target) {
+      this.clearPendingRollbackTimer(pending);
       this.pendingExternalOpen = null;
       pending.resolve(null);
       this.releasePendingExternalOutput(pending);
       return Promise.resolve();
     }
 
-    pending.rollbackRenderId = `inline-preview-render-${++this.nextRenderId}`;
+    pending.cancelled = true;
+    const rollbackRenderId = `inline-preview-render-${++this.nextRenderId}`;
+    pending.rollbackRenderId = rollbackRenderId;
+    const restoring = restoreCurrent && this.payload !== null;
     pending.cancellation = new Promise<void>((resolve, reject) => {
       pending.resolveCancellation = resolve;
       pending.rejectCancellation = reject;
     });
-    if (restoreCurrent && this.payload) {
-      this.sendPayload(this.payload, pending.rollbackRenderId);
-    } else {
-      this.frame.contentWindow?.postMessage({
-        type: CLEAR_MESSAGE,
-        render_id: pending.rollbackRenderId,
-      }, window.location.origin);
+    this.clearPendingRollbackTimer(pending);
+    pending.rollbackTimer = window.setTimeout(() => {
+      pending.rollbackTimer = undefined;
+      if (this.pendingExternalOpen !== pending || pending.rollbackRenderId !== rollbackRenderId) return;
+      if (restoring) {
+        this.failPendingRollback(pending, new Error("External preview rollback timed out"));
+      } else {
+        this.completePendingRollback(pending, rollbackRenderId);
+      }
+    }, this.ackTimeoutMs);
+    try {
+      if (restoring) {
+        this.sendPayload(this.payload!, rollbackRenderId);
+      } else {
+        target.postMessage({
+          type: CLEAR_MESSAGE,
+          render_id: rollbackRenderId,
+        }, window.location.origin);
+      }
+    } catch (error) {
+      if (restoring) {
+        this.failPendingRollback(
+          pending,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      } else {
+        this.completePendingRollback(pending, rollbackRenderId);
+      }
     }
     return pending.cancellation;
   }
@@ -645,35 +696,30 @@ export class InlinePreview {
     };
   }
 
-  private send() {
-    if (!this.ready) return;
+  private sendSettings() {
     this.sendFullscreenState();
     this.sendMarkdownSoftBreaks();
     this.sendMarkdownLineHeight();
     this.sendMarkdownHeadingUnderlines();
-    const pending = this.pendingExternalOpen;
-    const payload = pending
-      ? pending.rollbackRenderId ? this.payload : pending.payload
-      : this.payload;
-    if (!payload) return;
-    let renderId = pending?.rollbackRenderId ?? pending?.renderId;
-    if (!pending && payload.external_output_path) {
-      renderId = `inline-preview-render-${++this.nextRenderId}`;
-      this.pendingResendRenderIds.set(renderId, this.nextRenderId);
-    }
+    this.sendPreviewCacheDirectory();
+  }
+
+  private postPayload(payload: ViewerPayload, renderId?: string) {
+    const target = this.frame.contentWindow;
+    if (!target) return;
     // 区切り文字の変更は、現在のビューがCSVなら再描画を開始する。
     // 本文を先に送ると、その再描画が非同期の本文描画を中断するため、
     // 付随設定を先に同期してから本文を送る。
-    this.frame.contentWindow?.postMessage({
+    target.postMessage({
       type: DELIMITER_MESSAGE,
       delimiter: this.delimiter,
     }, window.location.origin);
-    const editablePayload = payload === this.payload && payload.format === "csv" && !payload.external_output_path;
+    const editablePayload = payload.format === "csv" && !payload.external_output_path;
     if (editablePayload && this.csvTokenPayload !== payload) {
       this.csvTokenPayload = payload;
       this.csvEditToken++;
     }
-    this.frame.contentWindow?.postMessage({
+    target.postMessage({
       type: PAYLOAD_MESSAGE,
       payload,
       ...(editablePayload ? { csv_edit_token: this.csvEditToken } : {}),
@@ -681,8 +727,8 @@ export class InlinePreview {
       ...(renderId ? { render_id: renderId } : {}),
     }, window.location.origin);
     if (payload === this.payload) this.syncCsvEditState();
-    if (this.pendingMarkdownFragment !== null) {
-      this.frame.contentWindow?.postMessage({
+    if (this.pendingMarkdownFragment !== null && payload.format === "markdown" && !payload.external_output_path) {
+      target.postMessage({
         type: MARKDOWN_FRAGMENT_MESSAGE,
         fragment: this.pendingMarkdownFragment,
       }, window.location.origin);
@@ -690,28 +736,84 @@ export class InlinePreview {
     }
     this.sendFontFamily();
     this.sendFontSize();
-    this.sendVisibility();
+    this.sendVisibilityFor(payload);
+  }
+
+  private send() {
+    if (!this.ready) return;
+    this.sendSettings();
+    const pending = this.pendingExternalOpen;
+    const payload = pending
+      ? pending.cancelled ? this.payload : pending.payload
+      : this.payload;
+    if (!payload) return;
+    let renderId = pending?.rollbackRenderId ?? (pending && !pending.cancelled ? pending.renderId : undefined);
+    if (!pending && payload.external_output_path) {
+      renderId = `inline-preview-render-${++this.nextRenderId}`;
+      this.pendingResendRenderIds.set(renderId, this.nextRenderId);
+    }
+    this.postPayload(payload, renderId);
   }
 
   private sendPendingExternalOpen() {
     const pending = this.pendingExternalOpen;
-    if (!pending || pending.rollbackRenderId) return;
+    if (!pending || pending.cancelled || pending.rollbackRenderId) return;
     this.sendPayload(pending.payload, pending.renderId);
   }
 
   private sendPayload(payload: ViewerPayload, renderId: string) {
     if (!this.ready) return;
-    this.frame.contentWindow?.postMessage({
-      type: DELIMITER_MESSAGE,
-      delimiter: this.delimiter,
-    }, window.location.origin);
-    this.frame.contentWindow?.postMessage({
-      type: PAYLOAD_MESSAGE,
-      payload,
-      render_id: renderId,
-    }, window.location.origin);
-    this.sendFontFamily();
-    this.sendFontSize();
+    this.sendSettings();
+    this.postPayload(payload, renderId);
+  }
+
+  private clearPendingRollbackTimer(pending: PendingExternalOpen) {
+    if (pending.rollbackTimer !== undefined) {
+      window.clearTimeout(pending.rollbackTimer);
+      pending.rollbackTimer = undefined;
+    }
+  }
+
+  private detachPendingExternalOpen(): PendingExternalOpen | null {
+    const pending = this.pendingExternalOpen;
+    if (!pending) return null;
+    this.pendingExternalOpen = null;
+    this.clearPendingRollbackTimer(pending);
+    const resolveCancellation = pending.resolveCancellation;
+    pending.cancellation = undefined;
+    pending.resolveCancellation = undefined;
+    pending.rejectCancellation = undefined;
+    pending.rollbackRenderId = undefined;
+    pending.resolve(null);
+    resolveCancellation?.();
+    return pending;
+  }
+
+  private completePendingRollback(pending: PendingExternalOpen, renderId: string) {
+    this.clearPendingRollbackTimer(pending);
+    pending.rollbackRenderId = undefined;
+    this.activeRenderId = renderId;
+    this.lastCommittedRender = this.nextRenderId;
+    this.pendingResendRenderIds.clear();
+    this.pendingExternalOpen = null;
+    const resolveCancellation = pending.resolveCancellation;
+    pending.cancellation = undefined;
+    pending.resolveCancellation = undefined;
+    pending.rejectCancellation = undefined;
+    pending.resolve(null);
+    resolveCancellation?.();
+    this.releasePendingExternalOutput(pending);
+  }
+
+  private failPendingRollback(pending: PendingExternalOpen, error: Error) {
+    this.clearPendingRollbackTimer(pending);
+    pending.rollbackRenderId = undefined;
+    pending.cancellation = undefined;
+    pending.resolveCancellation = undefined;
+    const rejectCancellation = pending.rejectCancellation;
+    pending.rejectCancellation = undefined;
+    pending.resolve(null);
+    rejectCancellation?.(error);
   }
 
   private handleExternalRenderResult(renderId: string, displayCommitted: boolean) {
@@ -728,33 +830,24 @@ export class InlinePreview {
     if (!pending) return;
     if (pending.rollbackRenderId === renderId) {
       if (!displayCommitted) {
-        pending.cancellation = undefined;
-        pending.resolveCancellation = undefined;
-        const rejectCancellation = pending.rejectCancellation;
-        pending.rejectCancellation = undefined;
-        pending.resolve(null);
-        rejectCancellation?.(new Error("External preview rollback was not confirmed"));
+        this.failPendingRollback(pending, new Error("External preview rollback was not confirmed"));
         return;
       }
-      this.activeRenderId = renderId;
-      this.lastCommittedRender = this.nextRenderId;
-      this.pendingResendRenderIds.clear();
-      this.pendingExternalOpen = null;
-      pending.resolve(null);
-      pending.resolveCancellation?.();
-      this.releasePendingExternalOutput(pending);
+      this.completePendingRollback(pending, renderId);
       return;
     }
-    if (pending.renderId !== renderId || pending.rollbackRenderId) return;
+    if (pending.renderId !== renderId || pending.cancelled || pending.rollbackRenderId) return;
     if (!displayCommitted) {
+      this.clearPendingRollbackTimer(pending);
       this.pendingExternalOpen = null;
       pending.resolve(null);
       return;
     }
     if (!pending.isCurrentRequest()) {
-      void this.cancelPendingExternalOpen();
+      this.notifyPort(() => this.cancelPendingExternalOpen());
       return;
     }
+    this.clearPendingRollbackTimer(pending);
     this.activeRenderId = pending.renderId;
     this.lastCommittedRender = this.nextRenderId;
     this.pendingResendRenderIds.clear();
@@ -763,26 +856,47 @@ export class InlinePreview {
     this.externalOutputPath = pending.payload.external_output_path;
     this.host.hidden = false;
     this.pendingExternalOpen = null;
+    if (pending.payload.format === "csv" && !pending.payload.external_output_path) {
+      this.syncCsvEditState();
+    }
     this.notifyPort(() => this.ports.onAvailabilityChange?.(true, pending.label));
     pending.resolve(pending.label);
   }
 
   private releasePendingExternalOutput(pending: PendingExternalOpen) {
     const path = pending.payload.external_output_path;
-    if (path && path !== this.payload?.external_output_path) {
+    if (path && !this.mayReferenceExternalOutputPath(path)) {
       this.notifyPort(() => this.ports.onExternalOutputReleased?.(path));
     }
   }
 
   private clearViewerAndWait(): Promise<void> {
-    if (!this.ready) return Promise.resolve();
+    const target = this.frame.contentWindow;
+    if (!this.ready || !target) return Promise.resolve();
     const renderId = `inline-preview-render-${++this.nextRenderId}`;
     return new Promise((resolve) => {
-      this.pendingClearAcks.set(renderId, resolve);
-      this.frame.contentWindow?.postMessage({
-        type: CLEAR_MESSAGE,
-        render_id: renderId,
-      }, window.location.origin);
+      let settled = false;
+      let timer: number | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          timer = undefined;
+        }
+        this.pendingClearAcks.delete(renderId);
+        resolve();
+      };
+      this.pendingClearAcks.set(renderId, finish);
+      timer = window.setTimeout(finish, this.ackTimeoutMs);
+      try {
+        target.postMessage({
+          type: CLEAR_MESSAGE,
+          render_id: renderId,
+        }, window.location.origin);
+      } catch {
+        finish();
+      }
     });
   }
 
@@ -831,6 +945,14 @@ export class InlinePreview {
     this.frame.contentWindow?.postMessage({
       type: MARKDOWN_HEADING_UNDERLINES_MESSAGE,
       enabled: this.markdownHeadingUnderlines,
+    }, window.location.origin);
+  }
+
+  private sendPreviewCacheDirectory() {
+    if (!this.ready || this.previewCacheDirectory === undefined) return;
+    this.frame.contentWindow?.postMessage({
+      type: PREVIEW_CACHE_DIRECTORY_MESSAGE,
+      directory: this.previewCacheDirectory,
     }, window.location.origin);
   }
 

@@ -14,14 +14,23 @@ export interface ImageAssetSourcePorts {
   revokeObjectURL: (url: string) => void;
 }
 
-const defaultPorts: ImageAssetSourcePorts = {
-  convertFileSrc,
-  readArchiveAsset: (archivePath, entry) =>
-    readArchiveAsset(archivePath, entry, getSetting("previewCacheDirectory")),
-  readFileAsset: (path) => readFileAsset(path, getSetting("previewCacheDirectory")),
-  createObjectURL: (blob) => URL.createObjectURL(blob),
-  revokeObjectURL: (url) => URL.revokeObjectURL(url),
-};
+export function createDefaultImageAssetSourcePorts(
+  getCacheDirectory: () => string | null,
+): ImageAssetSourcePorts {
+  return {
+    convertFileSrc,
+    readArchiveAsset: (archivePath, entry, cacheDirectory) =>
+      readArchiveAsset(archivePath, entry, cacheDirectory === undefined ? getCacheDirectory() : cacheDirectory),
+    readFileAsset: (path, cacheDirectory) =>
+      readFileAsset(path, cacheDirectory === undefined ? getCacheDirectory() : cacheDirectory),
+    createObjectURL: (blob) => URL.createObjectURL(blob),
+    revokeObjectURL: (url) => URL.revokeObjectURL(url),
+  };
+}
+
+const defaultPorts: ImageAssetSourcePorts = createDefaultImageAssetSourcePorts(
+  () => getSetting("previewCacheDirectory"),
+);
 
 export interface ArchiveAssetSession {
   imageUrlFromArchive: (archivePath: string, entry: string, mimeType: string) => Promise<string>;

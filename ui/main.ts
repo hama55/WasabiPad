@@ -58,6 +58,8 @@ import {
 import { searchResultGoto } from "./search-results";
 import { runAsyncBoundary, reportUnhandledRejection } from "./async-boundary";
 import { openPath as openPathInTabs, reopenFolderPreservingTree } from "./path-opener";
+import { runAppStartup } from "./app-startup";
+import { applyUserSettingsToUi } from "./settings-sync";
 import { promptRegisteredCommand, saveRegisteredCommand } from "./registered-command-menu";
 import type { CommandValueKind, RegisteredCommand } from "./registered-commands";
 import { promptExternalPreviewAdapter } from "./external-preview-adapter-dialog";
@@ -1299,20 +1301,36 @@ layoutRuntime = createWindowLayoutRuntime(window, {
 });
 
 function applySettingsToUi() {
-  setSidebarWidth(getSetting("sidebarWidth"));
-  restoringEditorFont = true;
-  editor.setFont(getSetting("fontFamily"), getSetting("fontSize"));
-  restoringEditorFont = false;
-  editor.setTabSize(editingStatusbar.setIndent(getSetting("indentSize")));
-  inlinePreview.setFontFamily(getSetting("fontFamily"));
-  inlinePreview.setFontSize(getSetting("previewFontSize"));
-  inlinePreview.setMarkdownSoftBreaks(getSetting("markdownSoftBreaks"));
-  inlinePreview.setMarkdownLineHeight(getSetting("markdownLineHeight"));
-  inlinePreview.setMarkdownHeadingUnderlines(getSetting("markdownHeadingUnderlines"));
-  sidebar?.setSearchOptions(loadSearchOptions());
-  previewRightRatio = getSetting("previewRightRatio");
-  previewVerticalRatio = getSetting("previewVerticalRatio");
-  updatePreviewVisibility();
+  applyUserSettingsToUi({
+    setSidebarWidth,
+    restoreEditorFont: (family, size) => {
+      restoringEditorFont = true;
+      try {
+        editor.setFont(family, size);
+      } finally {
+        restoringEditorFont = false;
+      }
+    },
+    setIndent: (size) => {
+      editor.setTabSize(editingStatusbar.setIndent(size));
+    },
+    setPreviewFontFamily: (family) => inlinePreview.setFontFamily(family),
+    setPreviewFontSize: (size) => inlinePreview.setFontSize(size),
+    setMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
+    setMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
+    setMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
+    setPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
+    syncSidebar: () => {
+      sidebar?.setSearchOptions(loadSearchOptions());
+      sidebar?.syncDisplaySettings();
+    },
+    setPreviewLayout: (layout) => {
+      previewPlacement = layout.placement;
+      previewRightRatio = layout.rightRatio;
+      previewVerticalRatio = layout.verticalRatio;
+    },
+    updatePreviewVisibility,
+  });
 }
 
 applySettingsToUi();
@@ -1332,6 +1350,7 @@ settingsPorts = {
   applyMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
   applyMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
   applyMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
+  applyPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
   pickPreviewCacheDirectory: async (defaultPath?: string) => {
     try {
       const selected = await openDialog({ directory: true, multiple: false, defaultPath });
@@ -1949,20 +1968,26 @@ window.addEventListener("keydown", (e) => {
 });
 
 // お気に入りバー上へのdropは登録、それ以外は従来どおり開く
-void getCurrentWebview().onDragDropEvent((ev) => {
-  if (ev.payload.type !== "drop" || ev.payload.paths.length === 0) return;
-  const scale = window.devicePixelRatio || 1;
-  const cssX = ev.payload.position.x / scale;
-  const cssY = ev.payload.position.y / scale;
-  if (document.elementFromPoint(cssX, cssY)?.closest("#favbar")) {
-    void favbar.addDropped(ev.payload.paths, cssX, cssY)
-      .catch((error) => reportBackgroundError("お気に入りへ追加できませんでした", error));
-  } else {
-    void tabs.open(ev.payload.paths[0])
-      .catch((error) => reportBackgroundError("ドロップしたファイルを開けませんでした", error));
+async function bindDragDropListener() {
+  try {
+    const unlisten = await getCurrentWebview().onDragDropEvent((ev) => {
+      if (ev.payload.type !== "drop" || ev.payload.paths.length === 0) return;
+      const scale = window.devicePixelRatio || 1;
+      const cssX = ev.payload.position.x / scale;
+      const cssY = ev.payload.position.y / scale;
+      if (document.elementFromPoint(cssX, cssY)?.closest("#favbar")) {
+        void favbar.addDropped(ev.payload.paths, cssX, cssY)
+          .catch((error) => reportBackgroundError("お気に入りへ追加できませんでした", error));
+      } else {
+        void tabs.open(ev.payload.paths[0])
+          .catch((error) => reportBackgroundError("ドロップしたファイルを開けませんでした", error));
+      }
+    });
+    dragDropListener.set(unlisten);
+  } catch (error) {
+    await reportBackgroundError("ファイルのドロップを受信できませんでした", error);
   }
-}).then((unlisten) => dragDropListener.set(unlisten))
-  .catch((error) => reportBackgroundError("ファイルのドロップを受信できませんでした", error));
+}
 
 // フォルダビューは他アプリによる増減を拾うため定期的に取り直す
 let folderRefreshRunning = false;
@@ -1993,85 +2018,80 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // ---- 起動 ----
-try {
-  layoutRuntime?.coordinator.refresh();
-  await windowChrome.syncWindowState();
-} catch (error) {
-  await reportBackgroundError("ウィンドウ状態を取得できませんでした", error);
-}
-// 以降はファイルエラーなどでユーザー操作待ちになるため、先に操作可能な画面を出す。
-try {
-  await win.show();
-  layoutRuntime?.coordinator.request();
-} catch (error) {
-  await reportBackgroundError("ウィンドウを表示できませんでした", error);
-}
-try {
-  await favbar.init();
-} catch (error) {
-  await reportBackgroundError("お気に入りを読み込めませんでした", error);
-}
-tabs = new TabManager($("tabs"), doc, {
-  cancelDocumentOpen: api.cancelDocumentOpen,
-  onMissingDocument: (path) => {
-    clearPreview(doc.current);
-    missingDocument.textContent = `ファイルが見つかりません\n${path}`;
-    missingDocument.hidden = false;
-  },
-  onChange: (state) => {
-    for (const owner of dynamicHtmlByTab.keys()) {
-      if (!state.tabs.some(tab => tab.id === owner)) dynamicHtmlByTab.delete(owner);
-    }
-    if (!secondaryInstance) setSetting("openTabs", state);
-  },
-  workspace: {
-    capture: () => ({ ...sidebar.captureViewState(), fileTreeWidth: manualSidebarWidth, gitPreviewPath: gitPreviewTarget?.path ?? null }),
-    reset: () => { ++gitSelectionGeneration; gitPreviewTarget = null; sidebar.resetViewState(); },
-    isLinkPath: (relPath) => sidebar.hasLinkInPath(relPath),
-    restore: async (state) => {
-      const owner = tabs.state.activeId;
-      setSidebarWidth(state?.fileTreeWidth ?? getSetting("sidebarWidth"));
-      updateSidebarVisibility();
-      await sidebar.restoreViewState(state);
-      sidebar.fitWidth();
-      if (owner !== tabs.state.activeId) return;
-      if (state?.gitPreviewPath) {
-        gitPreviewTarget = { path: state.gitPreviewPath, documentPath: documentPathOf(doc.current), collapsed: false, token: window.crypto.randomUUID() };
-        openPreviewFormat(doc.current, gitPreviewTarget.path, "git");
-      }
-    },
-  },
-  findHighlight: {
-    capture: () => editor.captureFindHighlightQuery(),
-    restore: (query) => editor.restoreFindHighlightQuery(query),
-  },
-  onError: (error, message = "タブを操作できませんでした") => reportBackgroundError(message, error),
-  onDetach: (request) => launchNewWindow(request),
-  onOpenInNewWindow: (request) => launchNewWindow(request),
-  defaultMemoDirectory: desktopDir,
-  defaultSaveDirectory: async () => getSetting("defaultSaveDirectory")?.trim() || await documentDir(),
-  nextMemoPath: api.nextMemoPath,
-  revealInExplorer,
-}, {
-  ...registeredCommandPorts,
-});
 const storedTabs = secondaryInstance ? { tabs: [], activeId: null } : getSetting("openTabs");
-try {
-  await tabs.init(
+await runAppStartup({
+  createTabs: () => {
+    tabs = new TabManager($("tabs"), doc, {
+      cancelDocumentOpen: api.cancelDocumentOpen,
+      onMissingDocument: (path) => {
+        clearPreview(doc.current);
+        missingDocument.textContent = `ファイルが見つかりません\n${path}`;
+        missingDocument.hidden = false;
+      },
+      onChange: (state) => {
+        for (const owner of dynamicHtmlByTab.keys()) {
+          if (!state.tabs.some(tab => tab.id === owner)) dynamicHtmlByTab.delete(owner);
+        }
+        if (!secondaryInstance) setSetting("openTabs", state);
+      },
+      workspace: {
+        capture: () => ({ ...sidebar.captureViewState(), fileTreeWidth: manualSidebarWidth, gitPreviewPath: gitPreviewTarget?.path ?? null }),
+        reset: () => { ++gitSelectionGeneration; gitPreviewTarget = null; sidebar.resetViewState(); },
+        isLinkPath: (relPath) => sidebar.hasLinkInPath(relPath),
+        restore: async (state) => {
+          const owner = tabs.state.activeId;
+          setSidebarWidth(state?.fileTreeWidth ?? getSetting("sidebarWidth"));
+          updateSidebarVisibility();
+          await sidebar.restoreViewState(state);
+          sidebar.fitWidth();
+          if (owner !== tabs.state.activeId) return;
+          if (state?.gitPreviewPath) {
+            gitPreviewTarget = { path: state.gitPreviewPath, documentPath: documentPathOf(doc.current), collapsed: false, token: window.crypto.randomUUID() };
+            openPreviewFormat(doc.current, gitPreviewTarget.path, "git");
+          }
+        },
+      },
+      findHighlight: {
+        capture: () => editor.captureFindHighlightQuery(),
+        restore: (query) => editor.restoreFindHighlightQuery(query),
+      },
+      onError: (error, message = "タブを操作できませんでした") => reportBackgroundError(message, error),
+      onDetach: (request) => launchNewWindow(request),
+      onOpenInNewWindow: (request) => launchNewWindow(request),
+      defaultMemoDirectory: desktopDir,
+      defaultSaveDirectory: async () => getSetting("defaultSaveDirectory")?.trim() || await documentDir(),
+      nextMemoPath: api.nextMemoPath,
+      revealInExplorer,
+    }, {
+      ...registeredCommandPorts,
+    });
+  },
+  syncWindowState: async () => {
+    layoutRuntime?.coordinator.refresh();
+    await windowChrome.syncWindowState();
+  },
+  showWindow: async () => {
+    await win.show();
+    layoutRuntime?.coordinator.request();
+  },
+  initTabs: () => tabs.init(
     storedTabs,
     windowRequest.path,
     windowRequest.goto ?? undefined,
     windowRequest.selectedRelPath ?? undefined,
     windowRequest.viewState ?? undefined,
-  );
-} catch (error) {
-  await reportBackgroundError("タブを復元できませんでした", error);
-  try {
-    await tabs.init({ tabs: [], activeId: null }, null);
-  } catch (fallbackError) {
-    await reportBackgroundError("空の文書を開始できませんでした", fallbackError);
-  }
-}
+  ),
+  initFallbackTabs: () => tabs.init({ tabs: [], activeId: null }, null),
+  initFavbar: () => favbar.init(),
+  bindPostStartupListeners: async () => {
+    await bindDragDropListener();
+    const unlisten = await api.onExternalWindowRequest(drainExternalWindowRequests);
+    externalWindowListener.set(unlisten);
+    drainExternalWindowRequests();
+  },
+  finish: () => doc.updateTitle(),
+  reportError: reportBackgroundError,
+});
 
 async function saveCurrentExternalPreview() {
   if (externalPreviewSaving || previewReplacementLifecycle.isReplacing() || externalPreviewRefreshPending) return;
@@ -2152,12 +2172,3 @@ async function refreshExternalPreview() {
     externalPreviewRefreshPending = false;
   }
 }
-
-try {
-  const unlisten = await api.onExternalWindowRequest(drainExternalWindowRequests);
-  externalWindowListener.set(unlisten);
-  drainExternalWindowRequests();
-} catch (error) {
-  await reportBackgroundError("外部からの起動要求を受信できませんでした", error);
-}
-doc.updateTitle();

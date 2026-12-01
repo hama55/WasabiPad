@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Sidebar, type SidebarPorts } from "./sidebar";
 import { reopenFolderPreservingTree } from "./path-opener";
-import { setSetting } from "./settings";
+import { resetUserSettings, setSetting } from "./settings";
 import { DEFAULT_SEARCH_OPTIONS } from "./workspace-search-options";
 import type { FolderEntry, WorkspaceSearchResult } from "./api";
 
@@ -2281,5 +2281,47 @@ describe("Feature: Sidebar", () => {
     await sidebar.refreshFolderEntries();
     expect(sidebar.captureViewState().expandedRelPaths).toEqual(["normal"]);
     expect(onExpandedLinkLost).toHaveBeenCalledWith(["broken.lnk"]);
+  });
+
+  // Feature: ファイルツリー表示設定の同期
+  // Scenario: 設定初期化後に更新日時・サイズ・幅自動調整の内部状態とチェックボックスDOMを既定へ戻す
+  // Given: treeShowModified・treeShowSize・treeAutoFitWidth を有効にしてファイル行を表示している Sidebar
+  // When: resetUserSettings() を実行し sidebar.syncDisplaySettings() を呼ぶ
+  // Then: 3 チェックボックスが未選択、.fv-auto-fit とメタデータ表示が消え、onAutoFitChange(false, 0) が 1 回だけ呼ばれる
+  it("Scenario: 設定初期化後の syncDisplaySettings で表示フラグとチェックボックスを既定へ戻す", async () => {
+    const onAutoFitChange = vi.fn();
+    const onFolderMetadata = vi.fn(async (paths: string[]) => paths.map(() => ({
+      size: 128,
+      modified: Date.now(),
+      incomplete: false,
+      is_link: false,
+    })));
+    const { host, sidebar } = mount({ onAutoFitChange, onFolderMetadata });
+    sidebar.setEntries([{ name: "a.txt", is_dir: false, is_archive: false }]);
+
+    const modifiedInput = host.querySelector<HTMLInputElement>('input[aria-label="更新日時"]')!;
+    const sizeInput = host.querySelector<HTMLInputElement>('input[aria-label="サイズ"]')!;
+    const fitInput = host.querySelector<HTMLInputElement>('input[aria-label="幅を自動調整"]')!;
+    modifiedInput.checked = true;
+    modifiedInput.dispatchEvent(new Event("change"));
+    sizeInput.checked = true;
+    sizeInput.dispatchEvent(new Event("change"));
+    fitInput.checked = true;
+    fitInput.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(host.querySelector(".fv-size")).not.toBeNull());
+    expect(host.querySelector(".fv-tree")?.classList.contains("fv-auto-fit")).toBe(true);
+
+    onAutoFitChange.mockClear();
+    resetUserSettings();
+    sidebar.syncDisplaySettings();
+
+    expect(modifiedInput.checked).toBe(false);
+    expect(sizeInput.checked).toBe(false);
+    expect(fitInput.checked).toBe(false);
+    expect(host.querySelector(".fv-tree")?.classList.contains("fv-auto-fit")).toBe(false);
+    expect(host.querySelector(".fv-modified")).toBeNull();
+    expect(host.querySelector(".fv-size")).toBeNull();
+    expect(onAutoFitChange).toHaveBeenCalledTimes(1);
+    expect(onAutoFitChange).toHaveBeenCalledWith(false, 0);
   });
 });

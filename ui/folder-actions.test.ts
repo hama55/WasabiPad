@@ -1290,4 +1290,158 @@ describe("Feature: FolderActions", () => {
     expect(doc.setSelectedRelPath).toHaveBeenCalledWith("docs.lnk/memo.md");
     expect(ports.sidebar.selectByRelPath).toHaveBeenCalledWith("docs.lnk/memo.md");
   });
+
+  // Feature: フォルダ操作の非同期競合ガード
+  // Scenario: reloadSelectedEntry の完了前に別エントリへ選択が変わったら旧レスポンスを破棄する
+  // Given: a.txt を選択して reloadSelectedEntry を開始し、selectEntry が未解決の状態
+  // When: 選択が b.txt に切り替わってから a.txt の selectEntry が解決する
+  // Then: doc.applyDocInfo は呼ばれない
+  it("Scenario: reloadSelectedEntry の待機中に選択が変わった場合は旧レスポンスを適用しない", async () => {
+    const { actions, doc } = fixture();
+    doc.current.selectedRelPath = "a.txt";
+    let resolveSelect!: (info: api.DocInfo) => void;
+    vi.spyOn(api, "selectEntry").mockReturnValueOnce(new Promise((resolve) => { resolveSelect = resolve; }));
+
+    const reloading = (actions as unknown as {
+      reloadSelectedEntry: (selectedBefore: string, targetRelPath: string, expectedRoot: string, opGen: number) => Promise<void>;
+      operationGeneration: number;
+    }).reloadSelectedEntry("a.txt", "a.txt", "C:\\work", (actions as unknown as { operationGeneration: number }).operationGeneration);
+    await vi.waitFor(() => expect(resolveSelect).toBeDefined());
+
+    doc.current.selectedRelPath = "b.txt";
+    resolveSelect({
+      kind: "text",
+      line_count: 1,
+      enc: "utf8",
+      eol: "lf",
+      path: "C:\\work\\a.txt",
+      entries: null,
+      folder_entries: [],
+      folder_root: "C:\\work",
+      view_only: false,
+      is_binary: false,
+      byte_len: 1,
+      is_huge: false,
+      modified_at: null,
+      effective_extension: null,
+    });
+    await reloading;
+
+    expect(doc.applyDocInfo).not.toHaveBeenCalled();
+  });
+
+  // Feature: フォルダ操作の非同期競合ガード
+  // Scenario: createNote の再入呼び出しを無視し、待機中にフォルダルートが変わったら新ルートへ適用しない
+  // Given: promptMemoSpec が未解決の createNote("") が進行中
+  // When: 進行中にもう一度 createNote("") を呼び、さらに folderRoot が切り替わってから最初の createNote が解決する
+  // Then: promptMemoSpec は 1 回しか呼ばれず、doc.applyDocInfo や selectByRelPath は呼ばれない
+  it("Scenario: createNote の再入を防ぎ、待機中のルート切替後は結果を反映しない", async () => {
+    const { actions, doc, ports } = fixture();
+    let resolvePrompt!: (spec: MemoCreationSpec | null) => void;
+    vi.mocked(doc.promptMemoSpec).mockReturnValueOnce(new Promise((resolve) => { resolvePrompt = resolve; }));
+    const createNoteSpy = vi.spyOn(api, "createNote");
+
+    const first = actions.createNote("");
+    await vi.waitFor(() => expect(resolvePrompt).toBeDefined());
+
+    // Re-entrant call must be ignored immediately
+    await actions.createNote("");
+    expect(doc.promptMemoSpec).toHaveBeenCalledTimes(1);
+
+    // Switch root while prompt is open
+    doc.current.folderRoot = "D:\\other";
+    resolvePrompt({
+      memo: { stem: "note", extension: "md" },
+      format: { encoding: "utf8", eol: "lf" },
+    });
+    await first;
+
+    expect(createNoteSpy).not.toHaveBeenCalled();
+    expect(doc.applyDocInfo).not.toHaveBeenCalled();
+    expect(ports.sidebar.selectByRelPath).not.toHaveBeenCalled();
+  });
+
+  // Feature: フォルダ操作の非同期競合ガード
+  // Scenario: 削除の Undo 後に selectEntry 待機中に別ルートへ切り替わったら旧レスポンスを適用しない
+  // Given: deleteEntries でゴミ箱へ移動した直後に undo を実行し、復元後の selectEntry が未解決
+  // When: folderRoot が切り替わってから selectEntry が解決する
+  // Then: doc.applyDocInfo は呼ばれない
+  it("Scenario: 削除のUndoでselectEntry待機中にルートが変わった場合は適用しない", async () => {
+    const { actions, doc } = fixture();
+    doc.current.selectedRelPath = "memo.txt";
+    vi.mocked(doc.markDeleted).mockImplementation(() => {
+      doc.current.selectedRelPath = "";
+    });
+    const deletedDocInfo = {
+      kind: "text",
+      line_count: 1,
+      enc: "utf8",
+      eol: "lf",
+      path: "C:\\work\\memo.txt",
+      entries: null,
+      folder_entries: [],
+      folder_root: "C:\\work",
+      view_only: false,
+      is_binary: false,
+      byte_len: 1,
+      is_huge: false,
+      modified_at: null,
+      effective_extension: null,
+    } satisfies api.DocInfo;
+    vi.spyOn(api, "deleteEntry").mockResolvedValueOnce(deletedDocInfo);
+    vi.spyOn(api, "restoreDeletedEntry").mockResolvedValueOnce(deletedDocInfo);
+    let resolveSelect!: (info: api.DocInfo) => void;
+    vi.spyOn(api, "selectEntry").mockReturnValueOnce(new Promise((resolve) => { resolveSelect = resolve; }));
+
+    const privActions = actions as unknown as {
+      deleteEntries: (entries: Array<{ relPath: string; isDir: boolean }>) => Promise<void>;
+      undoFileOperation: () => Promise<void>;
+    };
+    await privActions.deleteEntries([{ relPath: "memo.txt", isDir: false }]);
+    const undoing = privActions.undoFileOperation();
+    await vi.waitFor(() => expect(resolveSelect).toBeDefined());
+
+    doc.current.folderRoot = "D:\\other";
+    resolveSelect(deletedDocInfo);
+    await undoing;
+
+    expect(doc.applyDocInfo).not.toHaveBeenCalled();
+  });
+
+  // Feature: フォルダ操作の非同期競合ガード
+  // Scenario: renameEntry の完了前にフォルダルートが切り替わった場合は新ルートへ改名結果を適用しない
+  // Given: renameEntry("old.txt", "new.txt") で api.renameEntry が未解決の状態
+  // When: folderRoot が別フォルダへ切り替わってから api.renameEntry が解決する
+  // Then: sidebar.setEntries や doc.applyRenamed は呼ばれない
+  it("Scenario: renameEntry の待機中にルートが変わった場合は結果を適用しない", async () => {
+    const { actions, doc, ports } = fixture();
+    doc.current.selectedRelPath = "old.txt";
+    let resolveRename!: (info: Awaited<ReturnType<typeof api.renameEntry>>) => void;
+    vi.spyOn(api, "renameEntry").mockReturnValueOnce(new Promise((resolve) => { resolveRename = resolve; }));
+
+    const renaming = actions.renameEntry("old.txt", "new.txt");
+    await vi.waitFor(() => expect(resolveRename).toBeDefined());
+
+    doc.current.folderRoot = "D:\\other";
+    resolveRename({
+      kind: "text",
+      line_count: 1,
+      enc: "utf8",
+      eol: "lf",
+      path: "C:\\work\\new.txt",
+      entries: null,
+      folder_entries: [],
+      folder_root: "C:\\work",
+      view_only: false,
+      is_binary: false,
+      byte_len: 1,
+      is_huge: false,
+      modified_at: null,
+      effective_extension: null,
+    });
+    await renaming;
+
+    expect(ports.sidebar.setEntries).not.toHaveBeenCalled();
+    expect(doc.applyRenamed).not.toHaveBeenCalled();
+  });
 });

@@ -155,6 +155,8 @@ export class Sidebar {
   private metadataRefreshAll = false;
   private showModified = getSetting("treeShowModified");
   private showSize = getSetting("treeShowSize");
+  private showModifiedInput!: HTMLInputElement;
+  private showSizeInput!: HTMLInputElement;
   private onFolderMetadata?: SidebarPorts["onFolderMetadata"];
   private onAutoFitChange?: SidebarPorts["onAutoFitChange"];
   private autoFit = getSetting("treeAutoFitWidth");
@@ -238,13 +240,11 @@ export class Sidebar {
       input.type = "checkbox";
       input.setAttribute("aria-label", label);
       input.checked = getSetting(key);
+      if (key === "treeShowModified") this.showModifiedInput = input;
+      else this.showSizeInput = input;
       input.addEventListener("change", () => {
-        this.metadataGeneration++;
         setSetting(key, input.checked);
-        this.showModified = getSetting("treeShowModified");
-        this.showSize = getSetting("treeShowSize");
-        this.refreshMetadata(this.showSize);
-        this.render();
+        this.applyMetadataDisplay(getSetting("treeShowModified"), getSetting("treeShowSize"));
       });
       wrapper.append(input, document.createTextNode(label));
       this.createActions.append(wrapper);
@@ -930,16 +930,58 @@ export class Sidebar {
     this.tree.classList.toggle("fv-auto-fit", this.autoFit);
   }
 
-  setAutoFit(enabled: boolean) {
+  private applyMetadataDisplay(showModified: boolean, showSize: boolean) {
+    this.metadataGeneration++;
+    this.showModified = showModified;
+    this.showSize = showSize;
+    this.showModifiedInput.checked = showModified;
+    this.showSizeInput.checked = showSize;
+    this.refreshMetadata(this.showSize);
+    this.render();
+  }
+
+  private applyAutoFit(enabled: boolean) {
     this.autoFit = enabled;
     this.autoFitInput.checked = enabled;
-    setSetting("treeAutoFitWidth", enabled);
     this.syncAutoFitClass();
     if (enabled) {
       this.tree.scrollLeft = 0;
       this.fitWidth();
     } else {
       this.onAutoFitChange?.(false, 0);
+    }
+  }
+
+  setAutoFit(enabled: boolean) {
+    setSetting("treeAutoFitWidth", enabled);
+    this.applyAutoFit(enabled);
+  }
+
+  syncDisplaySettings() {
+    const showModified = getSetting("treeShowModified");
+    const showSize = getSetting("treeShowSize");
+    const autoFit = getSetting("treeAutoFitWidth");
+    const metadataChanged = this.showModified !== showModified || this.showSize !== showSize;
+    const autoFitChanged = this.autoFit !== autoFit;
+    this.showModifiedInput.checked = showModified;
+    this.showSizeInput.checked = showSize;
+    this.autoFitInput.checked = autoFit;
+    if (autoFitChanged) {
+      this.autoFit = autoFit;
+      this.syncAutoFitClass();
+      if (autoFit) this.tree.scrollLeft = 0;
+    } else {
+      this.syncAutoFitClass();
+    }
+    if (metadataChanged) {
+      this.applyMetadataDisplay(showModified, showSize);
+    }
+    if (autoFitChanged) {
+      if (autoFit) {
+        if (!metadataChanged) this.fitWidth();
+      } else {
+        this.onAutoFitChange?.(false, 0);
+      }
     }
   }
 

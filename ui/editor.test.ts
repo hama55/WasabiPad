@@ -3756,3 +3756,133 @@ it("Scenario: drops stale replaceAll and image paste results after switching doc
     host.remove();
   }
 });
+
+// Feature: 非同期検索と編集操作の世代分離
+// Scenario: doFind の古い検索結果が null で返っても最新の lastFindMatch を消さない
+// Given: 1 回目の検索が未解決のまま 2 回目の検索が先にヒットして解決する
+// When: 遅れて 1 回目の検索が null で解決する
+// Then: 2 回目の検索結果 (lastFindMatch) が保持されたままになる
+it("Scenario: stale doFind null result does not clear newer lastFindMatch", async () => {
+  const { editor, doc, host } = mount("alpha beta");
+  try {
+    editor.open(1, false);
+    await settle();
+    const resolvers: Array<(res: { kind: "Found"; start: { line: number; col: number }; end: { line: number; col: number } } | { kind: "NotFound" }) => void> = [];
+    doc.client.findStep = () => new Promise((resolve) => { resolvers.push(resolve); });
+    const priv = editor as unknown as {
+      doFind: (pat: string, dir: 1 | -1, mc: boolean) => Promise<boolean>;
+      lastFindMatch: { pat: string; mc: boolean; start: { line: number; col: number }; end: { line: number; col: number } } | null;
+    };
+
+    const first = priv.doFind("alpha", 1, false);
+    const second = priv.doFind("beta", 1, false);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+
+    resolvers[1]({ kind: "Found", start: { line: 0, col: 6 }, end: { line: 0, col: 10 } });
+    await expect(second).resolves.toBe(true);
+    expect(priv.lastFindMatch?.pat).toBe("beta");
+
+    resolvers[0]({ kind: "NotFound" });
+    await expect(first).resolves.toBe(false);
+    expect(priv.lastFindMatch?.pat).toBe("beta");
+  } finally {
+    host.remove();
+  }
+});
+
+// Feature: 非同期ナビゲーション・カット・マルチカーソルの世代分離
+// Scenario: gotoEnd / copy(cut) / addCaretVert / renderAfterEdit / onGutterMouseDown の待機中に別文書へ切り替わったら旧結果を破棄する
+// Given: 各非同期 IPC (getLines / getRangeText / edit) が未解決の状態
+// When: 待機中に editor.open() で新しい文書へ切り替わってから旧 IPC が解決する
+// Then: 新文書のキャレット・選択・編集結果が旧文書のレスポンスで汚染されない
+it("Scenario: drops stale gotoEnd, cut, addCaretVert, renderAfterEdit, and gutter drag results after open()", async () => {
+  const { editor, doc, events, host } = mount("line0\nline1\nline2");
+  try {
+    editor.open(3, false);
+    await settle();
+
+    const priv = editor as unknown as {
+      gotoEnd: (extend: boolean) => Promise<void>;
+      copy: (cut: boolean) => Promise<void>;
+      addCaretVert: (delta: -1 | 1) => Promise<void>;
+      renderAfterEdit: () => Promise<void>;
+      secondaryCaretEls: HTMLElement[];
+      lineCache: { clear: () => void };
+    };
+
+    // 1. gotoEnd: stale lines() must not move caret after open()
+    const origLines = doc.client.lines;
+    priv.lineCache.clear();
+    let resolveLines: ((lines: string[]) => void) | undefined;
+    doc.client.lines = () => new Promise((resolve) => { resolveLines = resolve; });
+    const goingEnd = priv.gotoEnd(false);
+    await vi.waitFor(() => expect(resolveLines).toBeDefined());
+    doc.client.lines = origLines;
+    editor.open(1, false);
+    resolveLines!(["stale-end-line"]);
+    await goingEnd;
+    expect(editor.captureViewState().caret).toEqual({ line: 0, col: 0 });
+
+    // 2. copy(true) (cut): stale lines() must not edit the new document
+    editor.open(3, false);
+    await settle();
+    await editor.selectRange(0, 0, 5);
+    priv.lineCache.clear();
+    resolveLines = undefined;
+    doc.client.lines = () => new Promise((resolve) => { resolveLines = resolve; });
+    const editsBeforeCut = doc.calls.filter((c) => c.startsWith("edit(")).length;
+    const cutting = priv.copy(true);
+    await vi.waitFor(() => expect(resolveLines).toBeDefined());
+    doc.client.lines = origLines;
+    editor.open(1, false);
+    resolveLines!(["line0"]);
+    await cutting;
+    expect(doc.calls.filter((c) => c.startsWith("edit(")).length).toBe(editsBeforeCut);
+
+    // 3. addCaretVert: stale lines() must not add a second caret to the new document
+    editor.open(3, false);
+    await settle();
+    priv.lineCache.clear();
+    resolveLines = undefined;
+    doc.client.lines = () => new Promise((resolve) => { resolveLines = resolve; });
+    const addingCaret = priv.addCaretVert(1);
+    await vi.waitFor(() => expect(resolveLines).toBeDefined());
+    doc.client.lines = origLines;
+    editor.open(1, false);
+    resolveLines!(["line1"]);
+    await addingCaret;
+    expect(priv.secondaryCaretEls).toHaveLength(0);
+
+    // 4. renderAfterEdit: stale lines() must not fire onDocChange after open()
+    editor.open(3, false);
+    await settle();
+    const docChangesBefore = events.lineCount;
+    priv.lineCache.clear();
+    resolveLines = undefined;
+    doc.client.lines = () => new Promise((resolve) => { resolveLines = resolve; });
+    const rendering = priv.renderAfterEdit();
+    await vi.waitFor(() => expect(resolveLines).toBeDefined());
+    doc.client.lines = origLines;
+    editor.open(1, false);
+    resolveLines!(["stale"]);
+    await rendering;
+    expect(events.lineCount).toBe(docChangesBefore);
+
+    // 5. onGutterMouseDown: stale lines() must not select text in the new document
+    editor.open(3, false);
+    await settle();
+    priv.lineCache.clear();
+    resolveLines = undefined;
+    const gutter = host.querySelector<HTMLElement>(".ve-gutter")!;
+    doc.client.lines = () => new Promise((resolve) => { resolveLines = resolve; });
+    gutter.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientY: 10, bubbles: true }));
+    await vi.waitFor(() => expect(resolveLines).toBeDefined());
+    doc.client.lines = origLines;
+    editor.open(1, false);
+    resolveLines!(["line0"]);
+    await settle();
+    expect(editor.captureViewState().caret).toEqual({ line: 0, col: 0 });
+  } finally {
+    host.remove();
+  }
+});

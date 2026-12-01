@@ -225,7 +225,7 @@ export function createOfficePreviewController(
   // Excel navigation bridge for cross-sheet / cross-chunk search jumps
   let excelNavigator: {
     getActiveSheetIndex: () => number;
-    ensureCellVisible: (sheetIndex: number, row: number, col: number) => Promise<void>;
+    ensureCellVisible: (sheetIndex: number, row: number, col: number) => Promise<boolean>;
   } | null = null;
 
   // Search state
@@ -388,15 +388,17 @@ export function createOfficePreviewController(
       );
       renderResultRows();
     }
+    const jumpGen = searchGeneration;
     const match = searchMatches[normalized];
     if (match.target.kind === "excelCell" && excelNavigator) {
-      await excelNavigator.ensureCellVisible(
+      const visible = await excelNavigator.ensureCellVisible(
         match.target.sheetIndex,
         match.target.row,
         match.target.col,
       );
+      if (!visible) return;
     }
-    if (disposed) return;
+    if (disposed || jumpGen !== searchGeneration || activeMatchIndex !== normalized) return;
     reapplyHighlights(true);
   };
 
@@ -995,6 +997,8 @@ export function createOfficePreviewController(
     let currentColStart = workbook.initialSheet.colStart;
     let currentColCount = workbook.initialSheet.colCount;
     let currentTotalRows = workbook.initialSheet.totalRows;
+    let chunkGeneration = 0;
+    let pendingSheetIndex: number | null = null;
     const colWidthsBySheet = new Map<number, Map<number, number>>();
 
     const getSheetColMap = (sheetIdx: number) => {
@@ -1217,7 +1221,9 @@ export function createOfficePreviewController(
       reapplyHighlights(false);
     };
 
-    const loadChunk = async (sheetIndex: number, rowStart: number, colStart: number) => {
+    const loadChunk = async (sheetIndex: number, rowStart: number, colStart: number): Promise<boolean> => {
+      const chunkGen = ++chunkGeneration;
+      pendingSheetIndex = sheetIndex;
       try {
         const next = await ports.readSheetRange(
           sessionId,
@@ -1227,24 +1233,32 @@ export function createOfficePreviewController(
           Math.max(0, colStart),
           EXCEL_PAGE_COLS,
         );
-        if (disposed || generation !== loadGeneration || activeSessionId !== sessionId) return;
+        if (disposed || generation !== loadGeneration || activeSessionId !== sessionId || chunkGen !== chunkGeneration) {
+          return false;
+        }
+        pendingSheetIndex = null;
         renderChunk(next);
         gridWrap.scrollTop = 0;
+        return true;
       } catch (error) {
-        if (disposed || generation !== loadGeneration) return;
+        if (disposed || generation !== loadGeneration || activeSessionId !== sessionId || chunkGen !== chunkGeneration) {
+          return false;
+        }
+        pendingSheetIndex = null;
         renderError(error instanceof Error ? error.message : String(error));
+        return false;
       }
     };
 
     excelNavigator = {
       getActiveSheetIndex: () => currentSheetIndex,
-      ensureCellVisible: async (sheetIndex: number, row: number, col: number) => {
+      ensureCellVisible: async (sheetIndex: number, row: number, col: number): Promise<boolean> => {
         const inRow = row >= currentRowStart && row < currentRowStart + Math.max(1, currentRowCount);
         const inCol = col >= currentColStart && col < currentColStart + Math.max(1, currentColCount);
-        if (sheetIndex === currentSheetIndex && inRow && inCol) return;
+        if (pendingSheetIndex === null && sheetIndex === currentSheetIndex && inRow && inCol) return true;
         const nextRowStart = Math.floor(row / EXCEL_PAGE_ROWS) * EXCEL_PAGE_ROWS;
         const nextColStart = Math.floor(col / EXCEL_PAGE_COLS) * EXCEL_PAGE_COLS;
-        await loadChunk(sheetIndex, nextRowStart, nextColStart);
+        return loadChunk(sheetIndex, nextRowStart, nextColStart);
       },
     };
 
@@ -1257,8 +1271,15 @@ export function createOfficePreviewController(
       btn.setAttribute("role", "tab");
       btn.textContent = `${sheet.name}${sheetVisibilitySuffix(sheet.visibility)}`;
       btn.addEventListener("click", () => {
-        if (sheet.index === currentSheetIndex) return;
-        void loadChunk(sheet.index, 0, 0).then(() => {
+        if (sheet.index === currentSheetIndex) {
+          if (pendingSheetIndex !== null && pendingSheetIndex !== sheet.index) {
+            chunkGeneration += 1;
+            pendingSheetIndex = null;
+          }
+          return;
+        }
+        void loadChunk(sheet.index, 0, 0).then((applied) => {
+          if (!applied) return;
           if (excelScope === "activeSheet" && findBarEl && !findBarEl.hidden && findInputEl?.value) {
             void runSearch(false);
           }
