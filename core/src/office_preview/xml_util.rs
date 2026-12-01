@@ -8,6 +8,13 @@ use super::OfficeError;
 pub(crate) const MAX_OFFICE_XML_DEPTH: usize = 256;
 pub(crate) const OFFICE_PARSE_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub(crate) fn check_xml_depth(depth: usize) -> Result<(), OfficeError> {
+    if depth > MAX_OFFICE_XML_DEPTH {
+        return Err(OfficeError::InvalidPackage);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ParseDeadline {
     started: Instant,

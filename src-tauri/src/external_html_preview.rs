@@ -38,6 +38,11 @@ impl ExternalHtmlPreviews {
         if !entry_path.is_absolute() {
             return Err("External HTML preview entry path must be absolute".into());
         }
+        let entry_meta = std::fs::symlink_metadata(&entry_path)
+            .map_err(|error| format!("External HTML preview entry could not be resolved: {error}"))?;
+        if crate::external_preview_runner::is_symlink_or_reparse_point(&entry_meta) {
+            return Err("External HTML preview entry cannot be a symbolic link".into());
+        }
         let canonical_entry = entry_path
             .canonicalize()
             .map_err(|error| format!("External HTML preview entry could not be resolved: {error}"))?;
@@ -96,7 +101,11 @@ impl ExternalHtmlPreviews {
                 .ok()?;
             let path = scoped_asset(&preview.root, &decoded)?;
             let file = std::fs::File::open(&path).ok()?;
-            let len = file.metadata().ok()?.len();
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let len = meta.len();
             if len > MAX_EXTERNAL_ASSET_BYTES {
                 return None;
             }
@@ -125,6 +134,7 @@ impl ExternalHtmlPreviews {
                 .header("Content-Type", mime)
                 .header("Content-Length", len.to_string())
                 .header("Content-Security-Policy", csp)
+                .header("Referrer-Policy", "no-referrer")
                 .header("X-Content-Type-Options", "nosniff")
                 .header("Cache-Control", "no-store");
             if request
@@ -148,17 +158,25 @@ fn scoped_asset(root: &Path, relative: &str) -> Option<PathBuf> {
         return None;
     }
     let relative_path = Path::new(relative);
+    let mut current = root.to_path_buf();
     let mut has_component = false;
     for component in relative_path.components() {
         match component {
-            Component::Normal(_) => has_component = true,
+            Component::Normal(segment) => {
+                has_component = true;
+                current.push(segment);
+                let meta = std::fs::symlink_metadata(&current).ok()?;
+                if crate::external_preview_runner::is_symlink_or_reparse_point(&meta) {
+                    return None;
+                }
+            }
             _ => return None,
         }
     }
     if !has_component {
         return None;
     }
-    let path = root.join(relative_path).canonicalize().ok()?;
+    let path = current.canonicalize().ok()?;
     (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
@@ -356,6 +374,63 @@ mod tests {
         previews.clear();
         assert_eq!(previews.serve(req(id2)).status(), 404);
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Feature: 外部 HTML プレビュー配信のシンボリックリンク・ジャンクション遮断
+    // Scenario: ルート配下のジャンクション経由アセットを 404 拒否し Referrer-Policy: no-referrer を付与する
+    // Given: 登録済みプレビューフォルダ配下に assets とそれを指すジャンクション linked_in がある
+    // When: index.html と linked_in/player.js を serve で要求する
+    // Then: index.html は 200 かつ Referrer-Policy: no-referrer を返し、linked_in/player.js は 404 で拒否される
+    #[test]
+    fn rejects_symlink_and_junction_entries_and_assets_and_sets_referrer_policy() {
+        let dir = unique_dir("junction");
+        let assets = dir.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let entry = dir.join("index.html");
+        std::fs::write(&entry, "<!doctype html><p>ok</p>").unwrap();
+        std::fs::write(assets.join("player.js"), "console.log(1)").unwrap();
+
+        let linked_in = dir.join("linked_in");
+        let junction_created = {
+            #[cfg(windows)]
+            {
+                std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&linked_in)
+                    .arg(&assets)
+                    .status()
+                    .map(|status| status.success())
+                    .unwrap_or(false)
+            }
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&assets, &linked_in).is_ok()
+            }
+        };
+
+        let previews = ExternalHtmlPreviews::default();
+        let id = "835b41d8-d3a4-40af-979c-e9feb50e9ee3";
+        previews.register(id.into(), entry, "main".into()).unwrap();
+
+        let req = |path: &str| {
+            Request::builder()
+                .uri(format!("/{id}/{path}"))
+                .body(Vec::new())
+                .unwrap()
+        };
+        let html = previews.serve(req("index.html"));
+        assert_eq!(html.status(), 200);
+        assert_eq!(
+            html.headers()
+                .get("Referrer-Policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        if junction_created {
+            assert_eq!(previews.serve(req("linked_in/player.js")).status(), 404);
+            let _ = std::fs::remove_dir(&linked_in);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

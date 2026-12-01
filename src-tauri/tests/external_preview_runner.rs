@@ -1157,3 +1157,88 @@ fn validates_saved_preview_boundaries() {
     fs::write(saved_dir.join("index.html"), "<html>ok</html>").unwrap();
     assert!(saved_output(&input_path, ExternalPreviewFormat::Html).unwrap().is_some());
 }
+
+// Feature: 同フォルダ外部プレビューのシンボリックリンク・リパースポイント拒否
+// Scenario: 同フォルダHTML候補のジャンクション・シンボリックリンクおよび親フォルダ外参照を拒否する
+// Given: dir/score.abc と別フォルダ outside/secret.html、および通常ファイル dir/score.html
+// When: リパースポイントまたは通常ファイルに対して existing_output を呼ぶ
+// Then: ジャンクション・シンボリックリンクは None、正規の同フォルダ通常ファイルのみ Some を返す
+#[test]
+fn existing_output_rejects_junction_and_symlink_outputs() {
+    let directory = TestDirectory::new();
+    let dir = directory.path().join("dir");
+    let outside = directory.path().join("outside");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let input = dir.join("score.abc");
+    fs::write(&input, "X:1").unwrap();
+    let secret = outside.join("secret.html");
+    fs::write(&secret, "<html>secret</html>").unwrap();
+
+    // 1) 同名のディレクトリジャンクション（非特権 Windows でも検証可能な環境で実施）
+    let sibling_html = dir.join("score.html");
+    let junction_created = {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&sibling_html)
+                .arg(&outside)
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &sibling_html).is_ok()
+        }
+    };
+    if junction_created {
+        assert!(existing_output(&input, ExternalPreviewFormat::Html).is_none());
+        let _ = fs::remove_dir(&sibling_html);
+    }
+
+    // 2) 同名のファイルシンボリックリンク（権限あり環境 / Unix で実施）
+    let symlink_created = {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(&secret, &sibling_html).is_ok()
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, &sibling_html).is_ok()
+        }
+    };
+    if symlink_created {
+        assert!(existing_output(&input, ExternalPreviewFormat::Html).is_none());
+        let _ = fs::remove_file(&sibling_html);
+    }
+
+    // 3) 入力ファイル自体が別フォルダを指す symlink の場合、見かけ上の兄弟ファイルも拒否
+    let link_dir = directory.path().join("link_dir");
+    fs::create_dir_all(&link_dir).unwrap();
+    let link_input = link_dir.join("score.abc");
+    fs::write(link_dir.join("score.html"), "<html>sibling-in-other-dir</html>").unwrap();
+    let input_symlink_created = {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(&input, &link_input).is_ok()
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&input, &link_input).is_ok()
+        }
+    };
+    if input_symlink_created {
+        assert!(existing_output(&link_input, ExternalPreviewFormat::Html).is_none());
+        let _ = fs::remove_file(&link_input);
+    }
+
+    // 4) 正規の同フォルダ通常ファイルのみ許可
+    fs::write(&sibling_html, "<html>ok</html>").unwrap();
+    assert_eq!(
+        existing_output(&input, ExternalPreviewFormat::Html),
+        Some(sibling_html)
+    );
+}

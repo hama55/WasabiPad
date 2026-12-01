@@ -159,7 +159,7 @@ pub(crate) fn parse_powerpoint(
     pkg: &mut OfficeZipPackage,
     root_rels: &HashMap<String, RelTarget>,
     deadline: &ParseDeadline,
-) -> Result<(OfficePowerPointPresentation, HashMap<String, Vec<u8>>, Vec<String>), OfficeError> {
+) -> Result<super::ParsedMediaDoc<OfficePowerPointPresentation>, OfficeError> {
     let pres_path = find_rel_target(root_rels, "/officeDocument", "ppt/presentation.xml");
 
     let pres_rels = pkg.read_rels(&pres_path, deadline)?;
@@ -197,15 +197,15 @@ pub(crate) fn parse_powerpoint(
         slides.push(slide);
     }
 
-    Ok((
-        OfficePowerPointPresentation {
+    Ok(super::ParsedMediaDoc {
+        content: OfficePowerPointPresentation {
             slide_width_emu,
             slide_height_emu,
             slides,
         },
-        ctx.media,
-        Vec::new(),
-    ))
+        media: ctx.media,
+        warnings: Vec::new(),
+    })
 }
 
 fn parse_presentation_meta(
@@ -1451,10 +1451,11 @@ fn parse_notes_slide(bytes: &[u8], deadline: &ParseDeadline) -> Result<Vec<Strin
             }
             Ok(Event::Empty(ref e)) => {
                 let qname = e.name();
-                if in_sp && local_name(qname.as_ref()) == b"ph" {
-                    if attr_value(e, &reader, b"type").as_deref() == Some("body") {
-                        is_body_shape = true;
-                    }
+                if in_sp
+                    && local_name(qname.as_ref()) == b"ph"
+                    && attr_value(e, &reader, b"type").as_deref() == Some("body")
+                {
+                    is_body_shape = true;
                 }
             }
             Ok(Event::Text(ref e)) if in_t => {

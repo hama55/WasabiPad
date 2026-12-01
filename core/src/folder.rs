@@ -1,7 +1,7 @@
 // フォルダ直下の列挙と並び順。文書の状態には触らない (パスと名前だけの世界)。
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(crate) fn split_archive_entry_path(path: &str) -> Option<(&str, &str)> {
     path.split_once(crate::protocol::ARCHIVE_ENTRY_SEPARATOR)
@@ -66,10 +66,6 @@ pub fn is_lazy_archive_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(crate::protocol::is_archive_extension)
-}
-
-pub fn join_relative(root: &Path, relative: &str) -> PathBuf {
-    root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
 // 指定ディレクトリ (rel_dir が空文字ならルート) の直下だけを列挙する。

@@ -299,28 +299,42 @@ pub fn parse(bytes: &[u8]) -> Option<Vec<Entry>> {
 }
 
 #[cfg(test)]
-pub(crate) fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+fn build_zip_with_method(entries: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let mut cd = Vec::new();
+    let method: u16 = if deflate { 8 } else { 0 };
     for (name, data) in entries {
         let loff = out.len() as u32;
         let crc = 0u32; // 検証しないので 0 で可
+        let compressed;
+        let payload: &[u8] = if deflate {
+            compressed = miniz_oxide::deflate::compress_to_vec(data, 1);
+            &compressed
+        } else {
+            data
+        };
+        let comp_len = payload.len() as u32;
+        let uncomp_len = data.len() as u32;
         // local header
         out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
-        out.extend_from_slice(&[20, 0, 0, 0x08, 0, 0, 0, 0, 0, 0]); // ver,flags(utf8),method0,time,date
+        out.extend_from_slice(&[20, 0, 0, 0x08]); // ver, flags(utf8)
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0]); // time, date
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&comp_len.to_le_bytes());
+        out.extend_from_slice(&uncomp_len.to_le_bytes());
         out.extend_from_slice(&(name.len() as u16).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
+        out.extend_from_slice(payload);
         // central dir entry
         cd.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
-        cd.extend_from_slice(&[20, 0, 20, 0, 0, 0x08, 0, 0, 0, 0, 0, 0]);
+        cd.extend_from_slice(&[20, 0, 20, 0, 0, 0x08]);
+        cd.extend_from_slice(&method.to_le_bytes());
+        cd.extend_from_slice(&[0, 0, 0, 0]);
         cd.extend_from_slice(&crc.to_le_bytes());
-        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&comp_len.to_le_bytes());
+        cd.extend_from_slice(&uncomp_len.to_le_bytes());
         cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
         cd.extend_from_slice(&[0u8; 12]); // xlen,clen,disk,int_attr,ext_attr
         cd.extend_from_slice(&loff.to_le_bytes());
@@ -337,6 +351,16 @@ pub(crate) fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     out.extend_from_slice(&cd_off.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out
+}
+
+#[cfg(test)]
+pub(crate) fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    build_zip_with_method(entries, false)
+}
+
+#[cfg(test)]
+pub(crate) fn build_deflated_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    build_zip_with_method(entries, true)
 }
 
 #[cfg(test)]

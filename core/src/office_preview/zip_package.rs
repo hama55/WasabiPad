@@ -50,15 +50,20 @@ impl OfficeZipPackage {
         })
     }
 
-    pub(crate) fn read_entry(
-        &mut self,
+    pub(crate) fn decompressed_total(&self) -> usize {
+        self.decompressed_total
+    }
+
+    pub(crate) fn read_entry_with_budget(
+        &self,
         path: &str,
         max_entry_bytes: usize,
+        budget: &mut usize,
     ) -> Result<Vec<u8>, OfficeError> {
         let norm = normalize_zip_path(path).ok_or(OfficeError::InvalidPath)?;
         let key = norm.to_ascii_lowercase();
         let meta = self.entries.get(&key).ok_or(OfficeError::EntryNotFound)?;
-        let remaining = MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES.saturating_sub(self.decompressed_total);
+        let remaining = MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES.saturating_sub(*budget);
         let limit = max_entry_bytes.min(remaining);
         if limit == 0 {
             return Err(OfficeError::TooLarge);
@@ -71,7 +76,18 @@ impl OfficeZipPackage {
                 OfficeError::InvalidPackage
             }
         })?;
-        self.decompressed_total = self.decompressed_total.saturating_add(data.len());
+        *budget = budget.saturating_add(data.len());
+        Ok(data)
+    }
+
+    pub(crate) fn read_entry(
+        &mut self,
+        path: &str,
+        max_entry_bytes: usize,
+    ) -> Result<Vec<u8>, OfficeError> {
+        let mut budget = self.decompressed_total;
+        let data = self.read_entry_with_budget(path, max_entry_bytes, &mut budget)?;
+        self.decompressed_total = budget;
         Ok(data)
     }
 
@@ -364,7 +380,7 @@ mod tests {
         let deadline = ParseDeadline::start();
         let map = pkg.read_rels("word/document.xml", &deadline).unwrap();
         assert!(!map.contains_key("rId1"));
-        assert_eq!(map.get("rId2").unwrap().external, true);
+        assert!(map.get("rId2").unwrap().external);
         assert_eq!(map.get("rId3").unwrap().target, "word/media/image1.png");
 
         assert!(matches!(

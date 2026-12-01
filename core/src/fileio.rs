@@ -253,20 +253,15 @@ pub fn is_archive_handle(file: &File) -> bool {
 }
 
 // 実ファイル1つを開く。フォルダの展開は doc.rs (Doc::open) の責務。
+#[cfg(test)]
 pub fn open_buffer(path: &Path) -> io::Result<Opened> {
     open_buffer_impl(path, MMAP_THRESHOLD)
 }
 
 // threshold はテスト用に注入可能 (0 で非空ファイルを強制 mmap)。
+#[cfg(test)]
 pub(crate) fn open_buffer_impl(path: &Path, threshold: u64) -> io::Result<Opened> {
     open_buffer_impl_with_progress(path, path, threshold, None)
-}
-
-pub fn open_buffer_with_progress(
-    path: &Path,
-    progress: &mut LoadProgress<'_>,
-) -> io::Result<Opened> {
-    open_buffer_impl_with_progress(path, path, MMAP_THRESHOLD, Some(progress))
 }
 
 pub(crate) fn open_buffer_with_classification(
@@ -436,10 +431,12 @@ fn decode_with_binary_state(
     Ok((text, enc, is_binary))
 }
 
+#[cfg(test)]
 pub fn open_buffer_as(path: &Path, requested: Encoding) -> io::Result<Opened> {
     open_buffer_as_with_progress(path, requested, None)
 }
 
+#[cfg(test)]
 pub fn open_buffer_as_with_progress(
     path: &Path,
     requested: Encoding,

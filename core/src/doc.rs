@@ -39,6 +39,29 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_DELETE_BACKUP: AtomicU64 = AtomicU64::new(0);
 
+fn canonicalize_or_existing_ancestor(path: &Path) -> io::Result<Option<PathBuf>> {
+    match path.canonicalize() {
+        Ok(canonical) => Ok(Some(canonical)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut cursor = path.parent();
+            while let Some(ancestor) = cursor {
+                if ancestor.as_os_str().is_empty() {
+                    return Ok(None);
+                }
+                match ancestor.canonicalize() {
+                    Ok(canonical) => return Ok(Some(canonical)),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        cursor = ancestor.parent();
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn is_delete_target_affected(
     current_path: Option<&Path>,
     canonical_target: &Path,
@@ -46,7 +69,9 @@ fn is_delete_target_affected(
     let Some(path) = current_path else {
         return Ok(false);
     };
-    let current = path.canonicalize()?;
+    let Some(current) = canonicalize_or_existing_ancestor(path)? else {
+        return Ok(false);
+    };
     Ok(current == canonical_target || current.starts_with(canonical_target))
 }
 
@@ -418,13 +443,6 @@ fn restore_target_and_mapping(
     };
     let file = fileio::open_exclusive(path).or_else(|_| std::fs::File::open(path))?;
     buf.restore_mapping(file)
-}
-
-fn relative_entry_path(root: &Path, entry: &Path) -> io::Result<String> {
-    entry
-        .strip_prefix(root)
-        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
-        .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "フォルダの外の項目です"))
 }
 
 fn buffer_lines(buf: &TextBuffer) -> Vec<String> {
@@ -1497,7 +1515,8 @@ impl Doc {
     }
 
     fn is_view_only(&self) -> bool {
-        self.is_binary
+        !self.buf.has_mapping()
+            || self.is_binary
             || self
                 .source
                 .is_view_only_with_extension(self.effective_open_as().and_then(OpenAs::extension))
@@ -3313,6 +3332,22 @@ impl Doc {
     // 保存。tempへ全量書出し後、排他とmmapを短時間だけ解放して差し替え、即座に再取得する。
     // 保存先が外部で変更されていた場合は本体を上書きせず、退避ファイルへ保存して知らせる。
     pub fn save(&mut self, path: &Path, enc: Encoding, eol: Eol) -> io::Result<SaveOutcome> {
+        self.save_with_reloader(path, enc, eol, |target, classified, encoding| {
+            fileio::open_buffer_as_with_classification(target, classified, encoding, None)
+                .or_else(|_| fileio::open_buffer_with_classification(target, classified, None))
+        })
+    }
+
+    fn save_with_reloader<F>(
+        &mut self,
+        path: &Path,
+        enc: Encoding,
+        eol: Eol,
+        reload: F,
+    ) -> io::Result<SaveOutcome>
+    where
+        F: FnOnce(&Path, &Path, Encoding) -> io::Result<fileio::Opened>,
+    {
         self.clear_replace_progress();
         // 7z のエントリ表示中に書庫自身のパスへ保存 = エントリの書き戻し。
         // 別パスへの保存 (名前を付けて保存) は通常ファイルとして下へ流す。
@@ -3322,7 +3357,7 @@ impl Doc {
             ..
         } = &self.source.target
         {
-            if archive_path == path {
+            if equivalent_existing_path(archive_path, path) {
                 let (archive_path, entry) = (archive_path.clone(), entry.clone());
                 return self.save_archive_entry(&archive_path, &entry, enc, eol);
             }
@@ -3333,7 +3368,10 @@ impl Doc {
                 "閲覧専用文書は保存できません",
             ));
         }
-        let same_target = self.source.path() == Some(path);
+        let same_target = self
+            .source
+            .path()
+            .is_some_and(|current| equivalent_existing_path(current, path));
         if same_target {
             if let Some(stored) = self.source.stamp() {
                 match fileio::stamp(path) {
@@ -3389,24 +3427,25 @@ impl Doc {
             self.buf = old_buf;
             return Err(failure.into_error());
         }
-        let o = match fileio::open_buffer_as(path, enc).or_else(|_| fileio::open_buffer(path)) {
+        let next_open_as = if same_target { self.open_as } else { None };
+        let classified = classification_path(path, next_open_as);
+        let o = match reload(path, &classified, enc) {
             Ok(opened) => opened,
             Err(error) => {
-                if released_old_mapping {
-                    let restored = fileio::open_exclusive(path)
-                        .or_else(|_| std::fs::File::open(path))
-                        .and_then(|file| old_buf.restore_mapping(file));
-                    if restored.is_err() {
-                        self.buf = old_buf;
-                        return Err(error);
-                    }
-                }
+                // commit は成功済みのため、更新後ファイルへ旧 old_buf を restore_mapping してはならない。
+                // released_old_mapping == true の場合は未マップのまま保持し、!has_mapping() で閲覧専用化して
+                // 誤編集・空上書きを防ぎつつ reload_from_disk による復帰を可能にする。
                 self.buf = old_buf;
                 self.enc = enc;
                 self.eol = eol;
+                self.open_as = next_open_as;
+                self.entry_open_as = None;
                 self.merge_base = (!self.buf.is_huge()
                     && !self.is_binary
-                    && !is_binary_image_with_extension(path, self.open_as.and_then(OpenAs::extension)))
+                    && !is_binary_image_with_extension(
+                        path,
+                        next_open_as.and_then(OpenAs::extension),
+                    ))
                     .then(|| buffer_lines(&self.buf));
                 let stamp = match fileio::stamp(path) {
                     Ok(stamp) => Some(stamp),
@@ -3422,24 +3461,27 @@ impl Doc {
                     root: workspace_root,
                     ..DocumentSource::file(path.to_path_buf(), None, stamp)
                 };
-                if !same_target {
-                    self.open_as = None;
-                }
-                self.entry_open_as = None;
-                let modified_at = fileio::modified_at_from_stamp_or_path(
-                    self.source.stamp(),
-                    Some(path),
-                );
+                let modified_at =
+                    fileio::modified_at_from_stamp_or_path(self.source.stamp(), Some(path));
                 self.pending_merge = None;
-                self.undo.break_coalescing();
+                if released_old_mapping {
+                    self.undo.clear();
+                } else {
+                    self.undo.break_coalescing();
+                }
+                let warning = if released_old_mapping {
+                    format!("保存は完了しましたが、保存後の文書再読込に失敗しました。再度開き直してください: {error}")
+                } else {
+                    format!("保存後の文書再読込に失敗しました: {error}")
+                };
                 return Ok(SaveOutcome::SavedWithWarning {
-                    warning: format!("保存後の文書再読込に失敗しました: {error}"),
+                    warning,
                     modified_at,
                 });
             }
         };
         let modified_at = fileio::modified_at_from_stamp_or_path(o.stamp, Some(path));
-        let is_binary = opened_is_binary(&o, path, self.open_as);
+        let is_binary = opened_is_binary(&o, path, next_open_as);
         let merge_base = if o.stamp.is_some() && !is_binary {
             Some(buffer_lines(&o.buf))
         } else {
@@ -3454,9 +3496,7 @@ impl Doc {
             root: workspace_root,
             ..DocumentSource::file(path.to_path_buf(), o.source_file, o.stamp)
         };
-        if !same_target {
-            self.open_as = None;
-        }
+        self.open_as = next_open_as;
         self.entry_open_as = None;
         self.merge_base = merge_base;
         self.pending_merge = None;
@@ -6125,20 +6165,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Feature: 参照切れ文書に対する影響判定
+    // Scenario: 開いている文書が存在しない場合、無関係ファイルは false・実在親フォルダは true を返す
+    // Given: 実在フォルダ sub 内の存在しないパス sub/missing.txt と、別の実在ファイル other.txt
+    // When: is_delete_target_affected を canonical(other.txt) と canonical(sub) に対して呼ぶ
+    // Then: other.txt に対しては Ok(false)、親フォルダ sub に対しては Ok(true) を返す
     #[test]
-    fn delete_target_check_reports_missing_current_path() {
-        // Given: 開いている文書の現在パスがすでに存在しない
-        // When: 削除対象への影響判定を行う
-        // Then: 正規化失敗を呼び出し元へ返す
-        let missing = std::env::temp_dir().join(format!(
-            "wasabipad_delete_missing_current_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&missing);
+    fn delete_target_check_handles_missing_current_path_with_ancestor_check() {
+        let root = sevenz_root("delete-missing-current-ancestor");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let other = root.join("other.txt");
+        std::fs::write(&other, "ok").unwrap();
+        let missing = sub.join("missing.txt");
 
-        let error = is_delete_target_affected(Some(&missing), Path::new("target"))
-            .expect_err("存在しない現在パスは黙って無関係扱いしない");
-        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(!is_delete_target_affected(Some(&missing), &other.canonicalize().unwrap()).unwrap());
+        assert!(is_delete_target_affected(Some(&missing), &sub.canonicalize().unwrap()).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // Feature: ファイル項目のごみ箱移動
@@ -7295,5 +7338,209 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&ws);
         let _ = std::fs::remove_dir_all(&ext);
+    }
+
+    // Feature: 形式指定で開いた文書の保存後再読込
+    // Scenario: .docx や .mp4 を txt として開いて編集・保存してもバイナリ化や本文消失しない
+    // Given: プレーンテキスト "hello" を含む report.docx と clip.mp4 がある
+    // When: それぞれ Doc::open_as(&path, OpenAs::Txt) で開き、"!" を追記して Doc::save で上書き保存する
+    // Then: SaveOutcome::Saved を返し、本文 "hello!"・is_binary=false・view_only=false・effective_extension=Some("txt") を維持して再編集できる
+    #[test]
+    fn saving_office_or_video_extension_opened_as_txt_preserves_open_as_and_text() {
+        let root = sevenz_root("save-open-as-txt");
+        for name in ["report.docx", "clip.mp4"] {
+            let path = root.join(name);
+            std::fs::write(&path, "hello").unwrap();
+
+            let mut d = Doc::open_as(&path, OpenAs::Txt).unwrap();
+            assert_eq!(d.lines(0, 1), vec!["hello"]);
+            d.edit(pos(0, 5), pos(0, 5), pos(0, 5), "!", false).unwrap();
+
+            let outcome = d
+                .save(&path, Encoding::Utf8 { bom: false }, Eol::Lf)
+                .unwrap();
+            assert!(matches!(outcome, SaveOutcome::Saved { .. }));
+            let info = d.info(path.to_string_lossy().into_owned()).unwrap();
+            assert_eq!(d.lines(0, 1), vec!["hello!"]);
+            assert!(!info.is_binary);
+            assert!(!info.view_only);
+            assert_eq!(info.effective_extension.as_deref(), Some("txt"));
+            assert!(d.edit(pos(0, 6), pos(0, 6), pos(0, 6), "?", false).is_some());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: 形式指定で開いた文書の別名保存
+    // Scenario: OpenAs::Txt で開いた文書を別パスの .png へ別名保存すると open_as が解除され整合する
+    // Given: プレーンテキストを含む a.png を OpenAs::Txt で開いている
+    // When: 別パス b.png へ Doc::save する
+    // Then: SaveOutcome::Saved を返し、b.png に対して effective_extension=None・is_binary=true・view_only=true と整合する
+    #[test]
+    fn save_as_from_open_as_txt_to_image_extension_clears_open_as_consistently() {
+        let root = sevenz_root("save-as-clear-open-as");
+        let a = root.join("a.png");
+        let b = root.join("b.png");
+        std::fs::write(&a, "plain text").unwrap();
+
+        let mut d = Doc::open_as(&a, OpenAs::Txt).unwrap();
+        let outcome = d
+            .save(&b, Encoding::Utf8 { bom: false }, Eol::Lf)
+            .unwrap();
+        assert!(matches!(outcome, SaveOutcome::Saved { .. }));
+        let info = d.info(b.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(info.effective_extension, None);
+        assert!(info.is_binary);
+        assert!(info.view_only);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: Windows パス大小文字差異での同一ファイル保存判定
+    // Scenario: 大小文字違いの同一ファイル保存では外部変更競合検知・HugeBuf解放が働き、未存在の別名保存は新規保存になる
+    // Given: 小ファイル memo.txt（外部書換済み）、HugeBuf ファイル big.txt、未存在パス new_copy.txt
+    // When: 大文字パス MEMO.TXT / BIG.TXT と未存在 new_copy.txt へ Doc::save する
+    // Then: MEMO.TXT は SaveOutcome::Conflict、BIG.TXT は SaveOutcome::Saved で上書き、new_copy.txt は新規作成される
+    #[cfg(windows)]
+    #[test]
+    fn save_treats_case_different_windows_path_as_same_target_for_conflict_and_huge_and_new_save() {
+        let root = sevenz_root("save-windows-case");
+
+        // 1) 外部変更競合検知
+        let memo = root.join("memo.txt");
+        std::fs::write(&memo, "orig").unwrap();
+        let mut d1 = Doc::open(&memo).unwrap();
+        d1.edit(pos(0, 4), pos(0, 4), pos(0, 4), "-mine", false).unwrap();
+        std::fs::write(&memo, "external-change-longer").unwrap();
+        let upper_memo = root.join("MEMO.TXT");
+        let outcome = d1
+            .save(&upper_memo, Encoding::Utf8 { bom: false }, Eol::Lf)
+            .unwrap();
+        assert!(matches!(outcome, SaveOutcome::Conflict { .. }));
+        assert_eq!(std::fs::read_to_string(&memo).unwrap(), "external-change-longer");
+
+        // 2) HugeBuf の同一ファイル上書き（mmap/排他ハンドル解放）
+        let big = root.join("big.txt");
+        std::fs::write(&big, "line1\nline2\n").unwrap();
+        let mut d2 = open_huge_doc_for_test(Some(root.clone()), &big);
+        d2.edit(pos(0, 0), pos(0, 5), pos(0, 0), "saved", false).unwrap();
+        let upper_big = root.join("BIG.TXT");
+        let outcome2 = d2
+            .save(&upper_big, Encoding::Utf8 { bom: false }, Eol::Lf)
+            .unwrap();
+        assert!(matches!(outcome2, SaveOutcome::Saved { .. }));
+        assert_eq!(std::fs::read_to_string(&big).unwrap(), "saved\nline2\n");
+
+        // 3) 未存在パスへの別名保存は新規保存
+        let new_copy = root.join("new_copy.txt");
+        let outcome3 = d2
+            .save(&new_copy, Encoding::Utf8 { bom: false }, Eol::Lf)
+            .unwrap();
+        assert!(matches!(outcome3, SaveOutcome::Saved { .. }));
+        assert_eq!(std::fs::read_to_string(&new_copy).unwrap(), "saved\nline2\n");
+
+        drop(d1);
+        drop(d2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: 参照切れ文書選択中の他ファイル操作
+    // Scenario: 選択中文書が外部削除された状態でも別ファイルの改名・移動・削除が成功する
+    // Given: ワークスペース内で deleted.txt を開いた後に外部削除し、other.txt と dest/ がある
+    // When: other.txt を改名・移動・削除する
+    // Then: 3 操作すべて成功し、選択中文書の本文と表示パスが維持される
+    #[test]
+    fn dangling_open_document_does_not_block_operations_on_other_files() {
+        let root = sevenz_root("dangling-other-ops");
+        std::fs::create_dir_all(root.join("dest")).unwrap();
+        let deleted = root.join("deleted.txt");
+        std::fs::write(&deleted, "kept buffer").unwrap();
+        std::fs::write(root.join("other.txt"), "other").unwrap();
+
+        let mut d = Doc::open(&root).unwrap();
+        d.select_entry("deleted.txt").unwrap().unwrap();
+        std::fs::remove_file(&deleted).unwrap();
+
+        d.rename_entry("other.txt", "renamed.txt").unwrap();
+        d.move_entry("renamed.txt", "dest").unwrap();
+        d.delete_entry_without_backup("dest/renamed.txt").unwrap();
+
+        assert_eq!(d.lines(0, 1), vec!["kept buffer"]);
+        assert_eq!(d.path(), Some(deleted.as_path()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: 参照切れ文書の親フォルダ操作整合性
+    // Scenario: 参照切れ文書の親フォルダを改名・移動・削除すると選択中文書のパス追従・切離しが行われる
+    // Given: ワークスペース内で sub/deleted.txt を開いた後に外部削除し、親フォルダ sub と dest/ が実在する
+    // When: sub を sub2 へ改名し、sub2 を dest へ移動し、最後に dest/sub2 を削除する
+    // Then: 改名・移動後に d.path() が追従し、削除後は d.path() が None になって本文は保持される
+    #[test]
+    fn dangling_open_document_keeps_parent_folder_rename_move_delete_consistency() {
+        let root = sevenz_root("dangling-parent-ops");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(root.join("dest")).unwrap();
+        let deleted = sub.join("deleted.txt");
+        std::fs::write(&deleted, "still in memory").unwrap();
+
+        let mut d = Doc::open(&root).unwrap();
+        d.select_entry("sub/deleted.txt").unwrap().unwrap();
+        std::fs::remove_file(&deleted).unwrap();
+
+        d.rename_entry("sub", "sub2").unwrap();
+        assert_eq!(d.path(), Some(root.join("sub2").join("deleted.txt").as_path()));
+
+        d.move_entry("sub2", "dest").unwrap();
+        assert_eq!(
+            d.path(),
+            Some(root.join("dest").join("sub2").join("deleted.txt").as_path())
+        );
+
+        d.delete_entry_without_backup("dest/sub2").unwrap();
+        assert_eq!(d.path(), None);
+        assert_eq!(d.lines(0, 1), vec!["still in memory"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: 巨大ファイル保存後の再読込失敗フォールバック
+    // Scenario: commit 成功後に再読込が失敗しても新ファイルへ旧 HugeBuf を再マップせず安全に警告返却する
+    // Given: threshold=0 で開いた HugeBuf 文書 ("line1\nline2\n") の 1 行目を同じバイト長と別バイト長へ編集している
+    // When: commit 成功後に再読込が PermissionDenied で失敗する条件で保存する
+    // Then: SavedWithWarning を返し、has_mapping()==false・view_only==true となり誤編集・空上書きを防ぎつつ reload_from_disk() で復帰できる
+    #[test]
+    fn huge_save_reload_failure_after_commit_never_restores_old_mapping_and_stays_safe() {
+        let root = sevenz_root("huge-save-reload-fail");
+        for (name, replacement, expected_disk) in [
+            ("same_len.txt", "LINE1", "LINE1\nline2\n"),
+            ("diff_len.txt", "LONGER_LINE1", "LONGER_LINE1\nline2\n"),
+        ] {
+            let path = root.join(name);
+            std::fs::write(&path, "line1\nline2\n").unwrap();
+
+            let mut d = open_huge_doc_for_test(Some(root.clone()), &path);
+            d.edit(pos(0, 0), pos(0, 5), pos(0, 0), replacement, false)
+                .unwrap();
+            let outcome = d
+                .save_with_reloader(&path, Encoding::Utf8 { bom: false }, Eol::Lf, |_, _, _| {
+                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+                })
+                .unwrap();
+
+            assert!(matches!(outcome, SaveOutcome::SavedWithWarning { .. }));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected_disk);
+            assert!(!d.buf.has_mapping());
+            assert!(d.info(path.to_string_lossy().into_owned()).unwrap().view_only);
+            assert!(d.edit(pos(0, 0), pos(0, 0), pos(0, 0), "x", false).is_none());
+            assert_eq!(
+                d.save(&path, Encoding::Utf8 { bom: false }, Eol::Lf)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+
+            let reloaded = d.reload_from_disk().unwrap();
+            assert!(!reloaded.view_only);
+            assert_eq!(d.lines(0, 2), vec![replacement, "line2"]);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

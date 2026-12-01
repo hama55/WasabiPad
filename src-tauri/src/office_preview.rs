@@ -27,6 +27,15 @@ pub(crate) struct OfficeSessionStore {
     next_id: AtomicU64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OfficeSheetRangeRequest {
+    pub(crate) sheet_index: usize,
+    pub(crate) row_start: usize,
+    pub(crate) row_count: usize,
+    pub(crate) col_start: usize,
+    pub(crate) col_count: usize,
+}
+
 impl OfficeSessionStore {
     pub(crate) fn insert(&self, owner_label: String, doc: ParsedOfficeDocument) -> OfficePreview {
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -83,19 +92,21 @@ impl OfficeSessionStore {
         &self,
         caller_label: &str,
         session_id: &str,
-        sheet_index: usize,
-        row_start: usize,
-        row_count: usize,
-        col_start: usize,
-        col_count: usize,
+        range: OfficeSheetRangeRequest,
     ) -> Result<OfficeExcelSheetChunk, String> {
         self.with_session(
             caller_label,
             session_id,
             "Officeプレビューセッションが見つかりません。再読み込みしてください",
             |doc| {
-                doc.read_sheet_range(sheet_index, row_start, row_count, col_start, col_count)
-                    .map_err(|e| e.to_string())
+                doc.read_sheet_range(
+                    range.sheet_index,
+                    range.row_start,
+                    range.row_count,
+                    range.col_start,
+                    range.col_count,
+                )
+                .map_err(|e| e.to_string())
             },
         )
     }
@@ -238,5 +249,33 @@ mod tests {
         }
         assert!(store.read_media("main", &ids[0], "none").unwrap_err().contains("セッション"));
         assert!(store.read_media("main", ids.last().unwrap(), "none").unwrap_err().contains("画像"));
+    }
+
+    // Feature: Office シート範囲読取リクエストとウィンドウ認可
+    // Scenario: 別ビューアウィンドウからのシート範囲読取を拒否し所有ウィンドウは委譲する
+    // Given: main が所有する Office セッションと OfficeSheetRangeRequest
+    // When: viewer-2 と main から read_sheet_range を呼ぶ
+    // Then: viewer-2 は認可エラーで拒否され、main は認可を通過して文書読取へ委譲される
+    #[test]
+    fn read_sheet_range_enforces_owner_authorization_with_range_request() {
+        let store = OfficeSessionStore::default();
+        let preview = store.insert("main".to_string(), dummy_doc(HashMap::new()));
+        let range = OfficeSheetRangeRequest {
+            sheet_index: 0,
+            row_start: 0,
+            row_count: 10,
+            col_start: 0,
+            col_count: 5,
+        };
+
+        let other_err = store
+            .read_sheet_range("viewer-2", &preview.session_id, range)
+            .unwrap_err();
+        assert!(other_err.contains("他のビューア"));
+
+        let owner_err = store
+            .read_sheet_range("main", &preview.session_id, range)
+            .unwrap_err();
+        assert!(!owner_err.contains("他のビューア"));
     }
 }

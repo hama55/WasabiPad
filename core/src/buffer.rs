@@ -65,7 +65,6 @@ impl TextBuffer {
         matches!(self.store, Store::Huge(_))
     }
 
-    #[cfg(test)]
     pub(crate) fn has_mapping(&self) -> bool {
         match &self.store {
             Store::Small(_) => true,

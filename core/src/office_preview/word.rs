@@ -3,7 +3,7 @@ use quick_xml::Reader;
 use std::collections::HashMap;
 
 use super::xml_util::{
-    attr_rel_id, attr_value, decode_xml_bytes, local_name, resolve_general_ref,
+    attr_rel_id, attr_value, check_xml_depth, decode_xml_bytes, local_name, resolve_general_ref,
     sanitize_external_url, text_content, ParseDeadline, MAX_OFFICE_XML_DEPTH,
 };
 use super::zip_package::{find_rel_target, load_media_block, OfficeZipPackage, RelTarget};
@@ -49,20 +49,20 @@ pub(crate) fn parse_word(
     pkg: &mut OfficeZipPackage,
     root_rels: &HashMap<String, RelTarget>,
     deadline: &ParseDeadline,
-) -> Result<(OfficeWordDocument, HashMap<String, Vec<u8>>, Vec<String>), OfficeError> {
+) -> Result<super::ParsedMediaDoc<OfficeWordDocument>, OfficeError> {
     let doc_path = find_rel_target(root_rels, "/officeDocument", "word/document.xml");
 
     let doc_rels = pkg.read_rels(&doc_path, deadline)?;
     let heading_styles = parse_styles(pkg, &doc_rels, deadline)?;
-    let (num_to_abstract, abstract_level_ordered) = parse_numbering(pkg, &doc_rels, deadline)?;
+    let numbering = parse_numbering(pkg, &doc_rels, deadline)?;
 
     let doc_bytes = pkg.read_entry(&doc_path, MAX_OFFICE_XML_ENTRY_BYTES)?;
     let mut ctx = WordContext {
         pkg,
         deadline,
         heading_styles,
-        num_to_abstract,
-        abstract_level_ordered,
+        num_to_abstract: numbering.num_to_abstract,
+        abstract_level_ordered: numbering.abstract_level_ordered,
         media: HashMap::new(),
         media_id_by_path: HashMap::new(),
         warnings: Vec::new(),
@@ -87,16 +87,16 @@ pub(crate) fn parse_word(
         &mut ctx,
     )?;
 
-    Ok((
-        OfficeWordDocument {
+    Ok(super::ParsedMediaDoc {
+        content: OfficeWordDocument {
             page_layout,
             blocks,
             footnotes,
             endnotes,
         },
-        ctx.media,
-        ctx.warnings,
-    ))
+        media: ctx.media,
+        warnings: ctx.warnings,
+    })
 }
 
 fn twips_to_px(raw: Option<String>, default_px: u32) -> u32 {
@@ -316,14 +316,20 @@ fn heading_level_from_name(name: &str) -> Option<u8> {
     None
 }
 
+#[derive(Default)]
+struct WordNumbering {
+    num_to_abstract: HashMap<String, String>,
+    abstract_level_ordered: HashMap<(String, u8), bool>,
+}
+
 fn parse_numbering(
     pkg: &mut OfficeZipPackage,
     doc_rels: &HashMap<String, RelTarget>,
     deadline: &ParseDeadline,
-) -> Result<(HashMap<String, String>, HashMap<(String, u8), bool>), OfficeError> {
+) -> Result<WordNumbering, OfficeError> {
     let path = find_rel_target(doc_rels, "/numbering", "word/numbering.xml");
     let Some(bytes) = pkg.read_entry_optional(&path, MAX_OFFICE_XML_ENTRY_BYTES)? else {
-        return Ok((HashMap::new(), HashMap::new()));
+        return Ok(WordNumbering::default());
     };
     let xml = decode_xml_bytes(&bytes);
     let mut reader = Reader::from_str(xml.as_ref());
@@ -375,7 +381,10 @@ fn parse_numbering(
         }
         buf.clear();
     }
-    Ok((num_to_abstract, abstract_level_ordered))
+    Ok(WordNumbering {
+        num_to_abstract,
+        abstract_level_ordered,
+    })
 }
 
 fn record_num_fmt(
@@ -894,6 +903,14 @@ enum VMerge {
     Continue,
 }
 
+// Word 本体の列上限は 63、HTML5 仕様の colspan 上限は 1000。
+const MAX_WORD_TABLE_GRID_SPAN: u32 = 1000;
+const MAX_WORD_TABLE_COLS: usize = 1000;
+
+fn clamp_word_grid_span(val: u32) -> u32 {
+    val.clamp(1, MAX_WORD_TABLE_GRID_SPAN)
+}
+
 struct RawCell {
     blocks: Vec<OfficeBlock>,
     colspan: u32,
@@ -906,6 +923,7 @@ fn parse_table(
     ctx: &mut WordContext<'_>,
     base_depth: usize,
 ) -> Result<Option<OfficeBlock>, OfficeError> {
+    check_xml_depth(base_depth)?;
     let mut buf = Vec::new();
     let mut raw_rows: Vec<(bool, Vec<RawCell>)> = Vec::new();
     let mut depth = 0usize;
@@ -914,6 +932,7 @@ fn parse_table(
         ctx.deadline.check()?;
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
+                check_xml_depth(base_depth.saturating_add(depth).saturating_add(1))?;
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 if depth == 0 && name == b"tr" {
@@ -945,11 +964,16 @@ fn parse_table(
     let mut active_vmerge: HashMap<usize, (usize, usize)> = HashMap::new();
 
     for (is_header, raw_cells) in raw_rows {
+        ctx.deadline.check()?;
         let row_idx = rows.len();
         let mut cells = Vec::new();
         let mut col = 0usize;
         for raw in raw_cells {
-            let span = raw.colspan.max(1) as usize;
+            ctx.deadline.check()?;
+            let span_u32 = clamp_word_grid_span(raw.colspan);
+            let span = span_u32 as usize;
+            let col_end = col.saturating_add(span);
+            let vmerge_end = col_end.min(MAX_WORD_TABLE_COLS);
             match raw.vmerge {
                 VMerge::Continue => {
                     if let Some(&(origin_row, origin_cell)) = active_vmerge.get(&col) {
@@ -965,27 +989,29 @@ fn parse_table(
                     let cell_idx = cells.len();
                     cells.push(OfficeTableCell {
                         blocks: raw.blocks,
-                        colspan: raw.colspan.max(1),
+                        colspan: span_u32,
                         rowspan: 1,
                         is_header,
                     });
-                    for c in col..col + span {
+                    for c in col..vmerge_end {
                         active_vmerge.insert(c, (row_idx, cell_idx));
                     }
                 }
                 VMerge::None => {
-                    for c in col..col + span {
-                        active_vmerge.remove(&c);
+                    if !active_vmerge.is_empty() {
+                        for c in col..vmerge_end {
+                            active_vmerge.remove(&c);
+                        }
                     }
                     cells.push(OfficeTableCell {
                         blocks: raw.blocks,
-                        colspan: raw.colspan.max(1),
+                        colspan: span_u32,
                         rowspan: 1,
                         is_header,
                     });
                 }
             }
-            col += span;
+            col = col_end;
         }
         rows.push(OfficeTableRow { cells, is_header });
     }
@@ -999,6 +1025,7 @@ fn parse_table_row(
     ctx: &mut WordContext<'_>,
     base_depth: usize,
 ) -> Result<(bool, Vec<RawCell>), OfficeError> {
+    check_xml_depth(base_depth)?;
     let mut buf = Vec::new();
     let mut is_header = false;
     let mut cells = Vec::new();
@@ -1008,6 +1035,7 @@ fn parse_table_row(
         ctx.deadline.check()?;
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
+                check_xml_depth(base_depth.saturating_add(depth).saturating_add(1))?;
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 if depth == 0 && name == b"tc" {
@@ -1045,6 +1073,7 @@ fn parse_table_cell(
     ctx: &mut WordContext<'_>,
     base_depth: usize,
 ) -> Result<RawCell, OfficeError> {
+    check_xml_depth(base_depth)?;
     let mut buf = Vec::new();
     let mut colspan = 1u32;
     let mut vmerge = VMerge::None;
@@ -1056,6 +1085,7 @@ fn parse_table_cell(
         ctx.deadline.check()?;
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
+                check_xml_depth(base_depth.saturating_add(depth).saturating_add(1))?;
                 let name = local_name(e.name().as_ref()).to_vec();
                 if depth == 0 && name == b"p" {
                     blocks.extend(parse_paragraph(reader, rels, ctx, base_depth + 1)?);
@@ -1075,7 +1105,7 @@ fn parse_table_cell(
             Ok(Event::Empty(ref e)) => {
                 if in_tcpr {
                     let qname = e.name();
-                let name = local_name(qname.as_ref());
+                    let name = local_name(qname.as_ref());
                     apply_cell_prop(e, reader, name, &mut colspan, &mut vmerge);
                 }
             }
@@ -1113,7 +1143,7 @@ fn apply_cell_prop(
 ) {
     if name == b"gridSpan" {
         if let Some(val) = attr_value(e, reader, b"val").and_then(|v| v.parse::<u32>().ok()) {
-            *colspan = val.max(1);
+            *colspan = clamp_word_grid_span(val);
         }
     } else if name == b"vMerge" {
         *vmerge = match attr_value(e, reader, b"val").as_deref() {
@@ -1263,5 +1293,98 @@ mod tests {
         assert_eq!(combined, "本文新文言");
         assert!(matches!(&document.blocks[1], OfficeBlock::Unsupported { label } if label.contains("fig.emf")));
         assert!(matches!(&document.blocks[2], OfficeBlock::Unsupported { label } if label.contains("グラフ")));
+    }
+
+    // Feature: Word ネスト表の XML 深度上限防御
+    // Scenario: footnotes.xml 内の MAX_OFFICE_XML_DEPTH を超えるネスト表を含む docx を拒否する
+    // Given: extract_word_page_layout を通らない word/footnotes.xml に <w:tbl><w:tr><w:tc> を 100 段ネスト（XML 深度 > 256、内部に <w:p> なし）した .docx
+    // When: parse_office_document(&zip, OfficeKind::Word) を実行する
+    // Then: スタックオーバーフローせず Err(OfficeError::InvalidPackage) を返す
+    #[test]
+    fn word_rejects_excessively_nested_tables_exceeding_xml_depth() {
+        let document = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#;
+        let mut footnotes = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1">"#,
+        );
+        for _ in 0..100 {
+            footnotes.push_str("<w:tbl><w:tr><w:tc>");
+        }
+        for _ in 0..100 {
+            footnotes.push_str("</w:tc></w:tr></w:tbl>");
+        }
+        footnotes.push_str("</w:footnote></w:footnotes>");
+
+        let zip = build_stored_zip(&[
+            ("word/document.xml", document),
+            ("word/footnotes.xml", footnotes.as_bytes()),
+        ]);
+        let err = parse_office_document(&zip, OfficeKind::Word).err();
+        assert!(matches!(err, Some(OfficeError::InvalidPackage)));
+    }
+
+    // Feature: Word ネスト表の XML 深度上限防御
+    // Scenario: 上限以内の通常の 2 段ネスト表は正常に構造化パースする
+    // Given: 外側セルの中に内側 <w:tbl> とテキスト "内側セル" を含む .docx
+    // When: parse_office_document(&zip, OfficeKind::Word) を実行する
+    // Then: Ok を返し、外側表セルの blocks 内に内側 OfficeBlock::Table と "内側セル" が含まれる
+    #[test]
+    fn word_parses_valid_nested_table_within_depth_limit() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:tbl><w:tr><w:tc>
+      <w:tbl><w:tr><w:tc><w:p><w:r><w:t>内側セル</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    </w:tc></w:tr></w:tbl>
+  </w:body>
+</w:document>"#;
+        let zip = build_stored_zip(&[("word/document.xml", xml.as_bytes())]);
+        let parsed = parse_office_document(&zip, OfficeKind::Word).unwrap();
+        let OfficeContent::Word { document } = &parsed.initial_content else {
+            panic!("expected Word content");
+        };
+        let OfficeBlock::Table { rows } = &document.blocks[0] else {
+            panic!("expected outer table");
+        };
+        let OfficeBlock::Table { rows: inner_rows } = &rows[0].cells[0].blocks[0] else {
+            panic!("expected inner table");
+        };
+        assert!(matches!(
+            &inner_rows[0].cells[0].blocks[0],
+            OfficeBlock::Paragraph { runs } if runs[0].text == "内側セル"
+        ));
+    }
+
+    // Feature: Word 表の異常 gridSpan に対する OOM・CPU DoS 防御
+    // Scenario: 上限を超える gridSpan と vMerge restart/none を含む表を安全に上限丸めする
+    // Given: 1 行目に巨大 gridSpan + vMerge="restart"、2 行目に巨大 gridSpan (vMerge なし) を持つ .docx
+    // When: parse_office_document(&zip, OfficeKind::Word) を実行する
+    // Then: OOM・ハングせず Ok を返し、各セルの colspan が MAX_WORD_TABLE_GRID_SPAN (1000) に丸められる
+    #[test]
+    fn word_clamps_extreme_grid_span_without_oom_or_hang() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:tcPr><w:gridSpan w:val="4294967295"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:tcPr><w:gridSpan w:val="4294967295"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"#;
+        let zip = build_stored_zip(&[("word/document.xml", xml.as_bytes())]);
+        let parsed = parse_office_document(&zip, OfficeKind::Word).unwrap();
+        let OfficeContent::Word { document } = &parsed.initial_content else {
+            panic!("expected Word content");
+        };
+        let OfficeBlock::Table { rows } = &document.blocks[0] else {
+            panic!("expected table");
+        };
+        assert_eq!(rows[0].cells[0].colspan, 1000);
+        assert_eq!(rows[1].cells[0].colspan, 1000);
+        assert_eq!(rows[0].cells[0].rowspan, 1);
     }
 }

@@ -91,4 +91,72 @@ describe("Feature: release preconditions", () => {
       "run:push origin v1.9.4",
     ]);
   });
+
+  // Feature: release Rust verification gate
+  // Scenario: runs cargo test and clippy after build and before git diff/commit/tag/push
+  // Given: 作業ツリーがクリーンで有効なブランチにおりローカル・リモート共にタグが存在しない
+  // When: リリーススクリプトを実行する
+  // Then: npm run build の後かつ git diff/add/commit/tag/push の前に cargo test と cargo clippy -D warnings を順に実行する
+  it("Scenario: runs cargo test and clippy after build and before git commit/tag/push", () => {
+    const calls = [];
+    const output = vi.fn((_cmd, args) => (args[0] === "branch" ? "main" : ""));
+    const run = vi.fn((cmd, args) => {
+      calls.push([cmd, args]);
+    });
+
+    runRelease("1.9.4", {
+      run,
+      output,
+      workspaceVersion: () => "1.9.3",
+      setWorkspaceVersion: vi.fn(),
+    });
+
+    const buildIndex = calls.findIndex(([, args]) => args.join(" ") === "run build");
+    const cargoTestIndex = calls.findIndex(
+      ([cmd, args]) => cmd === "cargo" && args.join(" ") === "test --workspace --locked",
+    );
+    const cargoClippyIndex = calls.findIndex(
+      ([cmd, args]) =>
+        cmd === "cargo"
+        && args.join(" ") === "clippy --workspace --all-targets --locked -- -D warnings",
+    );
+    const diffCheckIndex = calls.findIndex(
+      ([cmd, args]) => cmd === "git" && args.join(" ") === "diff --check",
+    );
+
+    expect(buildIndex).toBeGreaterThanOrEqual(0);
+    expect(cargoTestIndex).toBeGreaterThan(buildIndex);
+    expect(cargoClippyIndex).toBeGreaterThan(cargoTestIndex);
+    expect(diffCheckIndex).toBeGreaterThan(cargoClippyIndex);
+  });
+
+  // Feature: release Rust verification gate
+  // Scenario: aborts before git commit, tag, and push when cargo clippy fails
+  // Given: cargo clippy がエラーを返す状態
+  // When: リリーススクリプトを実行する
+  // Then: 例外で中断し、git add / commit / tag / push は一度も呼ばれない
+  it("Scenario: aborts before git commit, tag, and push when cargo clippy fails", () => {
+    const calls = [];
+    const output = vi.fn((_cmd, args) => (args[0] === "branch" ? "main" : ""));
+    const run = vi.fn((cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "cargo" && args[0] === "clippy") {
+        throw new Error("clippy failed");
+      }
+    });
+
+    expect(() =>
+      runRelease("1.9.4", {
+        run,
+        output,
+        workspaceVersion: () => "1.9.3",
+        setWorkspaceVersion: vi.fn(),
+      }),
+    ).toThrow("clippy failed");
+
+    const mutatingGit = calls.filter(
+      ([cmd, args]) => cmd === "git" && ["add", "commit", "tag", "push"].includes(args[0]),
+    );
+    expect(mutatingGit).toEqual([]);
+  });
 });

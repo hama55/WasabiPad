@@ -57,13 +57,41 @@ struct ExcelStyles {
     cell_xfs: Vec<CellStyleInfo>,
 }
 
+pub(crate) const MAX_EXCEL_ROWS: usize = 1_048_576;
+pub(crate) const MAX_EXCEL_COLS: usize = 16_384;
+
+fn resolve_row_index(raw: Option<String>, fallback: usize) -> Result<usize, OfficeError> {
+    if let Some(val) = raw {
+        let n = val.parse::<usize>().map_err(|_| OfficeError::InvalidPackage)?;
+        if n == 0 || n > MAX_EXCEL_ROWS {
+            return Err(OfficeError::InvalidPackage);
+        }
+        Ok(n - 1)
+    } else if fallback >= MAX_EXCEL_ROWS {
+        Err(OfficeError::InvalidPackage)
+    } else {
+        Ok(fallback)
+    }
+}
+
+fn resolve_col_index(raw: Option<String>, fallback: usize) -> Result<usize, OfficeError> {
+    if let Some(cell_ref) = raw {
+        let (_, col) = parse_cell_ref(&cell_ref).ok_or(OfficeError::InvalidPackage)?;
+        Ok(col)
+    } else if fallback >= MAX_EXCEL_COLS {
+        Err(OfficeError::InvalidPackage)
+    } else {
+        Ok(fallback)
+    }
+}
+
 pub(crate) struct ExcelParsedState {
     sheets: Vec<ExcelSheetMeta>,
     sheet_paths: Vec<Option<String>>,
     shared_strings: Vec<String>,
     styles: ExcelStyles,
     date1904: bool,
-    zip_bytes: Vec<u8>,
+    pkg: OfficeZipPackage,
 }
 
 impl ExcelParsedState {
@@ -71,10 +99,15 @@ impl ExcelParsedState {
         &self.sheets
     }
 
+    pub(crate) fn initial_decompressed_bytes(&self) -> usize {
+        self.pkg.decompressed_total()
+    }
+
     pub(crate) fn visit_sheet_cells<F>(
         &self,
         sheet_index: usize,
         deadline: &ParseDeadline,
+        decompressed_budget: &mut usize,
         mut on_cell: F,
     ) -> Result<(), OfficeError>
     where
@@ -83,8 +116,11 @@ impl ExcelParsedState {
         let Some(sheet_path) = self.sheet_paths.get(sheet_index).and_then(|p| p.as_deref()) else {
             return Ok(());
         };
-        let mut pkg = OfficeZipPackage::open(&self.zip_bytes)?;
-        let raw = pkg.read_entry(sheet_path, MAX_OFFICE_SHEET_XML_BYTES)?;
+        let raw = self.pkg.read_entry_with_budget(
+            sheet_path,
+            MAX_OFFICE_SHEET_XML_BYTES,
+            decompressed_budget,
+        )?;
         let xml = decode_xml_bytes(&raw);
         let mut reader = Reader::from_str(xml.as_ref());
         let mut buf = Vec::new();
@@ -117,18 +153,14 @@ impl ExcelParsedState {
                     match name {
                         b"row" => {
                             in_row = true;
-                            current_row_idx = attr_value(e, &reader, b"r")
-                                .and_then(|v| v.parse::<usize>().ok())
-                                .and_then(|n| n.checked_sub(1))
-                                .unwrap_or(current_row_idx);
+                            current_row_idx =
+                                resolve_row_index(attr_value(e, &reader, b"r"), current_row_idx)?;
                             next_col_idx = 0;
                         }
                         b"c" if in_row => {
                             in_c = true;
-                            let parsed_ref =
-                                attr_value(e, &reader, b"r").and_then(|r| parse_cell_ref(&r));
-                            c_col = parsed_ref.map(|(_, col)| col).unwrap_or(next_col_idx);
-                            next_col_idx = c_col + 1;
+                            c_col = resolve_col_index(attr_value(e, &reader, b"r"), next_col_idx)?;
+                            next_col_idx = c_col.saturating_add(1);
                             c_type = attr_value(e, &reader, b"t").unwrap_or_default();
                             c_style_idx = attr_value(e, &reader, b"s").and_then(|v| v.parse().ok());
                             c_val.clear();
@@ -145,11 +177,18 @@ impl ExcelParsedState {
                     }
                 }
                 Ok(Event::Empty(ref e)) => {
-                    if in_row && local_name(e.name().as_ref()) == b"c" {
-                        let parsed_ref =
-                            attr_value(e, &reader, b"r").and_then(|r| parse_cell_ref(&r));
-                        let col = parsed_ref.map(|(_, col)| col).unwrap_or(next_col_idx);
-                        next_col_idx = col + 1;
+                    let qname = e.name();
+                    let name = local_name(qname.as_ref());
+                    match name {
+                        b"row" => {
+                            let r = resolve_row_index(attr_value(e, &reader, b"r"), current_row_idx)?;
+                            current_row_idx = r.saturating_add(1);
+                        }
+                        b"c" if in_row => {
+                            let col = resolve_col_index(attr_value(e, &reader, b"r"), next_col_idx)?;
+                            next_col_idx = col.saturating_add(1);
+                        }
+                        _ => {}
                     }
                 }
                 Ok(Event::Text(ref e)) => {
@@ -207,7 +246,7 @@ impl ExcelParsedState {
                         }
                         b"row" if in_row => {
                             in_row = false;
-                            current_row_idx += 1;
+                            current_row_idx = current_row_idx.saturating_add(1);
                         }
                         _ => {}
                     }
@@ -252,8 +291,12 @@ impl ExcelParsedState {
             });
         };
         let deadline = ParseDeadline::start();
-        let mut pkg = OfficeZipPackage::open(&self.zip_bytes)?;
-        let raw = pkg.read_entry(sheet_path, MAX_OFFICE_SHEET_XML_BYTES)?;
+        let mut budget = self.pkg.decompressed_total();
+        let raw = self.pkg.read_entry_with_budget(
+            sheet_path,
+            MAX_OFFICE_SHEET_XML_BYTES,
+            &mut budget,
+        )?;
         parse_worksheet_chunk(
             &raw,
             sheet_index,
@@ -270,8 +313,7 @@ impl ExcelParsedState {
 }
 
 pub(crate) fn parse_excel(
-    raw_bytes: &[u8],
-    pkg: &mut OfficeZipPackage,
+    mut pkg: OfficeZipPackage,
     root_rels: &HashMap<String, RelTarget>,
     deadline: &ParseDeadline,
 ) -> Result<(OfficeExcelWorkbook, ExcelParsedState, Vec<String>), OfficeError> {
@@ -279,9 +321,13 @@ pub(crate) fn parse_excel(
 
     let wb_rels = pkg.read_rels(&wb_path, deadline)?;
     let wb_bytes = pkg.read_entry(&wb_path, MAX_OFFICE_XML_ENTRY_BYTES)?;
-    let (sheets, sheet_paths, date1904) = parse_workbook_meta(&wb_bytes, &wb_rels, deadline)?;
-    let shared_strings = parse_shared_strings(pkg, &wb_rels, deadline)?;
-    let styles = parse_styles(pkg, &wb_rels, deadline)?;
+    let WorkbookMeta {
+        sheets,
+        sheet_paths,
+        date1904,
+    } = parse_workbook_meta(&wb_bytes, &wb_rels, deadline)?;
+    let shared_strings = parse_shared_strings(&mut pkg, &wb_rels, deadline)?;
+    let styles = parse_styles(&mut pkg, &wb_rels, deadline)?;
 
     let state = ExcelParsedState {
         sheets: sheets.clone(),
@@ -289,7 +335,7 @@ pub(crate) fn parse_excel(
         shared_strings,
         styles,
         date1904,
-        zip_bytes: raw_bytes.to_vec(),
+        pkg,
     };
 
     let initial_sheet = if sheets.is_empty() {
@@ -322,11 +368,17 @@ pub(crate) fn parse_excel(
     ))
 }
 
+struct WorkbookMeta {
+    sheets: Vec<ExcelSheetMeta>,
+    sheet_paths: Vec<Option<String>>,
+    date1904: bool,
+}
+
 fn parse_workbook_meta(
     bytes: &[u8],
     wb_rels: &HashMap<String, RelTarget>,
     deadline: &ParseDeadline,
-) -> Result<(Vec<ExcelSheetMeta>, Vec<Option<String>>, bool), OfficeError> {
+) -> Result<WorkbookMeta, OfficeError> {
     let xml = decode_xml_bytes(bytes);
     let mut reader = Reader::from_str(xml.as_ref());
     let mut buf = Vec::new();
@@ -371,7 +423,11 @@ fn parse_workbook_meta(
         }
         buf.clear();
     }
-    Ok((sheets, paths, date1904))
+    Ok(WorkbookMeta {
+        sheets,
+        sheet_paths: paths,
+        date1904,
+    })
 }
 
 fn parse_shared_strings(
@@ -656,22 +712,18 @@ fn parse_worksheet_chunk(
                 match name {
                     b"row" => {
                         in_row = true;
-                        let r = attr_value(e, &reader, b"r")
-                            .and_then(|v| v.parse::<usize>().ok())
-                            .and_then(|n| n.checked_sub(1))
-                            .unwrap_or(current_row_idx);
+                        let r = resolve_row_index(attr_value(e, &reader, b"r"), current_row_idx)?;
                         current_row_idx = r;
-                        total_rows = total_rows.max(r + 1);
+                        total_rows = total_rows.max(r.saturating_add(1));
                         row_in_window = r >= row_start && r < row_end;
                         current_row_cells.clear();
                         next_col_idx = 0;
                     }
                     b"c" if in_row => {
                         in_c = true;
-                        let parsed_ref = attr_value(e, &reader, b"r").and_then(|r| parse_cell_ref(&r));
-                        c_col = parsed_ref.map(|(_, col)| col).unwrap_or(next_col_idx);
-                        next_col_idx = c_col + 1;
-                        total_cols = total_cols.max(c_col + 1);
+                        c_col = resolve_col_index(attr_value(e, &reader, b"r"), next_col_idx)?;
+                        next_col_idx = c_col.saturating_add(1);
+                        total_cols = total_cols.max(c_col.saturating_add(1));
                         c_type = attr_value(e, &reader, b"t").unwrap_or_default();
                         c_style_idx = attr_value(e, &reader, b"s").and_then(|v| v.parse().ok());
                         c_val.clear();
@@ -722,7 +774,7 @@ fn parse_worksheet_chunk(
                                     };
                                     col_width_ranges.push(ColWidthRange {
                                         min_col: min_1 - 1,
-                                        max_col: (max_1 - 1).min(16_384),
+                                        max_col: (max_1 - 1).min(MAX_EXCEL_COLS - 1),
                                         width_px,
                                     });
                                 }
@@ -731,17 +783,21 @@ fn parse_worksheet_chunk(
                     }
                     b"mergeCell" => {
                         if let Some(range) = attr_value(e, &reader, b"ref").and_then(|r| parse_merge_range(&r)) {
-                            total_rows = total_rows.max(range.end_row + 1);
-                            total_cols = total_cols.max(range.end_col + 1);
+                            total_rows = total_rows.max(range.end_row.saturating_add(1));
+                            total_cols = total_cols.max(range.end_col.saturating_add(1));
                             merges.push(range);
                         }
                     }
                     b"drawing" | b"legacyDrawing" => has_drawing = true,
+                    b"row" => {
+                        let r = resolve_row_index(attr_value(e, &reader, b"r"), current_row_idx)?;
+                        total_rows = total_rows.max(r.saturating_add(1));
+                        current_row_idx = r.saturating_add(1);
+                    }
                     b"c" if in_row => {
-                        let parsed_ref = attr_value(e, &reader, b"r").and_then(|r| parse_cell_ref(&r));
-                        let col = parsed_ref.map(|(_, col)| col).unwrap_or(next_col_idx);
-                        next_col_idx = col + 1;
-                        total_cols = total_cols.max(col + 1);
+                        let col = resolve_col_index(attr_value(e, &reader, b"r"), next_col_idx)?;
+                        next_col_idx = col.saturating_add(1);
+                        total_cols = total_cols.max(col.saturating_add(1));
                     }
                     _ => {}
                 }
@@ -811,7 +867,7 @@ fn parse_worksheet_chunk(
                                 cells: std::mem::take(&mut current_row_cells),
                             });
                         }
-                        current_row_idx += 1;
+                        current_row_idx = current_row_idx.saturating_add(1);
                     }
                     _ => {}
                 }
@@ -832,7 +888,7 @@ fn parse_worksheet_chunk(
     let out_col_count = col_count.min(total_cols.saturating_sub(col_start));
     let mut col_widths = Vec::with_capacity(out_col_count);
     for offset in 0..out_col_count {
-        let abs_col = col_start + offset;
+        let abs_col = col_start.saturating_add(offset);
         let width_px = col_width_ranges
             .iter()
             .rev()
@@ -1010,7 +1066,7 @@ fn strip_format_literals(code: &str) -> String {
 }
 
 fn format_excel_serial_date(serial: f64, date1904: bool, include_time: bool) -> Option<String> {
-    if !serial.is_finite() || serial < 0.0 || serial > 3_000_000.0 {
+    if !(0.0..=3_000_000.0).contains(&serial) {
         return None;
     }
     let mut days = serial.floor() as i64;
@@ -1071,7 +1127,8 @@ fn parse_cell_ref(cell_ref: &str) -> Option<(usize, usize)> {
             row = row.checked_mul(10)?.checked_add((b - b'0') as usize)?;
         }
     }
-    if !saw_col || !saw_row || col == 0 || row == 0 {
+    if !saw_col || !saw_row || col == 0 || row == 0 || row > MAX_EXCEL_ROWS || col > MAX_EXCEL_COLS
+    {
         return None;
     }
     Some((row - 1, col - 1))
@@ -1232,5 +1289,64 @@ mod tests {
         assert_eq!(page2.rows[0].row_index, 200);
         assert_eq!(page2.rows[0].cells[0].text, "201");
         assert!(!page2.truncated);
+    }
+
+    // Feature: Excel 行・列座標の上限検証とオーバーフロー防御
+    // Scenario: usize::MAX 付近や OOXML 上限超過の行・列を持つシートをパニックせず拒否し、上限境界 (XFD1048576) は受理する
+    // Given: usize::MAX 行番号、16385 列目 (XFE1)、および OOXML 最大境界 (XFD1048576) を持つ各 .xlsx
+    // When: parse_office_document(..., OfficeKind::Excel) と search を実行する
+    // Then: オーバーフロー・上限超過シートは Err(OfficeError::InvalidPackage)、XFD1048576 は Ok で total_rows=1_048_576, total_cols=16_384 かつ検索ヒットする
+    #[test]
+    fn excel_rejects_out_of_bounds_or_overflowing_row_and_col_indices() {
+        let wb_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+        let wb = br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Data" sheetId="1" r:id="r1"/></sheets>
+</workbook>"#;
+
+        let make_xlsx = |sheet_xml: &[u8]| {
+            build_stored_zip(&[
+                ("xl/_rels/workbook.xml.rels", wb_rels),
+                ("xl/workbook.xml", wb),
+                ("xl/worksheets/sheet1.xml", sheet_xml),
+            ])
+        };
+
+        let overflow_row = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="{}"/><row><c><v>1</v></c></row></sheetData></worksheet>"#,
+            usize::MAX
+        );
+        assert!(matches!(
+            parse_office_document(&make_xlsx(overflow_row.as_bytes()), OfficeKind::Excel).err(),
+            Some(OfficeError::InvalidPackage)
+        ));
+
+        let col_too_large = br#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="XFE1"><v>1</v></c></row></sheetData></worksheet>"#;
+        assert!(matches!(
+            parse_office_document(&make_xlsx(col_too_large), OfficeKind::Excel).err(),
+            Some(OfficeError::InvalidPackage)
+        ));
+
+        let max_valid = br#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1048576"><c r="XFD1048576"><v>98765</v></c></row></sheetData></worksheet>"#;
+        let parsed = parse_office_document(&make_xlsx(max_valid), OfficeKind::Excel).unwrap();
+        let OfficeContent::Excel { workbook } = &parsed.initial_content else {
+            panic!("expected Excel");
+        };
+        assert_eq!(workbook.initial_sheet.total_rows, 1_048_576);
+        assert_eq!(workbook.initial_sheet.total_cols, 16_384);
+        let found = parsed
+            .search(&super::super::OfficeSearchQuery {
+                pattern: "98765".to_string(),
+                match_case: false,
+                whole_word: false,
+                use_regex: false,
+                scope: super::super::OfficeSearchScope::All,
+                active_sheet_index: None,
+            })
+            .unwrap();
+        assert_eq!(found.total_matches, 1);
     }
 }

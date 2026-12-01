@@ -738,6 +738,43 @@ fn release_html_preview(
     state.remove(&id)
 }
 
+fn authorize_external_html_entry(
+    candidate: &std::path::Path,
+    current_doc_path: Option<&std::path::Path>,
+    operations: &external_preview_runner::ExternalPreviewOperations,
+) -> Result<PathBuf, String> {
+    let candidate_meta = std::fs::symlink_metadata(candidate)
+        .map_err(|error| format!("External HTML preview path could not be resolved: {error}"))?;
+    if external_preview_runner::is_symlink_or_reparse_point(&candidate_meta) {
+        return Err("External HTML preview path cannot be a symbolic link.".to_owned());
+    }
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|error| format!("External HTML preview path could not be resolved: {error}"))?;
+    let allowed = operations.is_managed_output(&canonical)
+        || current_doc_path.is_some_and(|doc_path| {
+            let matches_saved = external_preview_runner::saved_output(
+                doc_path,
+                external_preview_runner::ExternalPreviewFormat::Html,
+            )
+            .ok()
+            .flatten()
+            .and_then(|saved| saved.canonicalize().ok())
+            .is_some_and(|saved| saved == canonical);
+            let matches_sibling = external_preview_runner::existing_output(
+                doc_path,
+                external_preview_runner::ExternalPreviewFormat::Html,
+            )
+            .and_then(|existing| existing.canonicalize().ok())
+            .is_some_and(|existing| existing == canonical);
+            matches_saved || matches_sibling
+        });
+    if !allowed {
+        return Err("External HTML preview path is not authorized.".to_owned());
+    }
+    Ok(canonical)
+}
+
 #[tauri::command]
 async fn register_external_html_preview(
     id: String,
@@ -749,34 +786,13 @@ async fn register_external_html_preview(
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let candidate = PathBuf::from(&entry_path);
-        let canonical = candidate
-            .canonicalize()
-            .map_err(|error| format!("External HTML preview path could not be resolved: {error}"))?;
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
-        let allowed = operations.is_managed_output(&canonical) || {
+        let current_doc_path = {
             let doc_state = app.state::<Mutex<DocState>>();
-            let current_doc_path = state::with_doc(&doc_state, |doc| doc.path().map(PathBuf::from))?;
-            current_doc_path.is_some_and(|doc_path| {
-                let matches_saved = external_preview_runner::saved_output(
-                    &doc_path,
-                    external_preview_runner::ExternalPreviewFormat::Html,
-                )
-                .ok()
-                .flatten()
-                .and_then(|saved| saved.canonicalize().ok())
-                .is_some_and(|saved| saved == canonical);
-                let matches_sibling = external_preview_runner::existing_output(
-                    &doc_path,
-                    external_preview_runner::ExternalPreviewFormat::Html,
-                )
-                .and_then(|existing| existing.canonicalize().ok())
-                .is_some_and(|existing| existing == canonical);
-                matches_saved || matches_sibling
-            })
+            state::with_doc(&doc_state, |doc| doc.path().map(PathBuf::from))?
         };
-        if !allowed {
-            return Err("External HTML preview path is not authorized.".to_owned());
-        }
+        let canonical =
+            authorize_external_html_entry(&candidate, current_doc_path.as_deref(), &operations)?;
         app.state::<external_html_preview::ExternalHtmlPreviews>()
             .register(id, canonical, label)
     })
@@ -853,8 +869,13 @@ async fn external_preview_resolve(
             &request.args,
             request.output_format,
         )?;
-        if let Some(ref resolved) = resolved {
-            access::allow_asset_scope_for_path(&app, std::path::Path::new(&resolved.output_path));
+        if request.output_format == external_preview_runner::ExternalPreviewFormat::Svg {
+            if let Some(ref resolved) = resolved {
+                access::allow_asset_scope_for_path(
+                    &app,
+                    std::path::Path::new(&resolved.output_path),
+                );
+            }
         }
         Ok(resolved)
     })
@@ -920,7 +941,9 @@ async fn external_preview_generate(
             session_record,
             displayed_output_path.as_deref().map(std::path::Path::new),
         )?;
-        access::allow_asset_scope_for_path(&app, &result.output_path);
+        if request.output_format == external_preview_runner::ExternalPreviewFormat::Svg {
+            access::allow_asset_scope_for_path(&app, &result.output_path);
+        }
         Ok(access::strip_windows_verbatim_prefix(&result.output_path))
     })
     .await
@@ -953,10 +976,12 @@ async fn external_preview_save(
             output_format,
             overwrite,
         )?;
-        if let external_preview_runner::ExternalPreviewSaveOutcome::Saved { ref output_path } =
-            outcome
-        {
-            access::allow_asset_scope_for_path(&app, std::path::Path::new(output_path));
+        if output_format == external_preview_runner::ExternalPreviewFormat::Svg {
+            if let external_preview_runner::ExternalPreviewSaveOutcome::Saved { ref output_path } =
+                outcome
+            {
+                access::allow_asset_scope_for_path(&app, std::path::Path::new(output_path));
+            }
         }
         Ok(outcome)
     })
@@ -1399,35 +1424,13 @@ async fn read_file_asset(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-fn preview_cache_from_directory(cache_directory: Option<String>) -> Result<PreviewCache, String> {
-    let root = cache_directory
-        .filter(|directory| !directory.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| PreviewCache::default_root().ok())
-        .ok_or_else(|| "プレビューキャッシュの既定保存場所を取得できません".to_string())?;
-    Ok(PreviewCache::new(root))
-}
-
-fn preview_cache_info_impl(cache_directory: Option<String>) -> Result<PreviewCacheInfo, String> {
-    let cache = preview_cache_from_directory(cache_directory)?;
+fn preview_cache_info_for_cache(cache: &PreviewCache) -> Result<PreviewCacheInfo, String> {
     std::fs::create_dir_all(cache.directory()).map_err(|error| error.to_string())?;
     let bytes = cache.total_bytes().map_err(|error| error.to_string())?;
     Ok(PreviewCacheInfo {
         directory: cache.directory().to_string_lossy().into_owned(),
         bytes,
     })
-}
-
-fn validated_preview_cache(cache_directory: Option<String>) -> Result<PreviewCache, String> {
-    let settings_json = wasabipad_core::load_settings().map_err(|error| error.to_string())?;
-    let validated = access::validate_preview_cache_directory_against_settings(
-        &settings_json,
-        cache_directory.as_deref(),
-    )?;
-    let root = validated
-        .or_else(|| PreviewCache::default_root().ok())
-        .ok_or_else(|| "プレビューキャッシュの既定保存場所を取得できません".to_string())?;
-    Ok(PreviewCache::new(root))
 }
 
 #[tauri::command]
@@ -1437,13 +1440,8 @@ async fn preview_cache_info(
 ) -> Result<PreviewCacheInfo, String> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let cache = validated_preview_cache(cache_directory)?;
-        std::fs::create_dir_all(cache.directory()).map_err(|error| error.to_string())?;
-        let bytes = cache.total_bytes().map_err(|error| error.to_string())?;
-        Ok(PreviewCacheInfo {
-            directory: cache.directory().to_string_lossy().into_owned(),
-            bytes,
-        })
+        let cache = access::validated_preview_cache(cache_directory.as_deref())?;
+        preview_cache_info_for_cache(&cache)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1456,7 +1454,7 @@ async fn clear_preview_cache(
 ) -> Result<(), String> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        validated_preview_cache(cache_directory)?
+        access::validated_preview_cache(cache_directory.as_deref())?
             .clear()
             .map_err(|error| error.to_string())
     })
@@ -1477,7 +1475,10 @@ fn take_pending_window_requests(
 
 #[cfg(test)]
 mod window_request_tests {
-    use super::{parse_window_request, preview_cache_info_impl};
+    use super::{
+        authorize_external_html_entry, external_preview_runner, parse_window_request,
+        preview_cache_info_for_cache, PreviewCache,
+    };
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -1519,10 +1520,47 @@ mod window_request_tests {
                 .unwrap()
                 .as_nanos(),
         ));
-        let info = preview_cache_info_impl(Some(root.to_string_lossy().into_owned())).unwrap();
+        let info = preview_cache_info_for_cache(&PreviewCache::new(root.clone())).unwrap();
 
         assert!(std::path::Path::new(&info.directory).is_dir());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Feature: 外部 HTML プレビュー登録の認可境界
+    // Scenario: 正規の同フォルダ HTML のみ許可し無関係ファイルや symlink を拒否する
+    // Given: 開いている文書 dir/score.abc、同フォルダの dir/score.html、無関係な other/evil.html
+    // When: authorize_external_html_entry を各候補に対して呼ぶ
+    // Then: 正規の dir/score.html は Ok(canonical)、無関係ファイルや symlink は Err を返す
+    #[test]
+    fn authorize_external_html_entry_allows_sibling_and_rejects_symlink_or_unrelated() {
+        let base = std::env::temp_dir().join(format!(
+            "wasabipad-ext-auth-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let dir = base.join("dir");
+        let other = base.join("other");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let doc = dir.join("score.abc");
+        let sibling = dir.join("score.html");
+        let evil = other.join("evil.html");
+        std::fs::write(&doc, "X:1").unwrap();
+        std::fs::write(&sibling, "<!doctype html><p>ok</p>").unwrap();
+        std::fs::write(&evil, "<!doctype html><p>evil</p>").unwrap();
+
+        let operations = external_preview_runner::ExternalPreviewOperations::default();
+        assert_eq!(
+            authorize_external_html_entry(&sibling, Some(&doc), &operations).unwrap(),
+            sibling.canonicalize().unwrap()
+        );
+        assert!(authorize_external_html_entry(&evil, Some(&doc), &operations).is_err());
+        assert!(authorize_external_html_entry(&sibling, None, &operations).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
@@ -1634,7 +1672,7 @@ async fn read_office_preview(
                         .prepare_archive_office_read(std::path::Path::new(&arc_path), &arc_entry)
                         .map_err(|e| e.to_string())?
                 };
-                let cache = preview_cache_from_directory(cache_directory).ok();
+                let cache = access::validated_preview_cache_optional(cache_directory.as_deref())?;
                 let bytes = plan
                     .read_with_cache(cache.as_ref())
                     .map_err(|e| e.to_string())?;
@@ -1669,6 +1707,7 @@ async fn read_office_preview(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn read_office_sheet_range(
     session_id: String,
     sheet_index: usize,
@@ -1686,11 +1725,13 @@ async fn read_office_sheet_range(
             .read_sheet_range(
                 &label,
                 &session_id,
-                sheet_index,
-                row_start,
-                row_count,
-                col_start,
-                col_count,
+                office_preview::OfficeSheetRangeRequest {
+                    sheet_index,
+                    row_start,
+                    row_count,
+                    col_start,
+                    col_count,
+                },
             )
     })
     .await
@@ -1757,6 +1798,7 @@ async fn probe_sqlite_preview(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn read_sqlite_preview(
     path: String,
     selected_name: Option<String>,

@@ -473,6 +473,12 @@ impl ParsedOfficeDocument {
     }
 }
 
+pub(crate) struct ParsedMediaDoc<T> {
+    pub(crate) content: T,
+    pub(crate) media: HashMap<String, Vec<u8>>,
+    pub(crate) warnings: Vec<String>,
+}
+
 pub fn parse_office_document(
     bytes: &[u8],
     kind: OfficeKind,
@@ -483,12 +489,18 @@ pub fn parse_office_document(
     deadline.check()?;
     let (initial_content, media, excel_state, warnings) = match kind {
         OfficeKind::Word => {
-            let (document, media, warnings) = word::parse_word(&mut pkg, &root_rels, &deadline)?;
-            (OfficeContent::Word { document }, media, None, warnings)
+            let parsed = word::parse_word(&mut pkg, &root_rels, &deadline)?;
+            (
+                OfficeContent::Word {
+                    document: parsed.content,
+                },
+                parsed.media,
+                None,
+                parsed.warnings,
+            )
         }
         OfficeKind::Excel => {
-            let (workbook, state, warnings) =
-                excel::parse_excel(bytes, &mut pkg, &root_rels, &deadline)?;
+            let (workbook, state, warnings) = excel::parse_excel(pkg, &root_rels, &deadline)?;
             (
                 OfficeContent::Excel { workbook },
                 HashMap::new(),
@@ -497,13 +509,14 @@ pub fn parse_office_document(
             )
         }
         OfficeKind::PowerPoint => {
-            let (presentation, media, warnings) =
-                powerpoint::parse_powerpoint(&mut pkg, &root_rels, &deadline)?;
+            let parsed = powerpoint::parse_powerpoint(&mut pkg, &root_rels, &deadline)?;
             (
-                OfficeContent::PowerPoint { presentation },
-                media,
+                OfficeContent::PowerPoint {
+                    presentation: parsed.content,
+                },
+                parsed.media,
                 None,
-                warnings,
+                parsed.warnings,
             )
         }
     };

@@ -30,6 +30,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
       - name: Install dependencies
         run: npm ci
 
@@ -46,8 +50,8 @@ jobs:
       - name: Test Rust
         run: cargo test --workspace --locked
 
-      - name: Check Rust
-        run: cargo check --workspace --locked
+      - name: Lint Rust
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build
         run: npm run tauri build

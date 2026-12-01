@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use wasabipad_core::{
     Doc, DocInfo, EditManyItem, EditManyResult, EditResult, EncodingId, Eol, ExternalCheck,
     ExternalMergePreview, FindCursor, FindOutcome, FindResult, FolderEntry, OpenAs, PosC,
-    PreviewCache, ReplaceChunkResult, SaveOutcome,
+    ReplaceChunkResult, SaveOutcome,
 };
 
 use crate::state::{with_doc, State};
@@ -94,7 +94,7 @@ pub(crate) fn select_entry(
     latest: &crate::state::DocumentOpenGeneration,
     generation: u64,
 ) -> Result<DocInfo, String> {
-    let cache = preview_cache(cache_directory);
+    let cache = crate::access::validated_preview_cache_optional(cache_directory.as_deref())?;
     let select = |doc: &mut Doc| match open_as {
         Some(open_as) => doc.select_entry_as_with_cache(&rel_path, open_as, cache.as_ref()),
         None => doc.select_entry_with_cache(&rel_path, cache.as_ref()),
@@ -440,7 +440,7 @@ pub(crate) fn read_archive_asset(
     state: State,
 ) -> Result<Vec<u8>, String> {
     let archive = PathBuf::from(archive_path);
-    let cache = preview_cache(cache_directory);
+    let cache = crate::access::validated_preview_cache_optional(cache_directory.as_deref())?;
     let plan = with_doc(&state, |doc| doc.prepare_archive_asset_read(&archive, &entry))?
         .map_err(|error| error.to_string())?;
     plan.read_with_cache(cache.as_ref())
@@ -453,15 +453,7 @@ pub(crate) fn read_file_asset(
     state: State,
 ) -> Result<Vec<u8>, String> {
     let path = PathBuf::from(path);
-    let cache = preview_cache(cache_directory);
+    let cache = crate::access::validated_preview_cache_optional(cache_directory.as_deref())?;
     with_doc(&state, |doc| doc.read_file_asset_with_cache(&path, cache.as_ref()))?
         .map_err(|error| error.to_string())
-}
-
-fn preview_cache(cache_directory: Option<String>) -> Option<PreviewCache> {
-    let root = cache_directory
-        .filter(|directory| !directory.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| PreviewCache::default_root().ok())?;
-    Some(PreviewCache::new(root))
 }

@@ -144,6 +144,7 @@ pub(crate) fn search_parsed_document(
         OfficeContent::Excel { .. } => {
             if let Some(excel_state) = doc.excel_state.as_ref() {
                 let sheets = excel_state.sheets();
+                let mut decompressed_budget = excel_state.initial_decompressed_bytes();
                 for sheet in sheets {
                     deadline.check()?;
                     if query.scope == OfficeSearchScope::ActiveSheet
@@ -152,8 +153,13 @@ pub(crate) fn search_parsed_document(
                         continue;
                     }
                     let hidden = sheet.visibility != ExcelSheetVisibility::Visible;
-                    excel_state.visit_sheet_cells(sheet.index, &deadline, |row, col, cell| {
-                        let cell_ref = format!("{}{}", col_index_to_letters(col), row + 1);
+                    excel_state.visit_sheet_cells(
+                        sheet.index,
+                        &deadline,
+                        &mut decompressed_budget,
+                        |row, col, cell| {
+                            let cell_ref =
+                                format!("{}{}", col_index_to_letters(col), row.saturating_add(1));
                         let location = format!("{}!{}", sheet.name, cell_ref);
                         search_excel_cell_text(
                             &matcher,
@@ -569,5 +575,65 @@ mod tests {
         assert!(!res.matches[0].hidden);
         assert!(!res.matches[1].hidden);
         assert!(res.matches[2].hidden);
+    }
+
+    // Feature: Excel 複数シート検索の累積展開サイズ上限
+    // Scenario: 複数シートの展開合計が MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES (128 MiB) を超えたら検索を拒否する
+    // Given: sheet1 は小サイズ ("ok")、sheet2 と sheet3 は各 64 MiB 弱 (DEFLATE 圧縮済み) の 3 シート .xlsx
+    // When: parse_office_document で開いた後、All スコープと ActiveSheet(0) スコープで検索する
+    // Then: All 検索は累積展開上限超過で Err(OfficeError::TooLarge) を返し、ActiveSheet(0) 検索は繰り返し成功する
+    #[test]
+    fn excel_multi_sheet_search_enforces_cumulative_decompression_limit() {
+        use crate::ziptext::build_deflated_zip;
+
+        let s1 = br#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ok-needle</t></is></c></row></sheetData></worksheet>"#;
+        // 各 64 MiB 弱 (単一シート上限 64 MiB 未満、3 枚で ~192 MiB > 128 MiB)
+        let prefix = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><!--";
+        let suffix = b"--><sheetData/></worksheet>";
+        let pad_len = 64 * 1024 * 1024 - 1024 - prefix.len() - suffix.len();
+        let mut big_sheet = Vec::with_capacity(64 * 1024 * 1024);
+        big_sheet.extend_from_slice(prefix);
+        big_sheet.resize(prefix.len() + pad_len, b'a');
+        big_sheet.extend_from_slice(suffix);
+
+        let wb_rels4 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="r3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+  <Relationship Id="r4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/>
+</Relationships>"#;
+        let wb4 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="S1" sheetId="1" r:id="r1"/>
+    <sheet name="S2" sheetId="2" r:id="r2"/>
+    <sheet name="S3" sheetId="3" r:id="r3"/>
+    <sheet name="S4" sheetId="4" r:id="r4"/>
+  </sheets>
+</workbook>"#;
+        let zip = build_deflated_zip(&[
+            ("xl/_rels/workbook.xml.rels", wb_rels4),
+            ("xl/workbook.xml", wb4),
+            ("xl/worksheets/sheet1.xml", s1),
+            ("xl/worksheets/sheet2.xml", &big_sheet),
+            ("xl/worksheets/sheet3.xml", &big_sheet),
+            ("xl/worksheets/sheet4.xml", &big_sheet),
+        ]);
+
+        let parsed = parse_office_document(&zip, OfficeKind::Excel).unwrap();
+        let all_err = parsed.search(&query("ok-needle")).err();
+        assert!(matches!(all_err, Some(super::OfficeError::TooLarge)));
+
+        let active_query = OfficeSearchQuery {
+            pattern: "ok-needle".to_string(),
+            match_case: false,
+            whole_word: false,
+            use_regex: false,
+            scope: OfficeSearchScope::ActiveSheet,
+            active_sheet_index: Some(0),
+        };
+        assert_eq!(parsed.search(&active_query).unwrap().total_matches, 1);
+        assert_eq!(parsed.search(&active_query).unwrap().total_matches, 1);
     }
 }

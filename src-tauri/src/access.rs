@@ -381,6 +381,45 @@ pub(crate) fn validate_preview_cache_directory_against_settings(
     Ok(Some(PathBuf::from(requested)))
 }
 
+pub(crate) fn resolve_validated_preview_cache_optional<F, D>(
+    cache_directory: Option<&str>,
+    load_settings: F,
+    default_root: D,
+) -> Result<Option<wasabipad_core::PreviewCache>, String>
+where
+    F: FnOnce() -> Result<String, String>,
+    D: FnOnce() -> Option<PathBuf>,
+{
+    let requested = cache_directory.map(str::trim).filter(|value| !value.is_empty());
+    let validated = match requested {
+        Some(requested) => {
+            let settings_json = load_settings()?;
+            validate_preview_cache_directory_against_settings(&settings_json, Some(requested))?
+        }
+        None => None,
+    };
+    Ok(validated
+        .or_else(default_root)
+        .map(wasabipad_core::PreviewCache::new))
+}
+
+pub(crate) fn validated_preview_cache_optional(
+    cache_directory: Option<&str>,
+) -> Result<Option<wasabipad_core::PreviewCache>, String> {
+    resolve_validated_preview_cache_optional(
+        cache_directory,
+        || wasabipad_core::load_settings().map_err(|error| error.to_string()),
+        || wasabipad_core::PreviewCache::default_root().ok(),
+    )
+}
+
+pub(crate) fn validated_preview_cache(
+    cache_directory: Option<&str>,
+) -> Result<wasabipad_core::PreviewCache, String> {
+    validated_preview_cache_optional(cache_directory)?
+        .ok_or_else(|| "プレビューキャッシュの既定保存場所を取得できません".to_string())
+}
+
 pub(crate) fn validate_registered_command_against_settings(
     settings_json: &str,
     prefix: &str,
@@ -708,6 +747,82 @@ mod tests {
         );
         assert!(
             validate_preview_cache_directory_against_settings(settings, Some("C:/Windows")).is_err()
+        );
+    }
+
+    // Feature: プレビューキャッシュ保存先の設定照合 SSoT
+    // Scenario: 未指定時は設定読込なしで既定キャッシュを使い、指定時は settings.json 一致のみ許可し不一致・読込失敗は拒否する
+    // Given: previewCacheDirectory を設定した JSON、空 JSON "{}"、および設定読込失敗
+    // When: resolve_validated_preview_cache_optional を None / 空白 / 登録済み / 未登録パスで呼ぶ
+    // Then: None・空白は既定キャッシュ（または None）、一致パスは該当キャッシュ、不一致や読込失敗は Err を返す
+    #[test]
+    fn resolve_validated_preview_cache_optional_enforces_settings_and_defaults() {
+        let settings = r#"{"previewCacheDirectory":"D:/cache"}"#;
+        let default_dir = PathBuf::from("C:/default-cache");
+
+        // None / 空白は load_settings を呼ばず既定ルートへフォールバックする
+        let default_cache = resolve_validated_preview_cache_optional(
+            None,
+            || panic!("load_settings must not be called for None"),
+            || Some(default_dir.clone()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            default_cache.directory(),
+            default_dir.join(".wasabipad-preview-cache").as_path()
+        );
+        assert!(resolve_validated_preview_cache_optional(
+            Some("   "),
+            || panic!("load_settings must not be called for blank"),
+            || None,
+        )
+        .unwrap()
+        .is_none());
+
+        // 設定一致パスは許可
+        let configured_cache = resolve_validated_preview_cache_optional(
+            Some("D:/cache"),
+            || Ok(settings.to_string()),
+            || Some(default_dir.clone()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            configured_cache.directory(),
+            PathBuf::from("D:/cache").join(".wasabipad-preview-cache").as_path()
+        );
+
+        // 不一致・空設定・設定読込失敗はすべて Fail-Closed で拒否
+        assert_eq!(
+            resolve_validated_preview_cache_optional(
+                Some("C:/Windows"),
+                || Ok(settings.to_string()),
+                || Some(default_dir.clone()),
+            )
+            .err()
+            .as_deref(),
+            Some("プレビューキャッシュ保存先が設定と一致しません")
+        );
+        assert_eq!(
+            resolve_validated_preview_cache_optional(
+                Some("D:/cache"),
+                || Ok("{}".to_string()),
+                || Some(default_dir.clone()),
+            )
+            .err()
+            .as_deref(),
+            Some("プレビューキャッシュ保存先が設定と一致しません")
+        );
+        assert_eq!(
+            resolve_validated_preview_cache_optional(
+                Some("D:/cache"),
+                || Err("io error".to_string()),
+                || Some(default_dir),
+            )
+            .err()
+            .as_deref(),
+            Some("io error")
         );
     }
 

@@ -52,6 +52,8 @@ export function runRelease(version, deps = {}) {
   run(npm, ["run", "sync:version"]);
   run("node", ["scripts/check-release-version.mjs", tag]);
   run(npm, ["run", "build"]);
+  run("cargo", ["test", "--workspace", "--locked"]);
+  run("cargo", ["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]);
   run("git", ["diff", "--check"]);
   run("git", ["add", "Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", "src-tauri/tauri.conf.json"]);
   run("git", ["commit", "-m", `chore: release ${tag}`]);

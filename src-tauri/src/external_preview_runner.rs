@@ -191,12 +191,17 @@ pub(crate) fn saved_output(
 
 pub(crate) fn existing_output(input_path: &Path, format: ExternalPreviewFormat) -> Option<PathBuf> {
     let output = input_path.with_extension(format.extension());
-    if !output.is_file() {
+    let meta = fs::symlink_metadata(&output).ok()?;
+    if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
         return None;
     }
-    let input = input_path.canonicalize().ok()?;
+    let canonical_input = input_path.canonicalize().ok()?;
+    let canonical_parent = canonical_input.parent()?;
     let canonical_output = output.canonicalize().ok()?;
-    (input != canonical_output).then_some(output)
+    if canonical_output == canonical_input || canonical_output.parent() != Some(canonical_parent) {
+        return None;
+    }
+    Some(output)
 }
 
 #[allow(dead_code)]
@@ -1388,7 +1393,7 @@ fn validate_output_tree_with_marker(
     Ok(())
 }
 
-fn is_symlink_or_reparse_point(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse_point(metadata: &fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
     }
