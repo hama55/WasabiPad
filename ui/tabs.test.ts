@@ -394,6 +394,48 @@ describe("Feature: TabManager", () => {
     expect(startHugeOpen).toHaveBeenCalledOnce();
     expect(doc.newFile).toHaveBeenCalledWith(false, null, null);
   });
+
+  // Feature: 巨大ファイル読み込みの割り込み切り替え
+  // Scenario: 巨大ファイルタブの読み込み中に別タブへ割り込んで失敗しても元の巨大ファイルを再読込しない
+  // Given: タブCから巨大ファイルタブAへ復帰して openTabPath が進行中で、タブBの openTabPath は false を返す
+  // When: タブAの読み込み完了前に activate("b") で割り込む
+  // Then: タブAの読み込みが中断され、newFile で空白状態になり、タブAの再読込は発生しない
+  it("Scenario: 巨大ファイルタブ読み込み中に別タブへ割り込んで失敗しても元の巨大ファイルを再読込しない", async () => {
+    const { doc, host } = fixture();
+    const cancelDocumentOpen = vi.fn(async () => {});
+    const startHugeOpen = vi.fn();
+    const manager = new TabManager(host, {
+      ...doc,
+      openTabPath: async (path, _format, signal) => {
+        if (path === "C:\\notes\\huge.txt") {
+          startHugeOpen();
+          return new Promise<boolean>(resolve =>
+            signal.addEventListener("abort", () => resolve(false), { once: true }));
+        }
+        if (path === "C:\\notes\\broken.txt") return false;
+        return doc.openPath(path);
+      },
+    }, { onChange: () => {}, cancelDocumentOpen }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [
+        { id: "huge", path: "C:\\notes\\huge.txt", label: "huge.txt", kind: "file" },
+        { id: "broken", path: "C:\\notes\\broken.txt", label: "broken.txt", kind: "file" },
+        { id: "other", path: "C:\\notes\\c.txt", label: "c.txt", kind: "file" },
+      ],
+      activeId: "other",
+    }, null);
+
+    const returning = manager.activate("huge");
+    await vi.waitFor(() => expect(startHugeOpen).toHaveBeenCalledOnce());
+    vi.mocked(doc.newFile).mockClear();
+    expect(await manager.activate("broken")).toBe(false);
+    await returning;
+
+    expect(cancelDocumentOpen).toHaveBeenCalledOnce();
+    expect(startHugeOpen).toHaveBeenCalledOnce();
+    expect(doc.newFile).toHaveBeenCalledWith(false, null, null);
+  });
   // Feature: 仮名割り当ての非同期競合
   // Scenario: ＋の候補取得中に閉じた＋タブを復活する
   // Given: 閉じたmemo.txtのタブと、未完了の候補取得

@@ -916,15 +916,25 @@ export class TabManager {
 
   private async commitTransition(operation: () => Promise<boolean | void>): Promise<boolean> {
     const before = this.state;
+    const interruptedBefore = this.interruptedTabId !== null && this.interruptedTabId === before.activeId;
+    const rollback = async () => {
+      if (interruptedBefore) {
+        this.tabs = before.tabs;
+        this.activeId = before.activeId ?? before.tabs[0]?.id ?? "";
+        this.interruptedTabId = before.activeId;
+        await this.doc.newFile(false, null, null);
+      } else {
+        await this.restoreTabsSafely(before);
+      }
+      this.render();
+    };
     try {
       if (await operation() === false) {
-        await this.restoreTabsSafely(before);
-        this.render();
+        await rollback();
         return false;
       }
     } catch (error) {
-      await this.restoreTabsSafely(before);
-      this.render();
+      await rollback();
       throw error;
     }
     this.renderAndPersist();
