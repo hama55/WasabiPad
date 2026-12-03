@@ -54,6 +54,7 @@ describe("Feature: WorkspaceSearchPanel", () => {
     onCancelError: WorkspaceSearchPorts["onCancelError"] = undefined,
     onReplace: WorkspaceSearchPorts["onReplace"] = () => {},
     onClear: () => void = () => {},
+    options: { open?: boolean; onClose?: (hadFocus: boolean) => void } = {},
   ) {
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -66,6 +67,7 @@ describe("Feature: WorkspaceSearchPanel", () => {
       onOpen,
       onReplace,
       onClear,
+      onClose: options.onClose,
       onContextMenu: () => {},
       onOptionsChange: () => {},
       onViewChange: () => {
@@ -74,6 +76,7 @@ describe("Feature: WorkspaceSearchPanel", () => {
     }));
     host.append(panel.bar, tree);
     panel.setFolderRoot("C:\\workspace");
+    if (options.open !== false) panel.open(false);
     return host;
   }
 
@@ -599,8 +602,8 @@ describe("Feature: WorkspaceSearchPanel", () => {
   });
 
   // Given: needle の検索後にフォルダ検索の表示を閉じている
-  // When: 非表示中に検索条件を差し替えてから同じフォルダを再表示する
-  // Then: 例外を出さず、新しい条件で再検索する
+  // When: 非表示中に検索条件を差し替えてから同じフォルダを再表示し、検索パネルを開いて Enter を押す
+  // Then: 再展開しただけでは自動再検索せず、Enter 押下で新しい条件の検索を実行する
   it("Scenario: 非表示中の検索条件変更を再表示後の検索へ反映する", async () => {
     vi.useFakeTimers();
     const calls: WorkspaceSearchOptions[] = [];
@@ -609,12 +612,20 @@ describe("Feature: WorkspaceSearchPanel", () => {
       return outcome([]);
     });
     await search(host, "needle");
+    expect(calls).toHaveLength(1);
     mounted.setFolderRoot(null);
 
     mounted.setSearchOptions({ ...DEFAULT_SEARCH_OPTIONS, match_case: true });
     mounted.setFolderRoot("C:\\workspace");
+    mounted.open(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toHaveLength(1);
+
+    const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await vi.advanceTimersByTimeAsync(0);
 
+    expect(calls).toHaveLength(2);
     expect(calls.at(-1)?.match_case).toBe(true);
   });
 
@@ -953,5 +964,77 @@ describe("Feature: WorkspaceSearchPanel", () => {
     expect(text(host, ".ws-warning")).toContain("unclosed group");
     expect(host.querySelector(".ws-empty")).toBeNull();
     expect(text(host, ".ws-summary")).toBe("");
+  });
+
+  // Feature: ファイルツリー検索パネルの開閉トグル
+  // Scenario: 初期状態は閉じており、閉じたときは検索語と設定を保持して通常ツリーへ戻し、再展開時は待機する
+  // Given: フォルダを開いた直後の検索パネル
+  // When: パネルを開いて検索し、close() で閉じてから再度 open() し、Enter で検索する
+  // Then: 初期状態は非表示、close で結果終了・入力保持、再 open で自動検索せず待機し Enter で実行される
+  it("Scenario: 初期閉・閉時入力保持・再展開時待機・Enter実行のトグル動作を行う", async () => {
+    vi.useFakeTimers();
+    const onSearch = vi.fn(async () => outcome([hit("a.txt", 0, "needle")]));
+    const onClear = vi.fn();
+    const host = mount(onSearch, () => {}, () => {}, async () => {}, undefined, () => {}, onClear, { open: false });
+
+    expect(mounted.opened).toBe(false);
+    expect(mounted.bar.hidden).toBe(true);
+
+    mounted.open(true);
+    expect(mounted.opened).toBe(true);
+    expect(mounted.bar.hidden).toBe(false);
+
+    await search(host, "needle");
+    expect(mounted.showing).toBe(true);
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    mounted.close();
+    expect(mounted.opened).toBe(false);
+    expect(mounted.bar.hidden).toBe(true);
+    expect(mounted.showing).toBe(false);
+    expect(onClear).toHaveBeenCalledTimes(1);
+
+    mounted.open(false);
+    await vi.advanceTimersByTimeAsync(200);
+    const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+    expect(input.value).toBe("needle");
+    expect(mounted.showing).toBe(false);
+    expect(onSearch).toHaveBeenCalledTimes(1);
+
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSearch).toHaveBeenCalledTimes(2);
+    expect(mounted.showing).toBe(true);
+  });
+
+  // Feature: ファイルツリー検索パネルの Esc 閉じ
+  // Scenario: 検索欄フォーカス中に Esc を押すと検索を中止してパネルを閉じ onClose(true) を通知する
+  // Given: 検索実行中で検索欄にフォーカスがある
+  // When: Escape キーを押す
+  // Then: 検索がキャンセルされパネルが閉じ onClose(true) が呼ばれる
+  it("Scenario: 検索欄で Esc を押すと検索を中止して閉じ onClose(true) を呼ぶ", async () => {
+    vi.useFakeTimers();
+    const onCancel = vi.fn();
+    const onClose = vi.fn();
+    const host = mount(
+      () => new Promise<WorkspaceSearchOutcome>(() => {}),
+      () => {},
+      onCancel,
+      async () => {},
+      undefined,
+      () => {},
+      () => {},
+      { onClose },
+    );
+    await search(host, "needle");
+    const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+    input.focus();
+
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(mounted.opened).toBe(false);
+    expect(mounted.bar.hidden).toBe(true);
+    expect(onClose).toHaveBeenCalledWith(true);
   });
 });

@@ -1531,6 +1531,7 @@ const workspaceHost = new WorkspaceHost(
         if (!length) return false;
         return editor.replaceRange(result.line, result.col, result.col + length, replacement);
       },
+      onSortChange: (sort) => tabs?.syncFileTreeSort(sort),
     },
     favbar: {
       onOpen: (path, newTab) => runBackground("お気に入りを開けませんでした", () => openPathInTabs(tabs, path, newTab)),

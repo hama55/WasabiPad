@@ -53,7 +53,7 @@ export function runFindForTarget(
   actions: FindCommandActions,
 ): void {
   const element = target as ClosestTarget | null;
-  if (element?.closest?.(".fv-tree") || element?.closest?.(".ws-search")) {
+  if (element?.closest?.(".fv-tree") || element?.closest?.(".ws-search") || element?.closest?.("#sidebar")) {
     actions.focusWorkspaceSearch();
     return;
   }

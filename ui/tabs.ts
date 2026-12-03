@@ -24,6 +24,7 @@ import {
 } from "./navigation-history";
 export { isStoredTab, isStoredTabs, type StoredTab, type StoredTabs } from "./stored-tabs";
 import type { StoredTab, StoredTabs } from "./stored-tabs";
+import type { TreeSortState } from "./tree-sort";
 import type { SearchHighlightQuery } from "./workspace-search-options";
 import { DEFAULT_MEMO_STEM, DEFAULT_MEMO_EXTENSION, fileNameOf } from "./memo-name";
 
@@ -122,6 +123,7 @@ export class TabManager {
   private closedTabs: { tab: StoredTab; index: number; replacementId?: string }[] = [];
   private view: TabBarView;
   private newMemoPending = Promise.resolve();
+  private cursorPersistTimer: ReturnType<typeof setTimeout> | null = null;
   private initialized = false;
   private initializing = false;
 
@@ -153,6 +155,7 @@ export class TabManager {
     return {
       tabs: this.tabs.map((tab) => ({
         ...tab,
+        fileTreeSort: tab.fileTreeSort ? { ...tab.fileTreeSort } : undefined,
         viewState: tab.viewState ? cloneEditorViewState(tab.viewState) : undefined,
       })),
       activeId: this.activeId || null,
@@ -169,6 +172,7 @@ export class TabManager {
     this.initialized = false;
     this.initializing = true;
     try {
+      this.cancelScheduledCursorPersist();
       this.navigationHistory.clear();
       this.openAsStates.clear();
       this.closedTabs = [];
@@ -199,13 +203,23 @@ export class TabManager {
       this.render();
       await this.loadActive(true, false);
       const currentWorkspace = this.ports.workspace?.capture();
-      if (this.active()?.fileTreeWidth !== undefined && currentWorkspace && currentWorkspace.kind !== null) {
-        await this.restoreWorkspaceWidth();
+      if ((this.active()?.fileTreeWidth !== undefined || this.active()?.fileTreeSort !== undefined)
+        && currentWorkspace && currentWorkspace.kind !== null) {
+        await this.restoreWorkspacePreferences();
       }
       this.renderAndPersist();
     } finally {
       this.initializing = false;
     }
+  }
+
+  syncFileTreeSort(sort: TreeSortState) {
+    if (this.transitionTarget || this.loadingActive || this.navigationInProgress) return;
+    const tab = this.active();
+    if (!tab || tab.kind !== "folder") return;
+    if (tab.fileTreeSort?.column === sort.column && tab.fileTreeSort?.direction === sort.direction) return;
+    tab.fileTreeSort = { ...sort };
+    this.persist();
   }
 
   syncActive(session: Readonly<DocumentSession>) {
@@ -280,7 +294,7 @@ export class TabManager {
     const selectedLine = Math.max(0, Math.floor(line));
     if (tab.selectedLine === selectedLine) return;
     tab.selectedLine = selectedLine;
-    this.persist();
+    this.scheduleCursorPersist();
   }
 
   takeActiveFragment(): string | null {
@@ -642,7 +656,7 @@ export class TabManager {
       }
       if (this.interruptedTabId === this.activeId) this.interruptedTabId = null;
       this.syncActive(this.doc.current);
-      await this.restoreWorkspaceWidth();
+      await this.restoreWorkspacePreferences();
       return { succeeded: true, current: this.currentNavigationEntry() };
     });
     const succeeded = run.result?.succeeded === true;
@@ -727,6 +741,7 @@ export class TabManager {
     // 履歴には形式指定を保存しない。移動に成功した時点で、通常の拡張子へ戻す。
     this.openAsStates.delete(tab.id);
     this.doc.goTo({ line: entry.line, col: 0 });
+    await this.restoreWorkspacePreferences();
     return true;
   }
 
@@ -842,6 +857,7 @@ export class TabManager {
             viewState: closed.tab.viewState ? cloneEditorViewState(closed.tab.viewState) : undefined,
           };
           delete tab.fileTreeWidth;
+          delete tab.fileTreeSort;
           if (tab.draftSavePath && this.tabs.some((other) => other.draftSavePath
             && comparablePath(other.draftSavePath) === comparablePath(tab.draftSavePath!))) {
             tab.draftSavePath = await this.nextDraftSavePath(tab.draftDirectory ?? null);
@@ -1099,7 +1115,7 @@ export class TabManager {
         if (workspaceState && sameTabPath(workspaceState.path, tab.path)) {
           await this.ports.workspace?.restore(workspaceState.state);
         } else {
-          await this.restoreWorkspaceWidth();
+          await this.restoreWorkspacePreferences();
         }
       }
       return true;
@@ -1128,6 +1144,11 @@ export class TabManager {
     if (workspaceState?.kind !== null && workspaceState?.fileTreeWidth !== undefined) {
       tab.fileTreeWidth = workspaceState.fileTreeWidth;
     }
+    if (workspaceState?.kind === "folder" && workspaceState.fileTreeSort) {
+      tab.fileTreeSort = { ...workspaceState.fileTreeSort };
+    } else if (workspaceState && workspaceState.kind !== "folder") {
+      delete tab.fileTreeSort;
+    }
     if (!workspaceState || workspaceState.kind === null) {
       this.workspaceStates.delete(tab.id);
     } else {
@@ -1141,16 +1162,23 @@ export class TabManager {
     });
   }
 
-  private async restoreWorkspaceWidth() {
+  private async restoreWorkspacePreferences() {
     const workspace = this.ports.workspace;
     if (!workspace) return;
     const current = workspace.capture();
-    const width = current && current.kind !== null ? this.active()?.fileTreeWidth : undefined;
-    await workspace.restore(width === undefined ? null : {
+    const active = this.active();
+    const width = current && current.kind !== null ? active?.fileTreeWidth : undefined;
+    const sort = current && current.kind === "folder" ? active?.fileTreeSort : undefined;
+    if (width === undefined && sort === undefined) {
+      await workspace.restore(null);
+      return;
+    }
+    await workspace.restore({
       kind: null,
       expandedRelPaths: [],
       search: null,
-      fileTreeWidth: width,
+      ...(width !== undefined ? { fileTreeWidth: width } : {}),
+      ...(sort !== undefined ? { fileTreeSort: { ...sort } } : {}),
     });
   }
 
@@ -1256,7 +1284,23 @@ export class TabManager {
     this.renderAndPersist();
   }
 
+  private cancelScheduledCursorPersist() {
+    if (this.cursorPersistTimer !== null) {
+      clearTimeout(this.cursorPersistTimer);
+      this.cursorPersistTimer = null;
+    }
+  }
+
+  private scheduleCursorPersist() {
+    this.cancelScheduledCursorPersist();
+    this.cursorPersistTimer = setTimeout(() => {
+      this.cursorPersistTimer = null;
+      this.persist();
+    }, 300);
+  }
+
   private persist() {
+    this.cancelScheduledCursorPersist();
     this.ports.onChange(this.state);
   }
 

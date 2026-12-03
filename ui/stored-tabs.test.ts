@@ -46,9 +46,9 @@ describe("Feature: 保存タブの検証", () => {
     expect(isStoredTab(tab({ kind: "unknown" }))).toBe(false);
   });
 
-  // Given: 再開タブの一つに不正なfileTreeWidthがある
+  // Given: 再開タブの一つに不正なfileTreeWidthやfileTreeSortがある
   // When: normalizeStoredTabsを呼ぶ
-  // Then: 幅だけを捨て、他のタブとタブ自体は保持する
+  // Then: 不正な項目だけを捨て、有効な項目とタブ自体は保持する
   it("Scenario: 不正なタブ別幅だけを除去して再開タブを保持する", () => {
     expect(normalizeStoredTabs({
       tabs: [
@@ -60,6 +60,29 @@ describe("Feature: 保存タブの検証", () => {
       tabs: [
         tab(),
         tab({ id: "tab-2", fileTreeWidth: 320 }),
+      ],
+      activeId: "tab-1",
+    });
+  });
+
+  // Feature: タブ別ソート設定の保存検証
+  // Scenario: 正当なfileTreeSortを受理し、不正なfileTreeSortだけを除去する
+  // Given: 有効なfileTreeSortと不正なfileTreeSort（有効なfileTreeWidth併存）
+  // When: isStoredTabとnormalizeStoredTabsを呼ぶ
+  // Then: 有効値を受理し、不正なfileTreeSortだけを除去してfileTreeWidthは残す
+  it("Scenario: fileTreeSortを検証し不正値のみを個別除去する", () => {
+    expect(isStoredTab(tab({ kind: "folder", fileTreeSort: { column: "size", direction: "desc" } }))).toBe(true);
+    expect(isStoredTab(tab({ kind: "folder", fileTreeSort: { column: "invalid", direction: "desc" } }))).toBe(false);
+    expect(normalizeStoredTabs({
+      tabs: [
+        tab({ kind: "folder", fileTreeWidth: 300, fileTreeSort: { column: "invalid", direction: "desc" } }),
+        tab({ id: "tab-2", kind: "folder", fileTreeWidth: "bad", fileTreeSort: { column: "modified", direction: "asc" } }),
+      ],
+      activeId: "tab-1",
+    })).toEqual({
+      tabs: [
+        tab({ kind: "folder", fileTreeWidth: 300 }),
+        tab({ id: "tab-2", kind: "folder", fileTreeSort: { column: "modified", direction: "asc" } }),
       ],
       activeId: "tab-1",
     });

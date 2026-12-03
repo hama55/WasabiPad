@@ -3106,4 +3106,121 @@ describe("Feature: TabManager", () => {
     expect(manager.state.tabs).toHaveLength(1);
     expect(manager.state.tabs[0].kind).toBe("blank");
   });
+
+  // Feature: カーソル位置永続化のデバウンスと即時フラッシュ
+  // Scenario: 連続した syncCursor をデバウンスして最新行だけ永続化し、saveForExit で即時フラッシュする
+  // Given: フォルダタブでファイルを選択済み、フェイクタイマーが有効
+  // When: syncCursor を連続呼び出しした後に300ms経過させ、続いて別行へ syncCursor した直後に saveForExit を呼ぶ
+  // Then: デバウンス中は onChange が呼ばれず300ms後に最新行で1回呼ばれ、saveForExit 時は即時永続化され追加発火しない
+  it("Scenario: syncCursor をデバウンスし saveForExit で即時フラッシュする", async () => {
+    vi.useFakeTimers();
+    try {
+      const { doc, host } = fixture();
+      const onChange = vi.fn();
+      const manager = new TabManager(host, doc, { onChange }, registeredCommandPorts);
+      await manager.init({
+        tabs: [{
+          id: "folder",
+          path: "C:\\work\\docs",
+          kind: "folder",
+          label: "docs",
+          selectedRelPath: "a.md",
+          selectedLine: 0,
+        }],
+        activeId: "folder",
+      }, null);
+      onChange.mockClear();
+
+      manager.syncCursor(10);
+      manager.syncCursor(20);
+      manager.syncCursor(30);
+      expect(onChange).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(300);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange.mock.calls[0][0].tabs[0].selectedLine).toBe(30);
+
+      doc.current.folderRoot = "C:\\work\\docs";
+      doc.current.selectedRelPath = "a.md";
+      onChange.mockClear();
+      manager.syncCursor(42);
+      expect(onChange).not.toHaveBeenCalled();
+
+      doc.captureViewState = vi.fn(() => ({
+        caret: { line: 42, col: 0 },
+        anchor: { line: 42, col: 0 },
+        topLine: 0,
+        wrapIntraLinePx: 0,
+        scrollLeft: 0,
+      }));
+      await manager.saveForExit();
+      const callsAfterExit = onChange.mock.calls.length;
+      expect(callsAfterExit).toBeGreaterThanOrEqual(1);
+      expect(onChange.mock.calls.at(-1)![0].tabs[0].selectedLine).toBe(42);
+
+      vi.advanceTimersByTime(500);
+      expect(onChange).toHaveBeenCalledTimes(callsAfterExit);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Feature: タブ別ファイルツリーソートの永続化と復元
+  // Scenario: 再起動後に保存済みフォルダタブのfileTreeSortを復元し、閉じたタブ再開時は引き継がない
+  // Given: fileTreeSortを持つ2つのフォルダタブ
+  // When: init・syncFileTreeSort・別タブ初切替・閉じて再開を実行する
+  // Then: 各タブ固有のソートが保存・復元され、閉じたタブ再開時はfileTreeSortが消去される
+  it("Scenario: 再起動後にタブ別のfileTreeSortを復元し閉じたタブ再開時は引き継がない", async () => {
+    const { doc, host } = fixture();
+    const changes: StoredTabs[] = [];
+    const restored: (SidebarViewState | null)[] = [];
+    let currentState: SidebarViewState | null = null;
+    const workspace = {
+      capture: vi.fn(() => currentState),
+      reset: vi.fn(() => { currentState = null; }),
+      restore: vi.fn(async (state: SidebarViewState | null) => {
+        restored.push(state);
+        if (state && state.kind !== null) currentState = state;
+      }),
+    };
+    vi.mocked(doc.openPath).mockImplementation(async (path: string) => {
+      doc.current.folderRoot = path;
+      doc.current.savePath = null;
+      doc.current.displayPath = path;
+      currentState = { kind: "folder", expandedRelPaths: [], search: null };
+      return true;
+    });
+    const manager = new TabManager(host, doc, { onChange: (s) => changes.push(s), workspace }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [
+        { id: "a", path: "C:\\work-a", kind: "folder", label: "work-a", fileTreeSort: { column: "size", direction: "desc" } },
+        { id: "b", path: "C:\\work-b", kind: "folder", label: "work-b", fileTreeSort: { column: "modified", direction: "asc" } },
+      ],
+      activeId: "a",
+    }, null);
+
+    expect(restored).toEqual([{
+      kind: null,
+      expandedRelPaths: [],
+      search: null,
+      fileTreeSort: { column: "size", direction: "desc" },
+    }]);
+
+    manager.syncFileTreeSort({ column: "name", direction: "desc" });
+    expect(changes.at(-1)?.tabs[0].fileTreeSort).toEqual({ column: "name", direction: "desc" });
+
+    restored.length = 0;
+    await manager.activate("b");
+    expect(restored).toEqual([{
+      kind: null,
+      expandedRelPaths: [],
+      search: null,
+      fileTreeSort: { column: "modified", direction: "asc" },
+    }]);
+
+    await manager.close("b");
+    await manager.reopenLastClosed();
+    expect(manager.state.tabs.find((t) => t.id === "b")?.fileTreeSort).toBeUndefined();
+  });
 });

@@ -17,6 +17,7 @@ interface MountOptions {
   onExpandFolder?: SidebarPorts["onExpandFolder"];
   onFolderMetadata?: SidebarPorts["onFolderMetadata"];
   onAutoFitChange?: (enabled: boolean, width: number) => void;
+  onSortChange?: SidebarPorts["onSortChange"];
   onExpandedLinkLost?: SidebarPorts["onExpandedLinkLost"];
 }
 
@@ -34,6 +35,7 @@ function mount({
   onExpandFolder,
   onFolderMetadata,
   onAutoFitChange,
+  onSortChange,
   onExpandedLinkLost,
 }: MountOptions = {}) {
   const host = document.createElement("div");
@@ -52,6 +54,7 @@ function mount({
     onExpandFolder: expandFolderMock,
     onFolderMetadata,
     onAutoFitChange,
+    onSortChange,
     onExpandedLinkLost,
     onTreeError: vi.fn(async () => {}),
     onSearch,
@@ -211,7 +214,7 @@ describe("Feature: Sidebar", () => {
     sidebar.setEntries(["empty", "ten", "ninetynine", "many"].map(name => ({ name, is_dir: true, is_archive: false })));
     const checkbox = host.querySelector<HTMLInputElement>('input[aria-label="サイズ"]')!;
     checkbox.click();
-    await vi.waitFor(() => expect([...host.querySelectorAll(".fv-size")].map(node => node.textContent)).toEqual(["0件", "10件", "99件", "100件以上"]));
+    await vi.waitFor(() => expect([...host.querySelectorAll(".fv-size")].map(node => node.textContent)).toEqual(["0件", "100件以上", "99件", "10件"]));
     expect([...host.querySelectorAll<HTMLElement>(".fv-size")].map(node => node.style.getPropertyValue("--bar-width"))).toEqual(["", "", "", ""]);
     checkbox.click();
   });
@@ -419,7 +422,7 @@ describe("Feature: Sidebar", () => {
     modified.click(); size.click();
     await vi.waitFor(() => expect(host.querySelectorAll(".fv-size")[2]?.textContent).toBe("100 B"));
     expect([...host.querySelectorAll<HTMLElement>(".fv-size")]
-      .map(x => Math.round(parseFloat(x.style.getPropertyValue("--bar-width"))))).toEqual([15, 52, 100]);
+      .map(x => Math.round(parseFloat(x.style.getPropertyValue("--bar-width"))))).toEqual([0, 43, 100]);
     expect([...host.querySelectorAll<HTMLElement>(".fv-modified")]
       .map(x => Math.round(parseFloat(x.style.getPropertyValue("--bar-width"))))).toEqual([100, 50, 0]);
     expect(host.querySelector(".fv-modified")?.textContent).toBe(`${new Date(0).toLocaleDateString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit" })} ${new Date(0).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`);
@@ -679,6 +682,7 @@ describe("Feature: Sidebar", () => {
     const { host, sidebar } = mount();
     sidebar.setWorkspaceSearch("C:\\workspace");
     sidebar.setEntries([{ name: "memo.txt", is_dir: false, is_archive: false }]);
+    host.querySelector<HTMLButtonElement>(".fv-search-toggle")!.click();
     const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
 
     input.value = "needle";
@@ -1595,7 +1599,7 @@ describe("Feature: Sidebar", () => {
       { name: "other", is_dir: true, is_archive: false },
     ]);
 
-    expect(host.querySelectorAll(".fv-toolbar button")).toHaveLength(2);
+    expect(host.querySelectorAll(".fv-toolbar button")).toHaveLength(3);
     const unfold = host.querySelector<HTMLButtonElement>(".fv-unfold")!;
     expect(unfold.title).toBe("すべて開く");
     unfold.click();
@@ -1960,6 +1964,7 @@ describe("Feature: Sidebar", () => {
     const { host, sidebar } = mount();
     sidebar.setEntries([{ name: "a.txt", is_dir: false, is_archive: false }]);
     sidebar.setWorkspaceSearch("C:\\workspace");
+    host.querySelector<HTMLButtonElement>(".fv-search-toggle")!.click();
     const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
     input.value = "needle";
     input.dispatchEvent(new Event("input"));
@@ -2140,6 +2145,7 @@ describe("Feature: Sidebar", () => {
     try {
       sidebar.setWorkspaceSearch("C:\\work");
       sidebar.setEntries([{ name: "long-file.txt", is_dir: false, is_archive: false }]);
+      host.querySelector<HTMLButtonElement>(".fv-search-toggle")!.click();
       const searchInput = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
       searchInput.value = "needle";
       searchInput.dispatchEvent(new Event("input"));
@@ -2363,5 +2369,161 @@ describe("Feature: Sidebar", () => {
     await vi.waitFor(() => expect(rowOf("ok.txt").classList.contains("sel")).toBe(true));
     expect(rowOf("huge.txt").classList.contains("sel")).toBe(false);
     expect(rowOf("broken.txt").classList.contains("sel")).toBe(false);
+  });
+
+  // Feature: ファイルツリー検索ボタン
+  // Scenario: ツールバーの検索ボタンで検索パネルを開閉し、閉時に検索語を保持して通常ツリーへ戻す
+  // Given: フォルダタブを表示している
+  // When: 検索ボタンで開いて検索し、再度クリックして閉じてからもう一度開く
+  // Then: 初期状態は閉じており、閉時に通常ツリーへ戻り、再展開時は検索語を保持したまま待機する。アーカイブ表示ではボタン非表示
+  it("Scenario: ツールバー検索ボタンで検索パネルを開閉しアーカイブ表示では隠す", async () => {
+    vi.useFakeTimers();
+    try {
+      const onSearch = vi.fn(async () => ({
+        results: [{ rel_path: "a.txt", line: 1, col: 1, preview: "needle", highlights: [[0, 6]] as [number, number][], is_filename: false, score: 1 }],
+        scanned_files: 1,
+        skipped_files: 0,
+        hit_file_limit: false,
+        hit_result_limit: false,
+        pattern_error: null,
+        file_name_match_mode: "strict" as const,
+      }));
+      const { host, sidebar } = mount({ onSearch });
+      sidebar.setWorkspaceSearch("C:\\workspace");
+      sidebar.setEntries([{ name: "a.txt", is_dir: false, is_archive: false }]);
+
+      const toggle = host.querySelector<HTMLButtonElement>(".fv-search-toggle")!;
+      const searchBar = host.querySelector<HTMLElement>(".ws-search")!;
+      expect(toggle.hidden).toBe(false);
+      expect(toggle.classList.contains("on")).toBe(false);
+      expect(searchBar.hidden).toBe(true);
+
+      toggle.click();
+      expect(toggle.classList.contains("on")).toBe(true);
+      expect(searchBar.hidden).toBe(false);
+
+      const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+      input.value = "needle";
+      input.dispatchEvent(new Event("input"));
+      await vi.advanceTimersByTimeAsync(150);
+      expect(host.querySelector(".ws-group")).not.toBeNull();
+
+      toggle.click();
+      expect(toggle.classList.contains("on")).toBe(false);
+      expect(searchBar.hidden).toBe(true);
+      expect(host.querySelector(".fv-folder-rows")).not.toBeNull();
+
+      toggle.click();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(input.value).toBe("needle");
+      expect(host.querySelector(".fv-folder-rows")).not.toBeNull();
+      expect(onSearch).toHaveBeenCalledTimes(1);
+
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(searchBar.hidden).toBe(true);
+      expect(document.activeElement).toBe(host.querySelector(".fv-tree"));
+
+      sidebar.setWorkspaceSearch(null);
+      sidebar.setArchiveRoot("book.zip");
+      expect(toggle.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Feature: ファイルツリー見出し行によるソートと列非表示時の自動リセット
+  // Scenario: 見出し行クリックでソートし、メタデータ到着時に再ソート、ソート列非表示で名前昇順へ戻す
+  // Given: フォルダ1件とファイル2件がある
+  // When: サイズ列を表示して見出しクリック、さらにサイズ列を非表示にする
+  // Then: フォルダ先頭・サイズ降順→昇順へ切り替わり、列非表示で名前昇順へ自動復帰し onSortChange が通知される
+  it("Scenario: 見出し行クリックでソートし列非表示で名前昇順へ自動復帰する", async () => {
+    const onSortChange = vi.fn();
+    let resolveMeta!: (values: { size: number; modified: number; incomplete: boolean; is_link: boolean; child_count?: number }[]) => void;
+    const onFolderMetadata = vi.fn(() => new Promise<{ size: number; modified: number; incomplete: boolean; is_link: boolean; child_count?: number }[]>((resolve) => {
+      resolveMeta = resolve;
+    }));
+    const { host, sidebar } = mount({ onFolderMetadata, onSortChange });
+    sidebar.setWorkspaceSearch("C:\\workspace");
+    sidebar.setEntries([
+      { name: "dir", is_dir: true, is_archive: false },
+      { name: "small.txt", is_dir: false, is_archive: false },
+      { name: "large.txt", is_dir: false, is_archive: false },
+    ]);
+
+    expect([...host.querySelectorAll(".fv-header-col")].map((el) => el.textContent)).toEqual(["名前▲"]);
+    const sizeCheck = host.querySelector<HTMLInputElement>('input[aria-label="サイズ"]')!;
+    try {
+      sizeCheck.click();
+      expect([...host.querySelectorAll(".fv-header-col")].map((el) => el.textContent)).toEqual(["名前▲", "サイズ"]);
+
+      host.querySelector<HTMLButtonElement>('[data-sort-column="size"]')!.click();
+      expect(onSortChange).toHaveBeenLastCalledWith({ column: "size", direction: "desc" });
+
+      resolveMeta([
+        { size: 0, modified: 100, incomplete: false, is_link: false, child_count: 1 },
+        { size: 5000, modified: 200, incomplete: false, is_link: false },
+        { size: 100, modified: 300, incomplete: false, is_link: false },
+      ]);
+      await vi.waitFor(() => {
+        expect([...host.querySelectorAll<HTMLElement>(".fv-row")].map((r) => r.dataset.relPath)).toEqual([
+          "dir",
+          "large.txt",
+          "small.txt",
+        ]);
+      });
+
+      host.querySelector<HTMLButtonElement>('[data-sort-column="size"]')!.click();
+      expect(onSortChange).toHaveBeenLastCalledWith({ column: "size", direction: "asc" });
+      expect([...host.querySelectorAll<HTMLElement>(".fv-row")].map((r) => r.dataset.relPath)).toEqual([
+        "dir",
+        "small.txt",
+        "large.txt",
+      ]);
+
+      expect(sidebar.captureViewState().fileTreeSort).toEqual({ column: "size", direction: "asc" });
+
+      sizeCheck.click();
+      expect(onSortChange).toHaveBeenLastCalledWith({ column: "name", direction: "asc" });
+      expect([...host.querySelectorAll<HTMLElement>(".fv-row")].map((r) => r.dataset.relPath)).toEqual([
+        "dir",
+        "large.txt",
+        "small.txt",
+      ]);
+    } finally {
+      if (sizeCheck.checked) sizeCheck.click();
+    }
+  });
+
+  // Feature: サイズバーの最小値 0%・単一 50%・全 0 B 0%
+  // Scenario: 11 KB と 2 MB では 11 KB が 0%、1 件のみの 11 KB は 50% になる
+  // Given: 2 ファイル(11 KB, 2 MB)と 1 ファイル(11 KB)のフォルダ
+  // When: サイズ列を表示する
+  // Then: 2 ファイル時は [0, 100]%、1 ファイル時は [50]% になる
+  it("Scenario: サイズバーは最小値 0%・単一ファイル 50% になる", async () => {
+    const onFolderMetadata = vi.fn(async (paths: string[]) => paths.map((p) => ({
+      size: p === "small.txt" ? 11 * 1024 : 2 * 1024 * 1024,
+      modified: 0,
+      incomplete: false,
+      is_link: false,
+    })));
+    const { host, sidebar } = mount({ onFolderMetadata });
+    sidebar.setEntries([
+      { name: "small.txt", is_dir: false, is_archive: false },
+      { name: "big.txt", is_dir: false, is_archive: false },
+    ]);
+    const sizeCheck = host.querySelector<HTMLInputElement>('input[aria-label="サイズ"]')!;
+    try {
+      sizeCheck.click();
+      await vi.waitFor(() => expect(host.querySelectorAll(".fv-size")[1]?.textContent).toBe("11 KB"));
+      expect([...host.querySelectorAll<HTMLElement>(".fv-size")]
+        .map((x) => Math.round(parseFloat(x.style.getPropertyValue("--bar-width"))))).toEqual([100, 0]);
+
+      sidebar.setEntries([{ name: "small.txt", is_dir: false, is_archive: false }]);
+      await vi.waitFor(() => expect(host.querySelector(".fv-size")?.textContent).toBe("11 KB"));
+      expect(Math.round(parseFloat(host.querySelector<HTMLElement>(".fv-size")!.style.getPropertyValue("--bar-width")))).toBe(50);
+    } finally {
+      if (sizeCheck.checked) sizeCheck.click();
+    }
   });
 });

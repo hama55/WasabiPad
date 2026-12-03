@@ -41,6 +41,7 @@ export interface WorkspaceSearchPorts {
   // 検索条件が変わった。保存先を知るのは呼び出し側 (ここは永続化を知らない)
   onOptionsChange: (options: WorkspaceSearchOptions) => void;
   onClear?: () => void;
+  onClose?: (hadFocus: boolean) => void;
   // 出すべき中身が変わった → 器の描き替えを頼む
   onViewChange: () => void;
 }
@@ -52,6 +53,7 @@ const AUTO_COLLAPSE_MATCHES = 500;
 type ToggleKey = BoolOptionKey;
 type SearchState = WorkspaceSearchOutcome | "searching" | "stopped" | null;
 export interface WorkspaceSearchViewState {
+  open?: boolean;
   pattern: string;
   options: WorkspaceSearchOptions;
   outcome: WorkspaceSearchOutcome | "stopped" | null;
@@ -95,7 +97,7 @@ export class WorkspaceSearchPanel {
   private summary: HTMLElement;
   private toggleButtons = new Map<ToggleKey, HTMLButtonElement>();
   private options: WorkspaceSearchOptions;
-  private searchOptionsChangedWhileHidden = false;
+  private isOpen = false;
   private folderRoot: string | null = null;
   private viewState = createSearchViewState();
   private hiddenPattern = "";
@@ -131,16 +133,38 @@ export class WorkspaceSearchPanel {
     this.syncSearchInput = addSearchInputActions(this.searchInput, error => this.reportUiError(error));
     addSearchInputActions(this.replaceInput, error => this.reportUiError(error));
     this.searchInput.addEventListener("input", () => this.queueSearch());
+    this.searchInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        this.queueSearch(0);
+      }
+    });
+    this.bar.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.close();
+      }
+    });
+  }
+
+  get opened(): boolean {
+    return this.isOpen;
   }
 
   // 結果ツリーを出すべきか (検索中か、結果が確定しているか)
   get showing(): boolean {
-    return this.folderRoot !== null && this.state.outcome !== null;
+    return this.folderRoot !== null && this.isOpen && this.state.outcome !== null;
   }
 
   setFolderRoot(folderRoot: string | null) {
     if (folderRoot === this.folderRoot) {
-      this.bar.hidden = folderRoot === null;
+      if (folderRoot === null) {
+        this.isOpen = false;
+        this.bar.hidden = true;
+      } else {
+        this.bar.hidden = !this.isOpen;
+      }
       return;
     }
     this.openRequest++;
@@ -157,20 +181,62 @@ export class WorkspaceSearchPanel {
       this.viewState.pattern = this.hiddenPattern;
       this.hiddenPattern = "";
     }
-    this.bar.hidden = folderRoot === null;
+    this.isOpen = false;
+    this.bar.hidden = true;
     if (folderRoot) {
       this.searchInput.value = this.state.pattern;
       this.syncSearchInput();
-      if (this.searchOptionsChangedWhileHidden) {
-        this.searchOptionsChangedWhileHidden = false;
-        if (this.searchInput.value) this.queueSearch(0);
-      }
     }
     this.ports.onViewChange();
   }
 
+  open(focus = true) {
+    if (this.folderRoot === null) return;
+    if (this.isOpen) {
+      if (focus) {
+        this.focusSearch();
+        this.searchInput.select();
+      }
+      return;
+    }
+    this.isOpen = true;
+    this.bar.hidden = false;
+    this.searchInput.value = this.state.pattern;
+    this.syncSearchInput();
+    this.syncTargetToggles();
+    this.ports.onViewChange();
+    if (focus) {
+      this.focusSearch();
+      this.searchInput.select();
+    }
+  }
+
+  close() {
+    if (!this.isOpen) return;
+    const hadFocus = this.bar.contains(document.activeElement);
+    const hadResults = this.state.outcome !== null;
+    this.openRequest++;
+    this.searchGen++;
+    window.clearTimeout(this.searchTimer);
+    if (this.running) this.cancelRunningSearch();
+    this.state.outcome = null;
+    this.state.partial = [];
+    this.state.selected = null;
+    this.state.collapseByDefault = false;
+    this.state.collapsed.clear();
+    this.state.collapseTouched = false;
+    this.searchStop.hidden = true;
+    this.summary.hidden = true;
+    this.summary.replaceChildren();
+    this.isOpen = false;
+    this.bar.hidden = true;
+    if (hadResults) this.ports.onClear?.();
+    this.ports.onViewChange();
+    this.ports.onClose?.(hadFocus);
+  }
+
   focusSearch() {
-    if (this.folderRoot !== null) this.searchInput.focus();
+    if (this.folderRoot !== null && this.isOpen) this.searchInput.focus();
   }
 
   resetViewState(options = this.options) {
@@ -185,7 +251,7 @@ export class WorkspaceSearchPanel {
     this.options = clampSearchOptions(options);
     this.syncTargetToggles();
     this.hiddenPattern = "";
-    this.searchOptionsChangedWhileHidden = false;
+    this.isOpen = false;
     this.searchInput.value = "";
     this.syncSearchInput();
     this.searchStop.hidden = true;
@@ -199,6 +265,7 @@ export class WorkspaceSearchPanel {
     if (this.state.outcome === "searching") this.stop();
     const state = this.state;
     return {
+      open: this.isOpen,
       pattern: state.pattern,
       options: cloneSearchOptions(this.options),
       outcome: cloneSearchOutcome(state.outcome),
@@ -236,8 +303,8 @@ export class WorkspaceSearchPanel {
     if (this.state.selected && !this.shownResults().some((result) => searchResultKey(result) === this.state.selected)) {
       this.state.selected = null;
     }
-    this.searchOptionsChangedWhileHidden = false;
-    this.bar.hidden = false;
+    this.isOpen = snapshot.open ?? (outcome !== null);
+    this.bar.hidden = !this.isOpen;
     this.ports.onViewChange();
   }
 
@@ -347,11 +414,10 @@ export class WorkspaceSearchPanel {
   setSearchOptions(options: WorkspaceSearchOptions) {
     this.options = clampSearchOptions(options);
     this.syncTargetToggles();
-    if (!this.folderRoot) {
-      this.searchOptionsChangedWhileHidden = true;
+    if (!this.folderRoot || !this.isOpen) {
       return;
     }
-    if (this.searchInput.value) this.queueSearch(0);
+    if (this.showing && this.searchInput.value) this.queueSearch(0);
     else this.ports.onViewChange();
   }
 
@@ -381,6 +447,7 @@ export class WorkspaceSearchPanel {
   }
 
   private queueSearch(delay = 150) {
+    if (!this.folderRoot || !this.isOpen) return;
     const pat = this.searchInput.value;
     this.state.pattern = pat;
     this.state.selected = null;

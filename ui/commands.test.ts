@@ -97,4 +97,22 @@ describe("Feature: command registry", () => {
     expect(focusWorkspaceSearch).toHaveBeenCalledOnce();
     expect(openEditorSearch).toHaveBeenCalledOnce();
   });
+
+  // Feature: サイドバー領域からの Ctrl-F 検索展開
+  // Scenario: サイドバー（ツールバーや見出し行など #sidebar 配下）にフォーカスがある状態で Ctrl-F を押す
+  // Given: #sidebar 配下の要素
+  // When: runFindForTarget を実行する
+  // Then: focusWorkspaceSearch が呼ばれ、openEditorSearch は呼ばれない
+  it("Scenario: #sidebar 配下のフォーカスでもファイルツリー検索を開く", () => {
+    const openEditorSearch = vi.fn();
+    const focusWorkspaceSearch = vi.fn();
+    const target = {
+      closest: (selector: string) => selector === "#sidebar" ? {} as Element : null,
+    } as unknown as EventTarget;
+
+    runFindForTarget(target, { openEditorSearch, focusWorkspaceSearch });
+
+    expect(focusWorkspaceSearch).toHaveBeenCalledOnce();
+    expect(openEditorSearch).not.toHaveBeenCalled();
+  });
 });

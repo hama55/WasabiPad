@@ -285,3 +285,19 @@ describe("Feature: ステータスバーのテーマ枠色化と1行固定", () 
     expect(style).toMatch(/#statusbar button, #statusbar select\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s);
   });
 });
+
+describe("Feature: ファイルツリー見出し行とツールバー検索ボタンの配置", () => {
+  // Scenario: 見出し行を上端へ固定し、ツールバー・検索パネル・見出し行の重なり順を保つ
+  // Given: style.css のファイルツリー関連定義を読み込む
+  // When: .fv-toolbar, .ws-search, .fv-header, .fv-tree の配置規則を検査する
+  // Then: z-index が 3 -> 2 -> 1 の順で重なり、.fv-header が top: 0 で固定され .fv-tree に scroll-padding-top が設定される
+  it("Scenario: ツールバー・検索パネル・見出し行の sticky 重なり順と幅整合を保つ", () => {
+    expect(style).toMatch(/\.fv-toolbar\s*\{[^}]*z-index:\s*3;/s);
+    expect(style).toMatch(/\.fv-toolbar button\.on\s*\{[^}]*background:\s*var\(--accent\);/s);
+    expect(style).toMatch(/\.ws-search\s*\{[^}]*z-index:\s*2;/s);
+    expect(style).toMatch(/\.fv-tree\s*\{[^}]*scroll-padding-top:\s*var\(--fv-row-height\);/s);
+    expect(style).toMatch(/\.fv-folder-rows\s*>\s*\.fv-header\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*1;/s);
+    expect(style).toMatch(/\.fv-header-modified\s*\{[^}]*width:\s*16ch;/s);
+    expect(style).toMatch(/\.fv-header-size\s*\{[^}]*width:\s*12ch;/s);
+  });
+});

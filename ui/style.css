@@ -249,7 +249,7 @@ body.preview-resizing iframe,
 body.diagram-dragging iframe { pointer-events: none; }
 /* ---- ファイルツリー共通操作 ---- */
 .fv-toolbar {
-  position: sticky; top: -4px; z-index: 2;
+  position: sticky; top: -4px; z-index: 3; flex: none;
   display: flex; justify-content: flex-start; gap: 2px;
   min-height: 24px; box-sizing: border-box;
   padding: 0 4px 4px; background: var(--bg-side);
@@ -259,9 +259,12 @@ body.diagram-dragging iframe { pointer-events: none; }
   font-size: 14px; line-height: 20px; cursor: default;
 }
 .fv-toolbar button:hover { background: var(--hover); color: var(--fg); }
+.fv-toolbar button.on { background: var(--accent); color: #fff; }
+.fv-toolbar button[hidden] { display: none; }
 .fv-tree {
   --fv-row-height: 22px;
   flex: 1; min-height: 0; overflow: auto;
+  scroll-padding-top: var(--fv-row-height);
   display: flex; flex-direction: column;
 }
 .fv-tree > * { flex: none; }
@@ -277,7 +280,7 @@ body.diagram-dragging iframe { pointer-events: none; }
 /* 結果が長くなるため、入力欄と件数は上端へ貼り付けたままにする */
 .ws-search {
   --ws-input-indent: 20px;
-  position: sticky; top: 20px; z-index: 1;
+  position: sticky; top: 20px; z-index: 2; flex: none;
   padding: 4px; background: var(--bg-side);
 }
 .ws-search[hidden] { display: none; }
@@ -423,6 +426,25 @@ body.diagram-dragging iframe { pointer-events: none; }
 .fv-modified-value { display: inline-flex; gap: 1ch; white-space: nowrap; }
 .fv-size { width: 12ch; flex: none; text-align: right; }
 .fv-modified-value, .fv-size { background: linear-gradient(to left, color-mix(in srgb, var(--accent) 13.5%, transparent) var(--bar-width, 0%), transparent var(--bar-width, 0%)); }
+.fv-folder-rows > .fv-header {
+  position: sticky; top: 0; z-index: 1;
+  display: flex; align-items: center;
+  width: auto; min-width: 100%; height: var(--fv-row-height); box-sizing: border-box;
+  padding-left: 4px; background: var(--bg-side); border-bottom: 1px solid var(--border);
+}
+.fv-tree.fv-auto-fit .fv-folder-rows > .fv-header { width: 100%; min-width: 0; }
+.fv-header-col {
+  display: flex; align-items: center; gap: 3px; height: 100%;
+  border: 0; background: none; color: var(--fg-dim); padding: 0;
+  font: 11px var(--font-ui); cursor: default; white-space: nowrap;
+}
+.fv-header-col:hover, .fv-header-col[aria-sort] { color: var(--fg); }
+.fv-header-name { flex: 1 0 auto; min-width: 0; padding-left: 22px; text-align: left; }
+.fv-tree.fv-auto-fit .fv-header-name { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; }
+.fv-header-meta { display: flex; gap: 2px; flex: none; margin-left: 6px; font-size: 11px; }
+.fv-header-modified { width: 16ch; flex: none; justify-content: flex-start; text-align: left; }
+.fv-header-size { width: 12ch; flex: none; justify-content: flex-end; text-align: right; }
+.fv-header-indicator { font-size: 9px; line-height: 1; }
 .fv-row.sel { background: var(--sel-row); }
 .fv-row.fv-cut { opacity: .55; }
 .fv-row.fv-drop-target { background: color-mix(in srgb, var(--accent) 25%, transparent); }

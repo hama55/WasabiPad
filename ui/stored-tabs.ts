@@ -1,5 +1,6 @@
 import type { Pos } from "./api";
 import { isEditorViewState, type EditorViewState } from "./editor-view-state";
+import { isTreeSortState, type TreeSortState } from "./tree-sort";
 
 export interface StoredTab {
   id: string;
@@ -14,6 +15,7 @@ export interface StoredTab {
   selectedRelPath?: string;
   selectedLine?: number;
   fileTreeWidth?: number;
+  fileTreeSort?: TreeSortState;
 }
 
 export interface StoredTabs {
@@ -48,6 +50,7 @@ export function isStoredTab(value: unknown): value is StoredTab {
       || (typeof candidate.selectedLine === "number" && Number.isInteger(candidate.selectedLine) && candidate.selectedLine >= 0))
     && (!("fileTreeWidth" in candidate) || candidate.fileTreeWidth === undefined
       || (typeof candidate.fileTreeWidth === "number" && Number.isFinite(candidate.fileTreeWidth)))
+    && (!("fileTreeSort" in candidate) || candidate.fileTreeSort === undefined || isTreeSortState(candidate.fileTreeSort))
     && (!("viewState" in candidate) || candidate.viewState === undefined || isEditorViewState(candidate.viewState));
 }
 
@@ -68,9 +71,15 @@ export function normalizeStoredTabs(value: unknown): StoredTabs | null {
   const tabs = candidate.tabs.map((tab) => {
     if (isStoredTab(tab)) return tab;
     if (typeof tab !== "object" || tab === null || Array.isArray(tab)) return null;
-    const withoutInvalidWidth = { ...(tab as Record<string, unknown>) };
-    delete withoutInvalidWidth.fileTreeWidth;
-    return isStoredTab(withoutInvalidWidth) ? withoutInvalidWidth : null;
+    const cleaned = { ...(tab as Record<string, unknown>) };
+    if ("fileTreeWidth" in cleaned && cleaned.fileTreeWidth !== undefined
+      && !(typeof cleaned.fileTreeWidth === "number" && Number.isFinite(cleaned.fileTreeWidth))) {
+      delete cleaned.fileTreeWidth;
+    }
+    if ("fileTreeSort" in cleaned && cleaned.fileTreeSort !== undefined && !isTreeSortState(cleaned.fileTreeSort)) {
+      delete cleaned.fileTreeSort;
+    }
+    return isStoredTab(cleaned) ? cleaned : null;
   });
   return tabs.every((tab): tab is StoredTab => tab !== null)
     ? { tabs, activeId: candidate.activeId }
