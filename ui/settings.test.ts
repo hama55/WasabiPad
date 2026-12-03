@@ -590,4 +590,26 @@ describe("Feature: settings", () => {
     await flushSettings();
   });
 
+  // Feature: 同一設定キーの未送信更新コアレス
+  // Scenario: 送信待機中に同一キーを複数回更新すると最新値だけ1回送信する
+  // Given: 最初の setSetting("sidebarWidth", 200) の updateSetting が未解決である
+  // When: 完了前に 210, 220, 230 を連続更新し、最初の保存を解決して flushSettings() する
+  // Then: updateSetting は 200 と 230 の計2回だけ呼ばれ、中間値 210, 220 は送信されない
+  it("Scenario: 送信待機中の同一キー連続更新を最新値へコアレスする", async () => {
+    let releaseFirst!: () => void;
+    updateSettingMock.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseFirst = resolve; }));
+
+    setSetting("sidebarWidth", 200);
+    await vi.waitFor(() => expect(updateSettingMock).toHaveBeenCalledOnce());
+    setSetting("sidebarWidth", 210);
+    setSetting("sidebarWidth", 220);
+    setSetting("sidebarWidth", 230);
+    releaseFirst();
+
+    await flushSettings();
+    expect(updateSettingMock).toHaveBeenCalledTimes(2);
+    expect(updateSettingMock).toHaveBeenNthCalledWith(1, "sidebarWidth", "200");
+    expect(updateSettingMock).toHaveBeenNthCalledWith(2, "sidebarWidth", "230");
+  });
+
 });

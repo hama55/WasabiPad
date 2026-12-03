@@ -1,5 +1,6 @@
 // テスト専用の偽 backend。DocumentClient の口だけを満たし、文書は文字列配列で持つ。
 import type { DocumentClient, EditManyItem, EditResult, Pos } from "./api";
+import { markdownFenceState } from "./editor-edit-plan";
 
 export interface FakeDocument {
   client: DocumentClient;
@@ -46,6 +47,10 @@ export function fakeDocument(initial = ""): FakeDocument {
       return lines.slice(start, start + count);
     },
     lineCharLen: async (line) => charsOf(line).length,
+    markdownFenceStateBefore: async (line) => {
+      calls.push(`markdownFenceStateBefore(${line})`);
+      return markdownFenceState(lines.slice(0, line));
+    },
     edit: async (start, end, caretBefore, inserted) => {
       calls.push(`edit(${start.line}:${start.col},${end.line}:${end.col},${JSON.stringify(inserted)})`);
       const before = lines.slice();

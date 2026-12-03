@@ -338,6 +338,7 @@ impl ExternalPreviewOperations {
                 ActiveJob {
                     input_key: input_key.clone(),
                     cancelled: cancelled.clone(),
+                    runtime: Arc::new(Mutex::new(ActiveRuntime::default())),
                 },
             );
             jobs.latest_by_input
@@ -345,6 +346,14 @@ impl ExternalPreviewOperations {
             cancelled
         };
         Ok((cancelled, input_path))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn active_runtime(&self, request_id: &str) -> Option<Arc<Mutex<ActiveRuntime>>> {
+        let jobs = self.jobs.lock().ok()?;
+        jobs.active
+            .get(request_id)
+            .map(|active| active.runtime.clone())
     }
 
     pub(crate) fn cancel(&self, request_id: &str) -> Result<(), String> {
@@ -450,13 +459,15 @@ impl ExternalPreviewOperations {
 
     #[allow(dead_code)]
     pub(crate) fn cleanup_all(&self) -> Result<(), String> {
-        let targets: Vec<(PathBuf, PathBuf)> = {
+        let (active_runtimes, targets) = {
             let mut jobs = self
                 .jobs
                 .lock()
                 .map_err(|_| "External preview job registry is unavailable.".to_owned())?;
+            let mut runtimes = Vec::with_capacity(jobs.active.len());
             for active in jobs.active.values() {
                 active.cancelled.store(true, Ordering::Release);
+                runtimes.push(active.runtime.clone());
             }
             let mut seen = HashSet::new();
             let mut collected = Vec::new();
@@ -472,10 +483,27 @@ impl ExternalPreviewOperations {
             }
             jobs.latest_by_input.clear();
             jobs.cancelled_before_start.clear();
-            collected
+            (runtimes, collected)
         };
 
         let mut errors = Vec::new();
+        for runtime in active_runtimes {
+            let (pid, job_dir) = {
+                if let Ok(mut guard) = runtime.lock() {
+                    (guard.pid.take(), guard.job_dir.take())
+                } else {
+                    (None, None)
+                }
+            };
+            if let Some(pid) = pid {
+                terminate_pid(pid);
+            }
+            if let Some(dir) = job_dir {
+                if let Err(error) = cleanup_active_job_dir(&dir) {
+                    errors.push(error);
+                }
+            }
+        }
         for (output_path, work_root) in targets {
             if let Err(error) = cleanup_job(&output_path, &work_root) {
                 errors.push(error);
@@ -882,9 +910,16 @@ struct JobRegistry {
     session_outputs: HashMap<String, SessionOutput>,
 }
 
+#[derive(Default)]
+pub(crate) struct ActiveRuntime {
+    pid: Option<u32>,
+    job_dir: Option<PathBuf>,
+}
+
 struct ActiveJob {
     input_key: String,
     cancelled: Arc<AtomicBool>,
+    runtime: Arc<Mutex<ActiveRuntime>>,
 }
 
 struct CompletedJob {
@@ -1066,6 +1101,34 @@ fn process_is_running(pid: u32) -> bool {
     }
 }
 
+pub const DEFAULT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct ChildPidGuard<'a> {
+    runtime: Option<&'a Arc<Mutex<ActiveRuntime>>>,
+}
+
+impl<'a> ChildPidGuard<'a> {
+    fn new(runtime: Option<&'a Arc<Mutex<ActiveRuntime>>>, pid: u32) -> Self {
+        if let Some(rt) = runtime {
+            if let Ok(mut guard) = rt.lock() {
+                guard.pid = Some(pid);
+            }
+        }
+        Self { runtime }
+    }
+}
+
+impl Drop for ChildPidGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime {
+            if let Ok(mut guard) = rt.lock() {
+                guard.pid = None;
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub fn run_external_preview(
     executable: &Path,
     args: &[String],
@@ -1074,12 +1137,84 @@ pub fn run_external_preview(
     work_root: &Path,
     cancelled: &AtomicBool,
 ) -> Result<ExternalPreviewResult, String> {
+    run_external_preview_internal(
+        executable,
+        args,
+        input_path,
+        output_format,
+        work_root,
+        cancelled,
+        DEFAULT_EXECUTION_TIMEOUT,
+        None,
+    )
+}
+
+#[allow(dead_code)]
+pub fn run_external_preview_with_timeout(
+    executable: &Path,
+    args: &[String],
+    input_path: &Path,
+    output_format: ExternalPreviewFormat,
+    work_root: &Path,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+) -> Result<ExternalPreviewResult, String> {
+    run_external_preview_internal(
+        executable,
+        args,
+        input_path,
+        output_format,
+        work_root,
+        cancelled,
+        timeout,
+        None,
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn run_external_preview_with_runtime(
+    executable: &Path,
+    args: &[String],
+    input_path: &Path,
+    output_format: ExternalPreviewFormat,
+    work_root: &Path,
+    cancelled: &AtomicBool,
+    runtime: Option<&Arc<Mutex<ActiveRuntime>>>,
+) -> Result<ExternalPreviewResult, String> {
+    run_external_preview_internal(
+        executable,
+        args,
+        input_path,
+        output_format,
+        work_root,
+        cancelled,
+        DEFAULT_EXECUTION_TIMEOUT,
+        runtime,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_external_preview_internal(
+    executable: &Path,
+    args: &[String],
+    input_path: &Path,
+    output_format: ExternalPreviewFormat,
+    work_root: &Path,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+    runtime: Option<&Arc<Mutex<ActiveRuntime>>>,
+) -> Result<ExternalPreviewResult, String> {
     if cancelled.load(Ordering::Acquire) {
         return Err("External preview cancelled".to_owned());
     }
     let input_path = validate_input_path(input_path)?;
     validate_executable(executable)?;
     let mut job = create_job_directory(work_root)?;
+    if let Some(rt) = runtime {
+        if let Ok(mut guard) = rt.lock() {
+            guard.job_dir = Some(job.path.clone());
+        }
+    }
     let output_path = job
         .path
         .join(format!("index.{}", output_format.extension()));
@@ -1114,9 +1249,24 @@ pub fn run_external_preview(
     let mut child = command
         .spawn()
         .map_err(|error| format!("Could not start external preview: {error}"))?;
+    let _pid_guard = ChildPidGuard::new(runtime, child.id());
+    let started_at = Instant::now();
     let status = loop {
         if cancelled.load(Ordering::Acquire) {
             let message = stop_child(&mut child, "External preview cancelled".to_owned());
+            return Err(external_preview_error_with_output(
+                message,
+                (capture_stream(&stdout_path), capture_stream(&stderr_path)),
+            ));
+        }
+        if started_at.elapsed() >= timeout {
+            let message = stop_child(
+                &mut child,
+                format!(
+                    "External preview timed out after {} seconds",
+                    timeout.as_secs().max(1)
+                ),
+            );
             return Err(external_preview_error_with_output(
                 message,
                 (capture_stream(&stdout_path), capture_stream(&stderr_path)),
@@ -1139,6 +1289,7 @@ pub fn run_external_preview(
             }
         }
     };
+    drop(_pid_guard);
 
     if cancelled.load(Ordering::Acquire) {
         return Err("External preview cancelled".to_owned());
@@ -1586,8 +1737,11 @@ pub(crate) fn system_root_executable(relative: &str) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn terminate_child(child: &mut Child) {
-    let id = child.id().to_string();
+fn terminate_pid(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let id = pid.to_string();
     let mut taskkill = Command::new(system_root_executable(r"System32\taskkill.exe"));
     use std::os::windows::process::CommandExt;
     taskkill.creation_flags(CREATE_NO_WINDOW);
@@ -1597,6 +1751,53 @@ fn terminate_child(child: &mut Child) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !process.is_null() {
+            WaitForSingleObject(process, 2000);
+            CloseHandle(process);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn terminate_pid(pid: u32) {
+    if let Ok(pid) = libc::pid_t::try_from(pid) {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+fn terminate_pid(_pid: u32) {}
+
+fn cleanup_active_job_dir(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Could not inspect active external preview job: {error}")),
+    };
+    if is_symlink_or_reparse_point(&meta)
+        || job_owner_pid(dir).is_none()
+        || !is_regular_file(&dir.join(JOB_MARKER))
+    {
+        return Ok(());
+    }
+    remove_dir_all_with_retry(dir)
+        .map_err(|error| format!("Could not clean active external preview job: {error}"))
+}
+
+#[cfg(windows)]
+fn terminate_child(child: &mut Child) {
+    terminate_pid(child.id());
     let _ = child.kill();
 }
 

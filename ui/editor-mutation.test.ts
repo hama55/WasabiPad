@@ -176,4 +176,23 @@ describe("Feature: EditorMutationController", () => {
     expect(document.calls.filter((call) => call.startsWith("edit("))).toHaveLength(0);
     expect(results).toHaveLength(0);
   });
+
+  // Feature: 大容量 Markdown でのフェンス判定
+  // Scenario: 深い行での改行時に先頭からのチャンク一括取得を行わない
+  // Given: 1500行の Markdown 文書で末尾のリスト行にキャレットがある
+  // When: insertNewlineWithIndent() を実行する
+  // Then: doc.markdownFenceStateBefore が1回だけ呼ばれ、0行目からの doc.lines() 全走査は発生しない
+  it("Scenario: 大容量 Markdown 末尾での改行時に 0 行目からの全チャンク IPC 走査を行わない", async () => {
+    const filler = Array.from({ length: 1500 }, (_, i) => `line ${i}`);
+    filler.push("- item");
+    const { document, selection, controller } = setup(filler.join("\n"));
+    selection.caret = { line: 1500, col: 6 };
+    selection.anchor = { line: 1500, col: 6 };
+
+    await controller.insertNewlineWithIndent();
+
+    expect(document.calls).toContain("markdownFenceStateBefore(1500)");
+    expect(document.calls.filter((call) => call.startsWith("lines(0,"))).toHaveLength(0);
+    expect(document.text().endsWith("- item\n- ")).toBe(true);
+  });
 });

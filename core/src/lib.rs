@@ -37,7 +37,8 @@ pub use bookmarks::{load as load_bookmarks, save as save_bookmarks, Node as Book
 pub use doc::{
     ArchiveAssetReadPlan, Doc, DocInfo, EditManyItem, EditManyResult, EditResult, ExternalCheck,
     ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview, FindCursor, FindOutcome,
-    FindResult, FolderEntry, OpenAs, PosC, ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
+    FindResult, FolderEntry, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC,
+    ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
 };
 pub use fileio::{is_load_cancelled, Encoding, EncodingId, Eol, LOAD_CANCELLED_ERROR};
 pub use filename::{next_available_path, validate_windows_file_name};

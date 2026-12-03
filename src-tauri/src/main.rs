@@ -28,8 +28,8 @@ use viewer::{FindShortcutGuard, ViewerStore};
 use wasabipad_core::{
     self, read_sqlite_preview as read_sqlite_preview_core, BookmarkNode, Doc, DocInfo,
     EditManyItem, EditManyResult, EditResult, EncodingId, Eol, ExternalCheck, ExternalMergePreview,
-    FindCursor, FindOutcome, FindResult, FolderEntry, OfficeExcelSheetChunk, OfficePreview, OpenAs,
-    PosC, PreviewCache,
+    FindCursor, FindOutcome, FindResult, FolderEntry, MarkdownFenceState, OfficeExcelSheetChunk,
+    OfficePreview, OpenAs, PosC, PreviewCache,
     ReplaceChunkResult, SaveOutcome, SearchOptions, SqlitePreview, WorkspaceSearchOutcome,
     EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST,
     EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
@@ -201,6 +201,20 @@ async fn line_char_len(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         document::line_char_len(line, app.state::<Mutex<DocState>>())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn markdown_fence_state_before(
+    line: usize,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<MarkdownFenceState>, String> {
+    access::require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        document::markdown_fence_state_before(line, app.state::<Mutex<DocState>>())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -565,7 +579,17 @@ async fn read_diagram_asset(
     app: AppHandle,
 ) -> Result<tauri::ipc::Response, String> {
     access::require_viewer_or_main(&window)?;
+    let label = window.label().to_owned();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
+        if !access::is_main_window_label(&label) {
+            let _ = resolve_authorized_source_path(
+                &app,
+                &label,
+                &source_path,
+                false,
+                "このビューアの文書以外の図資産は読み込めません",
+            )?;
+        }
         let state = app.state::<Mutex<DocState>>();
         document::read_diagram_asset(path, source_path, state)
     }).await.map_err(|error| error.to_string())??;
@@ -735,12 +759,40 @@ fn release_html_preview(
     state: tauri::State<'_, html_preview::HtmlPreviews>,
 ) -> Result<(), String> {
     access::require_viewer_or_main(&window)?;
-    state.remove(&id)
+    state.remove(window.label(), &id)
+}
+
+enum ExternalHtmlAuthScope<'a> {
+    Main {
+        current_doc_path: Option<&'a std::path::Path>,
+    },
+    Viewer {
+        source_path: Option<&'a std::path::Path>,
+        external_output_path: Option<&'a std::path::Path>,
+    },
+}
+
+fn matches_doc_html_output(doc_path: &std::path::Path, canonical: &std::path::Path) -> bool {
+    let matches_saved = external_preview_runner::saved_output(
+        doc_path,
+        external_preview_runner::ExternalPreviewFormat::Html,
+    )
+    .ok()
+    .flatten()
+    .and_then(|saved| saved.canonicalize().ok())
+    .is_some_and(|saved| saved == canonical);
+    let matches_sibling = external_preview_runner::existing_output(
+        doc_path,
+        external_preview_runner::ExternalPreviewFormat::Html,
+    )
+    .and_then(|existing| existing.canonicalize().ok())
+    .is_some_and(|existing| existing == canonical);
+    matches_saved || matches_sibling
 }
 
 fn authorize_external_html_entry(
     candidate: &std::path::Path,
-    current_doc_path: Option<&std::path::Path>,
+    scope: ExternalHtmlAuthScope<'_>,
     operations: &external_preview_runner::ExternalPreviewOperations,
 ) -> Result<PathBuf, String> {
     let candidate_meta = std::fs::symlink_metadata(candidate)
@@ -751,24 +803,27 @@ fn authorize_external_html_entry(
     let canonical = candidate
         .canonicalize()
         .map_err(|error| format!("External HTML preview path could not be resolved: {error}"))?;
-    let allowed = operations.is_managed_output(&canonical)
-        || current_doc_path.is_some_and(|doc_path| {
-            let matches_saved = external_preview_runner::saved_output(
-                doc_path,
-                external_preview_runner::ExternalPreviewFormat::Html,
-            )
-            .ok()
-            .flatten()
-            .and_then(|saved| saved.canonicalize().ok())
-            .is_some_and(|saved| saved == canonical);
-            let matches_sibling = external_preview_runner::existing_output(
-                doc_path,
-                external_preview_runner::ExternalPreviewFormat::Html,
-            )
-            .and_then(|existing| existing.canonicalize().ok())
-            .is_some_and(|existing| existing == canonical);
-            matches_saved || matches_sibling
-        });
+    let allowed = match scope {
+        ExternalHtmlAuthScope::Main { current_doc_path } => {
+            operations.is_managed_output(&canonical)
+                || current_doc_path
+                    .is_some_and(|doc_path| matches_doc_html_output(doc_path, &canonical))
+        }
+        ExternalHtmlAuthScope::Viewer {
+            source_path,
+            external_output_path,
+        } => {
+            let matches_viewer_output = external_output_path.is_some_and(|ext| {
+                std::fs::symlink_metadata(ext)
+                    .ok()
+                    .is_some_and(|meta| !external_preview_runner::is_symlink_or_reparse_point(&meta))
+                    && ext.canonicalize().ok().is_some_and(|resolved| resolved == canonical)
+            });
+            matches_viewer_output
+                || source_path
+                    .is_some_and(|doc_path| matches_doc_html_output(doc_path, &canonical))
+        }
+    };
     if !allowed {
         return Err("External HTML preview path is not authorized.".to_owned());
     }
@@ -787,12 +842,39 @@ async fn register_external_html_preview(
     tauri::async_runtime::spawn_blocking(move || {
         let candidate = PathBuf::from(&entry_path);
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
-        let current_doc_path = {
-            let doc_state = app.state::<Mutex<DocState>>();
-            state::with_doc(&doc_state, |doc| doc.path().map(PathBuf::from))?
+        let canonical = if access::is_main_window_label(&label) {
+            let current_doc_path = {
+                let doc_state = app.state::<Mutex<DocState>>();
+                state::with_doc(&doc_state, |doc| doc.path().map(PathBuf::from))?
+            };
+            authorize_external_html_entry(
+                &candidate,
+                ExternalHtmlAuthScope::Main {
+                    current_doc_path: current_doc_path.as_deref(),
+                },
+                &operations,
+            )?
+        } else {
+            let (source_path, external_output_path) = {
+                let store = app.state::<ViewerStore>();
+                let map = store.0.lock().map_err(|error| error.to_string())?;
+                let payload = map
+                    .get(&label)
+                    .ok_or_else(|| "Viewer window is not registered.".to_owned())?;
+                (
+                    payload.source_path.as_deref().map(PathBuf::from),
+                    payload.external_output_path.as_deref().map(PathBuf::from),
+                )
+            };
+            authorize_external_html_entry(
+                &candidate,
+                ExternalHtmlAuthScope::Viewer {
+                    source_path: source_path.as_deref(),
+                    external_output_path: external_output_path.as_deref(),
+                },
+                &operations,
+            )?
         };
-        let canonical =
-            authorize_external_html_entry(&candidate, current_doc_path.as_deref(), &operations)?;
         app.state::<external_html_preview::ExternalHtmlPreviews>()
             .register(id, canonical, label)
     })
@@ -807,7 +889,7 @@ fn release_external_html_preview(
     state: tauri::State<'_, external_html_preview::ExternalHtmlPreviews>,
 ) -> Result<(), String> {
     access::require_viewer_or_main(&window)?;
-    state.remove(&id)
+    state.remove(window.label(), &id)
 }
 
 #[tauri::command]
@@ -841,7 +923,7 @@ fn release_pdf_preview(
     state: tauri::State<'_, pdf_preview::PdfPreviews>,
 ) -> Result<(), String> {
     access::require_viewer_or_main(&window)?;
-    state.remove(&id)
+    state.remove(window.label(), &id)
 }
 
 #[tauri::command]
@@ -909,18 +991,20 @@ async fn external_preview_generate(
         .map(PathBuf::from)
         .unwrap_or_else(external_preview_runner::default_work_root);
     let (cancelled, input_path) = operations.register(&request_id, &input_path)?;
+    let runtime = operations.active_runtime(&request_id);
     let guard = operations.guard(request_id, cancelled.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let pre_sha256 = external_preview_runner::hash_input_file(&input_path)?;
         let executable = PathBuf::from(&request.executable);
-        let result = external_preview_runner::run_external_preview(
+        let result = external_preview_runner::run_external_preview_with_runtime(
             &executable,
             &request.args,
             &input_path,
             request.output_format,
             &work_root,
             &cancelled,
+            runtime.as_ref(),
         )?;
         let post_sha256 = external_preview_runner::hash_input_file(&input_path).ok();
         let session_record = (post_sha256 == Some(pre_sha256)).then(|| {
@@ -1579,12 +1663,78 @@ mod window_request_tests {
         std::fs::write(&evil, "<!doctype html><p>evil</p>").unwrap();
 
         let operations = external_preview_runner::ExternalPreviewOperations::default();
+        use super::ExternalHtmlAuthScope;
         assert_eq!(
-            authorize_external_html_entry(&sibling, Some(&doc), &operations).unwrap(),
+            authorize_external_html_entry(
+                &sibling,
+                ExternalHtmlAuthScope::Main {
+                    current_doc_path: Some(&doc),
+                },
+                &operations,
+            )
+            .unwrap(),
             sibling.canonicalize().unwrap()
         );
-        assert!(authorize_external_html_entry(&evil, Some(&doc), &operations).is_err());
-        assert!(authorize_external_html_entry(&sibling, None, &operations).is_err());
+        assert!(authorize_external_html_entry(
+            &evil,
+            ExternalHtmlAuthScope::Main {
+                current_doc_path: Some(&doc),
+            },
+            &operations,
+        )
+        .is_err());
+        assert!(authorize_external_html_entry(
+            &sibling,
+            ExternalHtmlAuthScope::Main {
+                current_doc_path: None,
+            },
+            &operations,
+        )
+        .is_err());
+
+        // Viewer スコープ: 自身の source_path の sibling と external_output_path は許可、他文書・未設定は拒否
+        assert_eq!(
+            authorize_external_html_entry(
+                &sibling,
+                ExternalHtmlAuthScope::Viewer {
+                    source_path: Some(&doc),
+                    external_output_path: None,
+                },
+                &operations,
+            )
+            .unwrap(),
+            sibling.canonicalize().unwrap()
+        );
+        assert_eq!(
+            authorize_external_html_entry(
+                &evil,
+                ExternalHtmlAuthScope::Viewer {
+                    source_path: Some(&doc),
+                    external_output_path: Some(&evil),
+                },
+                &operations,
+            )
+            .unwrap(),
+            evil.canonicalize().unwrap()
+        );
+        assert!(authorize_external_html_entry(
+            &evil,
+            ExternalHtmlAuthScope::Viewer {
+                source_path: Some(&doc),
+                external_output_path: None,
+            },
+            &operations,
+        )
+        .is_err());
+        assert!(authorize_external_html_entry(
+            &sibling,
+            ExternalHtmlAuthScope::Viewer {
+                source_path: None,
+                external_output_path: None,
+            },
+            &operations,
+        )
+        .is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2058,6 +2208,7 @@ fn main() {
             close_doc,
             lines,
             line_char_len,
+            markdown_fence_state_before,
             select_entry,
             list_archive_entries,
             set_archive_password,

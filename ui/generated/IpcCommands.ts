@@ -6,6 +6,7 @@ export const IPC_COMMANDS = {
   closeDoc: "close_doc",
   lines: "lines",
   lineCharLen: "line_char_len",
+  markdownFenceStateBefore: "markdown_fence_state_before",
   selectEntry: "select_entry",
   listArchiveEntries: "list_archive_entries",
   setArchivePassword: "set_archive_password",

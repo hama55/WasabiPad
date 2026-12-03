@@ -121,8 +121,34 @@ function parsePreviewRatio(value: unknown): number {
 }
 
 let cache: Settings = { ...DEFAULTS };
-let pendingSave = Promise.resolve();
+const queuedSaves = new Map<keyof Settings, string>();
+let draining: Promise<void> | null = null;
 const saveErrors = new Map<keyof Settings, unknown>();
+
+async function drainQueuedSaves(): Promise<void> {
+  while (queuedSaves.size > 0) {
+    const next = queuedSaves.entries().next();
+    if (next.done) break;
+    const [key, valueJson] = next.value;
+    queuedSaves.delete(key);
+    try {
+      await updateSetting(key, valueJson);
+      saveErrors.delete(key);
+    } catch (error) {
+      saveErrors.set(key, error);
+      console.error("設定を保存できませんでした", error);
+    }
+  }
+}
+
+function startDrain(): void {
+  if (draining) return;
+  const run = drainQueuedSaves().finally(() => {
+    if (draining === run) draining = null;
+    if (queuedSaves.size > 0) startDrain();
+  });
+  draining = run;
+}
 
 // 手で編集されうるファイルなので、型が合わない項目は既定値へ落とす
 export function parseSettings(text: string): Settings {
@@ -274,7 +300,8 @@ export async function initSettings(
     warning = error;
     shouldWarn = true;
   }
-  pendingSave = Promise.resolve();
+  queuedSaves.clear();
+  draining = null;
   saveErrors.clear();
   if (shouldWarn) await onWarning?.(warning);
 }
@@ -285,16 +312,8 @@ export function getSetting<K extends keyof Settings>(key: K): Settings[K] {
 
 export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
   cache = { ...cache, [key]: value };
-  pendingSave = pendingSave
-    .then(async () => {
-      try {
-        await updateSetting(key, JSON.stringify(value));
-        saveErrors.delete(key);
-      } catch (error) {
-        saveErrors.set(key, error);
-        console.error("設定を保存できませんでした", error);
-      }
-    });
+  queuedSaves.set(key, JSON.stringify(value));
+  startDrain();
 }
 
 // アプリ設定だけを既定値へ戻す。openTabs は作業再開に必要なセッション状態なので触らない。
@@ -310,10 +329,8 @@ function resetUserSetting<K extends UserSettingKey>(key: K): void {
 }
 
 export async function flushSettings(): Promise<void> {
-  for (;;) {
-    const current = pendingSave;
-    await current;
-    if (current === pendingSave) break;
+  while (draining) {
+    await draining;
   }
   const firstError = saveErrors.values().next();
   if (!firstError.done) {

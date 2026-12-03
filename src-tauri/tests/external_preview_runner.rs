@@ -3,8 +3,9 @@ mod external_preview_runner;
 
 use external_preview_runner::{
     cleanup_job, cleanup_stale_jobs, existing_output, hash_input_file, run_external_preview,
-    saved_output, saved_preview_dir, ExternalPreviewConfigKey, ExternalPreviewFormat,
-    ExternalPreviewOperations, ExternalPreviewSaveOutcome, ExternalPreviewSourceKind,
+    run_external_preview_with_runtime, run_external_preview_with_timeout, saved_output,
+    saved_preview_dir, ExternalPreviewConfigKey, ExternalPreviewFormat, ExternalPreviewOperations,
+    ExternalPreviewSaveOutcome, ExternalPreviewSourceKind,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1241,4 +1242,108 @@ fn existing_output_rejects_junction_and_symlink_outputs() {
         existing_output(&input, ExternalPreviewFormat::Html),
         Some(sibling_html)
     );
+}
+
+#[cfg(windows)]
+fn slow_external_program() -> (PathBuf, Vec<String>) {
+    (
+        PathBuf::from("powershell.exe"),
+        vec![
+            "-NoProfile".into(),
+            "-Command".into(),
+            "Start-Sleep -Seconds 30".into(),
+        ],
+    )
+}
+
+#[cfg(not(windows))]
+fn slow_external_program() -> (PathBuf, Vec<String>) {
+    (PathBuf::from("sleep"), vec!["30".into()])
+}
+
+// Feature: 外部プレビュー子プロセスのタイムアウト保護
+// Scenario: 指定時間内に終了しない外部プレビューを打ち切り作業ディレクトリを削除する
+// Given: 長時間スリープする外部コマンドと 200ms のタイムアウト
+// When: run_external_preview_with_timeout を実行する
+// Then: タイムアウトエラーが返り、work_root 配下に作業ディレクトリが残らない
+#[test]
+fn times_out_hanging_external_preview_and_cleans_job_dir() {
+    let directory = TestDirectory::new();
+    let input_path = directory.path().join("hang.abc");
+    fs::write(&input_path, "X:1").unwrap();
+    let work_root = directory.path().join("work-timeout");
+    let (executable, args) = slow_external_program();
+    let cancelled = AtomicBool::new(false);
+
+    let err = run_external_preview_with_timeout(
+        &executable,
+        &args,
+        &input_path,
+        ExternalPreviewFormat::Html,
+        &work_root,
+        &cancelled,
+        Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert!(err.contains("timed out"), "unexpected error: {err}");
+    let remaining: Vec<_> = fs::read_dir(&work_root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(remaining.is_empty(), "expected work_root to be cleaned");
+}
+
+// Feature: アプリ終了時の外部プレビュー子プロセス同期終了と清掃
+// Scenario: 実行中ジョブがある状態で cleanup_all を呼ぶと子プロセスを同期終了し作業ディレクトリを回収する
+// Given: 別スレッドで長時間実行中の外部プレビュージョブ
+// When: ジョブディレクトリと PID が登録された後に operations.cleanup_all() を呼ぶ
+// Then: 実行中スレッドはエラーで終了し、work_root 配下に作業ディレクトリが残らない
+#[test]
+fn cleanup_all_terminates_active_child_and_removes_job_dir() {
+    let directory = TestDirectory::new();
+    let input_path = directory.path().join("active.abc");
+    fs::write(&input_path, "X:1").unwrap();
+    let work_root = directory.path().join("work-cleanup");
+    let (executable, args) = slow_external_program();
+    let operations = ExternalPreviewOperations::default();
+    let (cancelled, registered_input) = operations
+        .register("active-cleanup-test", &input_path)
+        .unwrap();
+    let runtime = operations.active_runtime("active-cleanup-test");
+
+    let work_root_clone = work_root.clone();
+    let handle = thread::spawn(move || {
+        run_external_preview_with_runtime(
+            &executable,
+            &args,
+            &registered_input,
+            ExternalPreviewFormat::Html,
+            &work_root_clone,
+            &cancelled,
+            runtime.as_ref(),
+        )
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if work_root.exists()
+            && fs::read_dir(&work_root)
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(false)
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+
+    operations.cleanup_all().expect("cleanup_all succeeds");
+    let result = handle.join().expect("worker thread joined");
+    assert!(result.is_err());
+    if work_root.exists() {
+        let remaining: Vec<_> = fs::read_dir(&work_root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(remaining.is_empty(), "expected active job dir to be removed");
+    }
 }

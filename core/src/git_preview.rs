@@ -688,6 +688,28 @@ fn saved_file_diff(
     Ok(GitFileDiff { text, ..result })
 }
 
+const MAX_GIT_FILE_BYTES: u64 = 64 * 1024;
+
+fn read_git_file_limited(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    if file
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .len()
+        > MAX_GIT_FILE_BYTES
+    {
+        return Err(".git ファイルのサイズが大きすぎます".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_GIT_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_GIT_FILE_BYTES {
+        return Err(".git ファイルのサイズが大きすぎます".into());
+    }
+    String::from_utf8(bytes).map_err(|_| ".git ファイルの文字コードが不正です".into())
+}
+
 fn is_unc_like_path(value: &str) -> bool {
     value.starts_with(r"\\?\UNC\")
         || (value.starts_with(r"\\") && !value.starts_with(r"\\?\"))
@@ -701,7 +723,7 @@ fn git_dir(path: &str) -> Result<PathBuf, String> {
     }
     let source_is_unc = is_unc_like_path(&path.to_string_lossy());
     let target = if path.is_file() {
-        let content = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        let content = read_git_file_limited(path)?;
         let value = content
             .trim()
             .strip_prefix("gitdir: ")
@@ -983,4 +1005,43 @@ pub fn read_git_history(
         commits,
         has_more,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Feature: .git ファイル読込のサイズ上限保護
+    // Scenario: 64KB を超える .git ファイルを拒否し、上限以内の正当な gitdir ファイルは解決できる
+    // Given: 64KB 超の .git ファイルと、正当な gitdir 参照を持つ .git ファイル
+    // When: git_dir をそれぞれ呼び出す
+    // Then: 64KB 超はサイズ超過エラーとなり、上限以内は参照先ディレクトリへ解決される
+    #[test]
+    fn rejects_oversized_git_pointer_file_and_allows_valid_pointer() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_git_file_limit_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let target = dir.join("real_git_dir");
+        std::fs::create_dir_all(&target).unwrap();
+
+        let big_dir = dir.join("big");
+        std::fs::create_dir_all(&big_dir).unwrap();
+        let big_git = big_dir.join(".git");
+        let mut big_content = b"gitdir: ".to_vec();
+        big_content.resize((MAX_GIT_FILE_BYTES + 1) as usize, b'a');
+        std::fs::write(&big_git, big_content).unwrap();
+
+        let err = git_dir(big_git.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("サイズが大きすぎます"), "unexpected error: {err}");
+
+        let ok_dir = dir.join("ok");
+        std::fs::create_dir_all(&ok_dir).unwrap();
+        let ok_git = ok_dir.join(".git");
+        std::fs::write(&ok_git, format!("gitdir: {}\n", target.display())).unwrap();
+        assert!(git_dir(ok_git.to_str().unwrap()).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

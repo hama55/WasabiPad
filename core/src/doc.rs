@@ -20,7 +20,7 @@ use crate::editing::{self, ByteEdit};
 pub use crate::document_types::{
     DocInfo, DocKind, EditManyItem, EditManyResult, EditResult, ExternalCheck,
     ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview, FindCursor, FindOutcome,
-    FindResult, OpenAs, PosC,
+    FindResult, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC,
     ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
 };
 use crate::fileio::{self, Encoding, Eol};
@@ -2869,6 +2869,12 @@ impl Doc {
                 "画像データが空です",
             ));
         }
+        if bytes.len() as u64 > FILE_ASSET_MAX_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "画像サイズが大きすぎます",
+            ));
+        }
         let extension = crate::protocol::image_extension_for_mime(mime_type).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "対応していない画像形式です")
         })?;
@@ -3365,9 +3371,8 @@ impl Doc {
         rep: &str,
         match_case: bool,
         budget: usize,
-    ) -> ReplaceChunkResult {
+    ) -> Result<ReplaceChunkResult, String> {
         self.replace_all_chunk_with_options(pat, rep, match_case, false, false, budget)
-            .expect("fixed text search is valid")
     }
 
     pub fn replace_all_chunk_with_options(
@@ -3666,6 +3671,34 @@ impl Doc {
         Pos { line, col }
     }
 
+    pub fn markdown_fence_state_before(&self, line: usize) -> Option<MarkdownFenceState> {
+        let limit = line.min(self.buf.line_count());
+        let mut state: Option<MarkdownFenceState> = None;
+        for index in 0..limit {
+            let text = self.buf.line(index);
+            let Some((fence_char, marker_len, rest)) = markdown_fence_at_start(&text) else {
+                continue;
+            };
+            match state {
+                None => {
+                    state = Some(MarkdownFenceState {
+                        char: fence_char,
+                        length: marker_len,
+                    });
+                }
+                Some(active) => {
+                    if active.char == fence_char
+                        && marker_len >= active.length
+                        && rest.trim().is_empty()
+                    {
+                        state = None;
+                    }
+                }
+            }
+        }
+        state
+    }
+
     fn to_char(&self, p: Pos) -> PosC {
         if p.line >= self.buf.line_count() {
             return PosC {
@@ -3674,9 +3707,33 @@ impl Doc {
             };
         }
         let s = self.buf.line(p.line);
-        let col = s[..p.col.min(s.len())].chars().count();
+        let end = s.floor_char_boundary(p.col.min(s.len()));
+        let col = s[..end].chars().count();
         PosC { line: p.line, col }
     }
+}
+
+fn markdown_fence_at_start(line: &str) -> Option<(MarkdownFenceChar, usize, &str)> {
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() && index < 3 && matches!(bytes[index], b' ' | b'\t') {
+        index += 1;
+    }
+    let first = *bytes.get(index)?;
+    let fence_char = match first {
+        b'`' => MarkdownFenceChar::Backtick,
+        b'~' => MarkdownFenceChar::Tilde,
+        _ => return None,
+    };
+    let start = index;
+    while index < bytes.len() && bytes[index] == first {
+        index += 1;
+    }
+    let marker_len = index - start;
+    if marker_len < 3 {
+        return None;
+    }
+    Some((fence_char, marker_len, &line[index..]))
 }
 
 impl Drop for Doc {
@@ -4851,7 +4908,7 @@ mod tests {
     fn replace_all_completion_is_one_undo_entry() {
         let mut d = doc("foo a\nx\nfoo b\nfoo");
         let result = loop {
-            let result = d.replace_all_chunk("foo", "bar", true, 1);
+            let result = d.replace_all_chunk("foo", "bar", true, 1).unwrap();
             if result.done {
                 break result;
             }
@@ -4869,7 +4926,7 @@ mod tests {
     #[test]
     fn replace_all_cancel_commits_partial_work_as_one_undo_entry() {
         let mut d = doc("foo\nfoo\nfoo");
-        let result = d.replace_all_chunk("foo", "bar", true, 1);
+        let result = d.replace_all_chunk("foo", "bar", true, 1).unwrap();
         assert!(!result.done);
         assert_eq!(result.count, 1);
 
@@ -7700,5 +7757,74 @@ mod tests {
         remove_delete_backup(&ok);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: 貼り付け画像のサイズ上限保護
+    // Scenario: FILE_ASSET_MAX_BYTES を超える画像バイト列は FileTooLarge で拒否する
+    // Given: 編集可能な文書と FILE_ASSET_MAX_BYTES + 1 バイトのダミー PNG データ
+    // When: save_pasted_image を呼び出す
+    // Then: io::ErrorKind::FileTooLarge が返る
+    #[test]
+    fn save_pasted_image_rejects_oversized_payload() {
+        let mut d = doc("# memo");
+        let oversized = vec![0u8; (FILE_ASSET_MAX_BYTES + 1) as usize];
+        let err = d.save_pasted_image(&oversized, "image/png").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    // Feature: マルチバイト文字途中バイト位置に対する to_char のパニック防止
+    // Scenario: 文字境界外のバイト列位置を渡してもパニックせず直前の文字境界で換算する
+    // Given: マルチバイト文字列 "あいう" を持つ文書
+    // When: col=1, 2, 4 で to_char を呼び出す
+    // Then: それぞれ col=0, 0, 1 の PosC を返す
+    #[test]
+    fn to_char_clamps_non_boundary_byte_column() {
+        let d = doc("あいう");
+        let p1 = d.to_char(Pos { line: 0, col: 1 });
+        let p2 = d.to_char(Pos { line: 0, col: 2 });
+        let p4 = d.to_char(Pos { line: 0, col: 4 });
+        assert_eq!((p1.line, p1.col), (0, 0));
+        assert_eq!((p2.line, p2.col), (0, 0));
+        assert_eq!((p4.line, p4.col), (0, 1));
+    }
+
+    // Feature: Doc::markdown_fence_state_before によるフェンス状態判定
+    // Scenario: 開始・閉じフェンスと長さ・文字種の不一致を正確に判定する
+    // Given: 4連バッククォート開始、3連バッククォート行、チルダ行、4連バッククォート閉じを含む文書
+    // When: 各行に対して markdown_fence_state_before を呼ぶ
+    // Then: 開始前は None、開始後は Backtick/4、短い閉じや別文字では閉じず、4連閉じ後は None を返す
+    #[test]
+    fn markdown_fence_state_before_tracks_fence_char_and_length() {
+        let d = doc("````md\n```\n~~~~\n```` extra\n````  \ntext");
+        assert_eq!(d.markdown_fence_state_before(0), None);
+        assert_eq!(
+            d.markdown_fence_state_before(1),
+            Some(MarkdownFenceState {
+                char: MarkdownFenceChar::Backtick,
+                length: 4,
+            })
+        );
+        assert_eq!(
+            d.markdown_fence_state_before(2),
+            Some(MarkdownFenceState {
+                char: MarkdownFenceChar::Backtick,
+                length: 4,
+            })
+        );
+        assert_eq!(
+            d.markdown_fence_state_before(3),
+            Some(MarkdownFenceState {
+                char: MarkdownFenceChar::Backtick,
+                length: 4,
+            })
+        );
+        assert_eq!(
+            d.markdown_fence_state_before(4),
+            Some(MarkdownFenceState {
+                char: MarkdownFenceChar::Backtick,
+                length: 4,
+            })
+        );
+        assert_eq!(d.markdown_fence_state_before(5), None);
     }
 }

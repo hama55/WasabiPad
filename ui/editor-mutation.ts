@@ -4,7 +4,6 @@ import { comparePos as cmp } from "./editor-math";
 import {
   autoCloseMarkdownFence,
   markdownEmptyListPrefix,
-  markdownFenceState,
   markdownLineHasStructure,
   newlineWithMarkdownContinuation,
   newlineWithLeadingTabs,
@@ -12,7 +11,7 @@ import {
   planLineUnindent,
   selectedLineRangeForUnindent,
 } from "./editor-edit-plan";
-import { CHUNK, LineCache } from "./line-cache";
+import { LineCache } from "./line-cache";
 import { blockRangeForLine, Selection } from "./selection";
 
 export interface EditorMutationPorts {
@@ -60,18 +59,9 @@ export class EditorMutationController {
   }
 
   private async markdownFenceStateBefore(line: number, isCurrent: () => boolean) {
-    const lines: string[] = [];
-    for (let first = 0; first < line; first += CHUNK) {
-      await this.ports.lineCache.fetch(LineCache.chunkOf(first));
-      if (!isCurrent()) return null;
-      const last = Math.min(line, first + CHUNK);
-      for (let index = first; index < last; index += 1) {
-        const value = this.ports.lineCache.peek(index);
-        lines.push(value === undefined ? await this.ports.lineCache.line(index) : value);
-        if (!isCurrent()) return null;
-      }
-    }
-    return markdownFenceState(lines);
+    if (line <= 0) return null;
+    const state = await this.ports.doc.markdownFenceStateBefore(line);
+    return isCurrent() ? state : null;
   }
 
   private async blockEdits(text: string, isCurrent: () => boolean): Promise<api.EditManyItem[] | null> {

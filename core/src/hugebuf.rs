@@ -467,16 +467,29 @@ impl HugeBuf {
     }
 
     pub fn insert(&mut self, pos: Pos, text: &str) -> Pos {
-        let (c, j) = self.locate(pos.line);
-        self.materialize(c);
-        let lines = self.overlay.get_mut(&c).unwrap();
-        if !text.contains('\n') {
-            lines[j].insert_str(pos.col, text);
-            return Pos { line: pos.line, col: pos.col + text.len() };
+        if self.total == 0 {
+            return Pos { line: 0, col: 0 };
         }
-        let tail = lines[j].split_off(pos.col);
+        let line = pos.line.min(self.total - 1);
+        let (c, j) = self.locate(line);
+        self.materialize(c);
+        let Some(lines) = self.overlay.get_mut(&c) else {
+            return Pos { line, col: 0 };
+        };
+        if lines.is_empty() {
+            return Pos { line, col: 0 };
+        }
+        let j = j.min(lines.len() - 1);
+        let col = clamp_col(&lines[j], pos.col);
+        if !text.contains('\n') {
+            lines[j].insert_str(col, text);
+            return Pos { line, col: col + text.len() };
+        }
+        let tail = lines[j].split_off(col);
         let mut it = text.split('\n');
-        lines[j].push_str(it.next().unwrap());
+        if let Some(first) = it.next() {
+            lines[j].push_str(first);
+        }
         let mut cur = j;
         for seg in it {
             cur += 1;
@@ -488,28 +501,53 @@ impl HugeBuf {
         self.counts[c] += added as u32;
         self.total += added;
         self.prefix_valid.set(false);
-        Pos { line: pos.line + added, col: end_col }
+        Pos { line: line + added, col: end_col }
     }
 
     pub fn delete(&mut self, s: Pos, e: Pos) -> String {
-        let (c1, j1) = self.locate(s.line);
-        let (c2, j2) = self.locate(e.line);
+        if self.total == 0 {
+            return String::new();
+        }
+        let s_line = s.line.min(self.total - 1);
+        let e_line = e.line.min(self.total - 1);
+        if s_line > e_line {
+            return String::new();
+        }
+        let (c1, j1) = self.locate(s_line);
+        let (c2, j2) = self.locate(e_line);
         if c1 == c2 {
             self.materialize(c1);
-            let lines = self.overlay.get_mut(&c1).unwrap();
-            if j1 == j2 {
-                return lines[j1].drain(s.col..e.col).collect();
+            let Some(lines) = self.overlay.get_mut(&c1) else {
+                return String::new();
+            };
+            if lines.is_empty() {
+                return String::new();
             }
+            let j1 = j1.min(lines.len() - 1);
+            let j2 = j2.min(lines.len() - 1);
+            if j1 > j2 {
+                return String::new();
+            }
+            if j1 == j2 {
+                let s_col = clamp_col(&lines[j1], s.col);
+                let e_col = clamp_col(&lines[j1], e.col);
+                if s_col >= e_col {
+                    return String::new();
+                }
+                return lines[j1].drain(s_col..e_col).collect();
+            }
+            let s_col = clamp_col(&lines[j1], s.col);
+            let e_col = clamp_col(&lines[j2], e.col);
             let mut removed = String::new();
-            removed.push_str(&lines[j1][s.col..]);
+            removed.push_str(&lines[j1][s_col..]);
             removed.push('\n');
             for l in &lines[j1 + 1..j2] {
                 removed.push_str(l);
                 removed.push('\n');
             }
-            removed.push_str(&lines[j2][..e.col]);
-            let tail = lines[j2][e.col..].to_string();
-            lines[j1].truncate(s.col);
+            removed.push_str(&lines[j2][..e_col]);
+            let tail = lines[j2][e_col..].to_string();
+            lines[j1].truncate(s_col);
             lines[j1].push_str(&tail);
             lines.drain(j1 + 1..=j2);
             let n = j2 - j1;
@@ -518,48 +556,90 @@ impl HugeBuf {
             self.prefix_valid.set(false);
             removed
         } else {
-            let removed = self.range_text(s, e);
             self.materialize(c1);
             self.materialize(c2);
+            let s_col = self
+                .overlay
+                .get(&c1)
+                .and_then(|l1| l1.get(j1))
+                .map(|line| clamp_col(line, s.col))
+                .unwrap_or(0);
+            let e_col = self
+                .overlay
+                .get(&c2)
+                .and_then(|l2| l2.get(j2))
+                .map(|line| clamp_col(line, e.col))
+                .unwrap_or(0);
+            let removed = self.range_text(
+                Pos { line: s_line, col: s_col },
+                Pos { line: e_line, col: e_col },
+            );
             let tail = {
-                let l2 = &self.overlay[&c2];
-                l2[j2][e.col..].to_string()
+                let Some(l2) = self.overlay.get(&c2) else {
+                    return String::new();
+                };
+                if j2 >= l2.len() {
+                    return String::new();
+                }
+                l2[j2][e_col..].to_string()
             };
             {
-                let l1 = self.overlay.get_mut(&c1).unwrap();
+                let Some(l1) = self.overlay.get_mut(&c1) else {
+                    return String::new();
+                };
+                if j1 >= l1.len() {
+                    return String::new();
+                }
                 l1.truncate(j1 + 1);
-                l1[j1].truncate(s.col);
+                l1[j1].truncate(s_col);
                 l1[j1].push_str(&tail);
             }
             self.counts[c1] = (j1 + 1) as u32;
             {
-                let l2 = self.overlay.get_mut(&c2).unwrap();
-                l2.drain(..=j2);
+                if let Some(l2) = self.overlay.get_mut(&c2) {
+                    let drain_end = j2.min(l2.len().saturating_sub(1));
+                    l2.drain(..=drain_end);
+                }
             }
-            self.counts[c2] -= (j2 + 1) as u32;
+            self.counts[c2] = self.counts[c2].saturating_sub((j2 + 1) as u32);
             for mid in c1 + 1..c2 {
                 self.overlay.insert(mid, Vec::new());
                 self.counts[mid] = 0;
             }
-            self.total -= e.line - s.line;
+            self.total = self.total.saturating_sub(e_line - s_line);
             self.prefix_valid.set(false);
             removed
         }
     }
 
     pub fn range_text(&self, s: Pos, e: Pos) -> String {
-        if s.line == e.line {
-            let l = self.line(s.line);
-            return l[s.col..e.col].to_string();
+        if self.total == 0 {
+            return String::new();
+        }
+        let s_line = s.line.min(self.total - 1);
+        let e_line = e.line.min(self.total - 1);
+        if s_line > e_line {
+            return String::new();
+        }
+        if s_line == e_line {
+            let l = self.line(s_line);
+            let s_col = clamp_col(&l, s.col);
+            let e_col = clamp_col(&l, e.col);
+            if s_col >= e_col {
+                return String::new();
+            }
+            return l[s_col..e_col].to_string();
         }
         let mut out = String::new();
-        for i in s.line..=e.line {
+        for i in s_line..=e_line {
             let l = self.line(i);
-            if i == s.line {
-                out.push_str(&l[s.col..]);
-            } else if i == e.line {
+            if i == s_line {
+                let s_col = clamp_col(&l, s.col);
+                out.push_str(&l[s_col..]);
+            } else if i == e_line {
                 out.push('\n');
-                out.push_str(&l[..e.col]);
+                let e_col = clamp_col(&l, e.col);
+                out.push_str(&l[..e_col]);
             } else {
                 out.push('\n');
                 out.push_str(&l);
@@ -567,6 +647,10 @@ impl HugeBuf {
         }
         out
     }
+}
+
+fn clamp_col(s: &str, col: usize) -> usize {
+    s.floor_char_boundary(col.min(s.len()))
 }
 
 #[cfg(test)]
@@ -690,6 +774,36 @@ mod tests {
             max_loaded < total_bytes as u64,
             "expected early cancel before {total_bytes}, got {max_loaded}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: HugeBuf の UTF-8 境界・範囲外位置に対するパニック防止
+    // Scenario: マルチバイト文字の途中バイト列や範囲外行・逆転範囲を渡してもパニックせず安全に処理する
+    // Given: マルチバイト文字列 "あいう\nえお" を開いた HugeBuf
+    // When: 非文字境界 col=1, 2 や範囲外行・逆転範囲で range_text / insert / delete を呼ぶ
+    // Then: パニックせず安全にクランプまたは空文字列で処理される
+    #[test]
+    fn guards_against_non_boundary_cols_and_out_of_range_positions() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_guard_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("utf8.txt");
+        std::fs::write(&path, "あいう\nえお").unwrap();
+
+        let (mut buf, _, _) = HugeBuf::open(File::open(&path).unwrap()).unwrap().unwrap();
+        assert_eq!(buf.range_text(Pos { line: 0, col: 1 }, Pos { line: 0, col: 4 }), "あ");
+        assert_eq!(buf.range_text(Pos { line: 99, col: 10 }, Pos { line: 0, col: 0 }), "");
+        let inserted = buf.insert(Pos { line: 0, col: 1 }, "X");
+        assert_eq!(inserted, Pos { line: 0, col: 1 });
+        assert_eq!(buf.line(0), "Xあいう");
+        let deleted = buf.delete(Pos { line: 0, col: 2 }, Pos { line: 0, col: 5 });
+        assert_eq!(deleted, "あ");
+        assert_eq!(buf.line(0), "Xいう");
+        assert_eq!(buf.delete(Pos { line: 5, col: 99 }, Pos { line: 0, col: 0 }), "");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

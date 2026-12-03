@@ -212,3 +212,19 @@ pub struct ReplaceChunkResult {
     pub caret: PosC,
     pub line_count: usize,
 }
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub enum MarkdownFenceChar {
+    #[serde(rename = "`")]
+    Backtick,
+    #[serde(rename = "~")]
+    Tilde,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct MarkdownFenceState {
+    pub char: MarkdownFenceChar,
+    pub length: usize,
+}

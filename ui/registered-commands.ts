@@ -20,7 +20,58 @@ export const STRING_ONE_LINE_PLACEHOLDER = "{string_one_line}";
 export const COPY_STRING_CLIPBOARD_PLACEHOLDER = "{copy_string_clipboard}";
 
 const STRING_PLACEHOLDER_PATTERN = /\{(?:string_in_url|string_one_line|copy_string_clipboard|string)\}/g;
-const SHELL_METACHAR_PATTERN = /[&|<>^%!'"`$;\r\n\0]/;
+const SHELL_METACHAR_PATTERN = /[&|<>^%!'"`$;(){}#@\r\n\0]/;
+const SHELL_EXECUTABLES = new Set([
+  "cmd",
+  "cmd.exe",
+  "powershell",
+  "powershell.exe",
+  "pwsh",
+  "pwsh.exe",
+  "bash",
+  "bash.exe",
+  "sh",
+  "sh.exe",
+  "wsl",
+  "wsl.exe",
+  "wt",
+  "wt.exe",
+  "conhost",
+  "conhost.exe",
+  "wscript",
+  "wscript.exe",
+  "cscript",
+  "cscript.exe",
+  "mshta",
+  "mshta.exe",
+  "python",
+  "python.exe",
+  "python3",
+  "python3.exe",
+  "py",
+  "py.exe",
+  "node",
+  "node.exe",
+  "ruby",
+  "ruby.exe",
+  "perl",
+  "perl.exe",
+  "php",
+  "php.exe",
+]);
+const SHELL_SCRIPT_EXTENSIONS = [
+  ".bat",
+  ".cmd",
+  ".ps1",
+  ".vbs",
+  ".vbe",
+  ".js",
+  ".jse",
+  ".wsf",
+  ".wsh",
+  ".hta",
+  ".sh",
+];
 
 export function isShellCommandTemplate(prefix: string, command: string): boolean {
   const combined = [prefix.trim(), command.trim()].filter(Boolean).join(" ");
@@ -32,15 +83,15 @@ export function isShellCommandTemplate(prefix: string, command: string): boolean
   } else {
     token = combined.split(/\s+/, 1)[0] ?? "";
   }
+  if (
+    token.includes(COMMAND_VALUE_TARGETS.file.placeholder)
+    || new RegExp(STRING_PLACEHOLDER_PATTERN.source).test(token)
+  ) {
+    return true;
+  }
   const base = token.split(/[\\/]/).at(-1)?.toLowerCase() ?? "";
-  return base === "cmd"
-    || base === "cmd.exe"
-    || base === "powershell"
-    || base === "powershell.exe"
-    || base === "pwsh"
-    || base === "pwsh.exe"
-    || base.endsWith(".bat")
-    || base.endsWith(".cmd");
+  return SHELL_EXECUTABLES.has(base)
+    || SHELL_SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext));
 }
 
 export function commandRequiresShellConfirmation(
@@ -50,14 +101,18 @@ export function commandRequiresShellConfirmation(
   kind: CommandValueKind = DEFAULT_COMMAND_VALUE_KIND,
 ): boolean {
   if (!isShellCommandTemplate(prefix, command)) return false;
-  const trimmed = command.trim();
+  const combined = [prefix.trim(), command.trim()].filter(Boolean).join(" ");
   if (kind === "file") {
-    return trimmed.includes(COMMAND_VALUE_TARGETS.file.placeholder) && SHELL_METACHAR_PATTERN.test(value);
+    return combined.includes(COMMAND_VALUE_TARGETS.file.placeholder) && SHELL_METACHAR_PATTERN.test(value);
   }
-  const usesRawString = trimmed.includes(COMMAND_VALUE_TARGETS.string.placeholder);
-  const usesOneLine = trimmed.includes(STRING_ONE_LINE_PLACEHOLDER);
+  const usesRawString = combined.includes(COMMAND_VALUE_TARGETS.string.placeholder);
+  const usesOneLine = combined.includes(STRING_ONE_LINE_PLACEHOLDER);
+  const usesInUrl = combined.includes(STRING_IN_URL_PLACEHOLDER);
   if (usesRawString && SHELL_METACHAR_PATTERN.test(value)) return true;
   if (usesOneLine && SHELL_METACHAR_PATTERN.test(value.replace(/\r\n|\r|\n/g, " "))) return true;
+  if (usesInUrl && (SHELL_METACHAR_PATTERN.test(value) || SHELL_METACHAR_PATTERN.test(encodeURIComponent(value)))) {
+    return true;
+  }
   return false;
 }
 

@@ -494,25 +494,154 @@ fn split_template_tokens(template: &str) -> Option<Vec<String>> {
     Some(tokens)
 }
 
-fn is_shell_executable(executable: &str) -> bool {
+fn has_shell_or_script_extension(name_lower: &str) -> bool {
+    [
+        ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".sh",
+    ]
+    .iter()
+    .any(|ext| name_lower.ends_with(ext))
+}
+
+fn is_known_shell_or_interpreter_name(name_lower: &str) -> bool {
+    matches!(
+        name_lower,
+        "cmd"
+            | "cmd.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "bash"
+            | "bash.exe"
+            | "sh"
+            | "sh.exe"
+            | "wsl"
+            | "wsl.exe"
+            | "wt"
+            | "wt.exe"
+            | "conhost"
+            | "conhost.exe"
+            | "wscript"
+            | "wscript.exe"
+            | "cscript"
+            | "cscript.exe"
+            | "mshta"
+            | "mshta.exe"
+            | "python"
+            | "python.exe"
+            | "python3"
+            | "python3.exe"
+            | "py"
+            | "py.exe"
+            | "node"
+            | "node.exe"
+            | "ruby"
+            | "ruby.exe"
+            | "perl"
+            | "perl.exe"
+            | "php"
+            | "php.exe"
+    )
+}
+
+fn resolve_executable_via_pathext(
+    executable: &str,
+    path_env: Option<&std::ffi::OsStr>,
+    pathext_env: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let path = std::path::Path::new(executable);
+    if path.extension().is_some() {
+        return None;
+    }
+    let pathext_str = pathext_env
+        .and_then(|v| v.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH");
+    let exts: Vec<&str> = pathext_str
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| ext.starts_with('.') && ext.len() > 1)
+        .collect();
+    if executable.contains('\\') || executable.contains('/') || executable.contains(':') {
+        for ext in &exts {
+            let candidate = PathBuf::from(format!("{executable}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        return None;
+    }
+    let path_env = path_env?;
+    for dir in std::env::split_paths(path_env) {
+        for ext in &exts {
+            let candidate = dir.join(format!("{executable}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn is_shell_executable_with_env(
+    executable: &str,
+    path_env: Option<&std::ffi::OsStr>,
+    pathext_env: Option<&std::ffi::OsStr>,
+) -> bool {
     let normalized = executable.trim().trim_matches('"');
     let file_name = std::path::Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(normalized)
         .to_ascii_lowercase();
-    matches!(
-        file_name.as_str(),
-        "cmd" | "cmd.exe" | "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
-    ) || file_name.ends_with(".bat")
-        || file_name.ends_with(".cmd")
+    if is_known_shell_or_interpreter_name(&file_name) || has_shell_or_script_extension(&file_name) {
+        return true;
+    }
+    if let Some(resolved) = resolve_executable_via_pathext(normalized, path_env, pathext_env) {
+        if let Some(resolved_name) = resolved.file_name().and_then(|name| name.to_str()) {
+            let resolved_lower = resolved_name.to_ascii_lowercase();
+            if is_known_shell_or_interpreter_name(&resolved_lower)
+                || has_shell_or_script_extension(&resolved_lower)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_shell_executable(executable: &str) -> bool {
+    is_shell_executable_with_env(
+        executable,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("PATHEXT").as_deref(),
+    )
 }
 
 fn contains_shell_metachar(value: &str) -> bool {
     value.chars().any(|ch| {
         matches!(
             ch,
-            '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\'' | '`' | '$' | ';' | '\r' | '\n' | '\0'
+            '&' | '|'
+                | '<'
+                | '>'
+                | '^'
+                | '%'
+                | '!'
+                | '"'
+                | '\''
+                | '`'
+                | '$'
+                | ';'
+                | '('
+                | ')'
+                | '{'
+                | '}'
+                | '#'
+                | '@'
+                | '\r'
+                | '\n'
+                | '\0'
         )
     })
 }
@@ -531,10 +660,7 @@ fn validate_shell_template_value(
         {
             return Err("シェル実行コマンドには安全でない記号を含む文字列を渡せません".to_string());
         }
-        if command.contains("{string_in_url}")
-            && (contains_shell_metachar(effective_value)
-                || effective_value.chars().any(|ch| matches!(ch, '(' | ')')))
-        {
+        if command.contains("{string_in_url}") && contains_shell_metachar(effective_value) {
             return Err("シェル実行コマンドには安全でない記号を含むURL文字列を渡せません".to_string());
         }
     } else if command.contains("{file}") && contains_shell_metachar(effective_value) {
@@ -591,7 +717,7 @@ fn prepare_external_command(request: &ExternalCommandRequest) -> Result<Prepared
             return Ok(PreparedExternalCommand::Direct { executable, args });
         }
     }
-    validate_shell_template_value(command, &request.value_kind, effective_value)?;
+    validate_shell_template_value(&combined_template, &request.value_kind, effective_value)?;
     let expanded_command = expand_registered_template(command, effective_value, &request.value_kind);
     let full = if prefix.is_empty() {
         expanded_command
@@ -940,6 +1066,41 @@ mod tests {
             html_plan,
             super::BrowserLaunchPlan::ShellOpen(html.to_string_lossy().into_owned())
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // Feature: 登録コマンドのシェル判定・PATHEXT解決・拡張メタ文字検証
+    // Scenario: PATHEXT で .cmd に解決される拡張子なしコマンドをシェル扱いし、.exe 優先時は非シェル扱いする
+    // Given: 一時ディレクトリに wrap.cmd と dual.exe + dual.cmd を配置し PATH と PATHEXT を指定する
+    // When: is_shell_executable_with_env をそれぞれ呼ぶ
+    // Then: wrap は true、dual は .exe が先に一致するため false になる
+    #[test]
+    fn detects_pathext_batch_wrappers_and_interpreters_as_shell() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad_pathext_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("wrap.cmd"), "@echo off\r\n").unwrap();
+        fs::write(root.join("dual.exe"), b"MZ").unwrap();
+        fs::write(root.join("dual.cmd"), "@echo off\r\n").unwrap();
+
+        let path_env = root.as_os_str();
+        let pathext = std::ffi::OsStr::new(".EXE;.CMD;.BAT");
+        assert!(super::is_shell_executable_with_env("wrap", Some(path_env), Some(pathext)));
+        assert!(!super::is_shell_executable_with_env("dual", Some(path_env), Some(pathext)));
+        assert!(super::is_shell_executable_with_env("wscript.exe", None, None));
+        assert!(super::is_shell_executable_with_env("python.exe", None, None));
+        assert!(super::is_shell_executable_with_env("run.ps1", None, None));
+
+        for meta in ["(foo)", "{bar}", "#comment", "@var"] {
+            assert!(
+                super::contains_shell_metachar(meta),
+                "expected metachar detection for {meta}"
+            );
+        }
+
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -777,4 +777,157 @@ describe("Feature: OfficeプレビューUI", () => {
     expect(revokeObjectUrl).toHaveBeenCalledTimes(5);
     controller.dispose();
   });
+
+  // Feature: Office プレビュー再描画時のイベントリスナーリーク防止
+  // Scenario: Excel チャンク切替で旧列リサイズハンドルのリスナーが解除される
+  // Given: 2シート構成の Excel プレビューを表示し、初期チャンクのリサイズハンドルを保持する
+  // When: 2つ目のシートへ切り替える
+  // Then: 旧ハンドルへの dblclick は defaultPrevented=false、新ハンドルは defaultPrevented=true となる
+  it("Scenario: Excel チャンク切替で旧列リサイズハンドルのイベントリスナーが解除される", async () => {
+    const host = document.createElement("div");
+    const summary = document.createElement("span");
+    const chunk0 = {
+      sheetIndex: 0,
+      rowStart: 0,
+      rowCount: 1,
+      colStart: 0,
+      colCount: 1,
+      totalRows: 1,
+      totalCols: 1,
+      colWidths: [10],
+      defaultColWidth: 80,
+      truncated: false,
+      rows: [{ rowIndex: 0, cells: [{ col: 0, text: "A1", formula: null, isNumber: false, isUncachedFormula: false, wrapText: false, bold: false, align: null }] }],
+      merges: [],
+      warnings: [],
+    };
+    const chunk1 = {
+      ...chunk0,
+      sheetIndex: 1,
+      rows: [{ rowIndex: 0, cells: [{ col: 0, text: "B1", formula: null, isNumber: false, isUncachedFormula: false, wrapText: false, bold: false, align: null }] }],
+    };
+    const preview: OfficePreview = {
+      sessionId: "excel-leak-test",
+      officeKind: "excel",
+      warnings: [],
+      content: {
+        kind: "excel",
+        workbook: {
+          sheets: [
+            { index: 0, name: "Sheet1", visibility: "visible" },
+            { index: 1, name: "Sheet2", visibility: "visible" },
+          ],
+          initialSheet: chunk0,
+        },
+      },
+    };
+    const ports = makePorts({
+      readPreview: vi.fn().mockResolvedValue(preview),
+      readSheetRange: vi.fn().mockResolvedValue(chunk1),
+    });
+    const controller = createOfficePreviewController(
+      host,
+      summary,
+      { sourcePath: "C:\\doc\\book.xlsx", archivePath: null, archiveEntry: null, effectiveExtension: null },
+      ports,
+    );
+
+    await controller.load();
+    const oldHandle = host.querySelector<HTMLElement>(".office-col-resize-handle")!;
+    const sheet2Btn = host.querySelectorAll<HTMLButtonElement>(".office-sheet-tab")[1]!;
+    sheet2Btn.click();
+    await vi.waitFor(() => expect(ports.readSheetRange).toHaveBeenCalled());
+    await vi.waitFor(() => expect(host.querySelector(".office-col-resize-handle")).not.toBe(oldHandle));
+
+    const oldEvent = new MouseEvent("dblclick", { cancelable: true, bubbles: true });
+    oldHandle.dispatchEvent(oldEvent);
+    expect(oldEvent.defaultPrevented).toBe(false);
+
+    const newHandle = host.querySelector<HTMLElement>(".office-col-resize-handle")!;
+    const newEvent = new MouseEvent("dblclick", { cancelable: true, bubbles: true });
+    newHandle.dispatchEvent(newEvent);
+    expect(newEvent.defaultPrevented).toBe(true);
+
+    controller.dispose();
+  });
+
+  // Feature: PowerPoint モード切替時のリンクイベントリスナー解除
+  // Scenario: スライド表示からテキスト表示へ切り替えると旧スライドおよび表内リンクのリスナーが解除される
+  // Given: 段落リンクと表セル内リンクを持つ PowerPoint プレビュー
+  // When: テキスト表示モードへ切り替えて旧リンクと新リンクをクリックする
+  // Then: 旧リンクは openExternalUrl を呼ばず、新リンクのみ openExternalUrl を呼ぶ
+  it("Scenario: PowerPoint モード切替で旧スライドおよび表内リンクのリスナーが解除される", async () => {
+    const host = document.createElement("div");
+    const summary = document.createElement("span");
+    const preview: OfficePreview = {
+      sessionId: "ppt-leak-test",
+      officeKind: "powerpoint",
+      warnings: [],
+      content: {
+        kind: "powerPoint",
+        presentation: {
+          slideWidthEmu: 9144000,
+          slideHeightEmu: 6858000,
+          slides: [{
+            slideNumber: 1,
+            title: "Slide 1",
+            hidden: false,
+            notes: [],
+            elements: [{
+              elementIndex: 0,
+              bounds: { xEmu: 0, yEmu: 0, widthEmu: 9144000, heightEmu: 6858000 },
+              blocks: [
+                { kind: "paragraph", runs: [{ text: "para", bold: false, italic: false, underline: false, strike: false, linkUrl: "https://example.com/p", noteRef: null }] },
+                {
+                  kind: "table",
+                  rows: [{
+                    isHeader: false,
+                    cells: [{
+                      colspan: 1,
+                      rowspan: 1,
+                      isHeader: false,
+                      blocks: [{ kind: "paragraph", runs: [{ text: "cell", bold: false, italic: false, underline: false, strike: false, linkUrl: "https://example.com/c", noteRef: null }] }],
+                    }],
+                  }],
+                },
+              ],
+            }],
+          }],
+        },
+      },
+    };
+    const openExternalUrl = vi.fn(async () => {});
+    const ports = makePorts({
+      readPreview: vi.fn().mockResolvedValue(preview),
+      openExternalUrl,
+    });
+    const controller = createOfficePreviewController(
+      host,
+      summary,
+      { sourcePath: "C:\\doc\\deck.pptx", archivePath: null, archiveEntry: null, effectiveExtension: null },
+      ports,
+    );
+
+    await controller.load();
+    const oldLinks = [...host.querySelectorAll<HTMLAnchorElement>("a.office-link")];
+    expect(oldLinks).toHaveLength(2);
+
+    const textBtn = host.querySelector<HTMLButtonElement>('[data-ppt-mode="text"]')!;
+    textBtn.click();
+
+    for (const oldLink of oldLinks) {
+      const ev = new MouseEvent("click", { cancelable: true, bubbles: true });
+      oldLink.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    expect(openExternalUrl).not.toHaveBeenCalled();
+
+    const newLink = host.querySelector<HTMLAnchorElement>("a.office-link")!;
+    const newEv = new MouseEvent("click", { cancelable: true, bubbles: true });
+    newLink.dispatchEvent(newEv);
+    expect(newEv.defaultPrevented).toBe(true);
+    expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/p");
+
+    controller.dispose();
+  });
 });

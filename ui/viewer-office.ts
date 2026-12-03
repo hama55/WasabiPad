@@ -709,7 +709,11 @@ export function createOfficePreviewController(
     container.appendChild(banner);
   };
 
-  const appendRuns = (parent: HTMLElement, runs: readonly OfficeTextRun[]) => {
+  const appendRuns = (
+    parent: HTMLElement,
+    runs: readonly OfficeTextRun[],
+    signal: AbortSignal = listeners.signal,
+  ) => {
     for (const run of runs) {
       if (!run.text && !run.noteRef) continue;
       if (run.text) {
@@ -724,16 +728,16 @@ export function createOfficePreviewController(
           node = span;
         }
         if (isAllowedOfficeExternalUrl(run.linkUrl)) {
+          const href = run.linkUrl.trim();
           const anchor = document.createElement("a");
-          anchor.href = run.linkUrl;
+          anchor.href = href;
           anchor.className = "office-link";
           anchor.rel = "noopener noreferrer";
           anchor.appendChild(node);
-          const href = run.linkUrl;
           anchor.addEventListener("click", (event) => {
             event.preventDefault();
             void ports.openExternalUrl(href).catch(() => {});
-          }, { signal: listeners.signal });
+          }, { signal });
           parent.appendChild(anchor);
         } else {
           parent.appendChild(node);
@@ -808,6 +812,7 @@ export function createOfficePreviewController(
     sessionId: string,
     generation: number,
     targetPrefix?: string,
+    signal: AbortSignal = listeners.signal,
   ) => {
     let orderedCounter = 0;
     for (let i = 0; i < blocks.length; i += 1) {
@@ -819,13 +824,13 @@ export function createOfficePreviewController(
         const h = document.createElement(`h${level}`);
         h.className = "office-heading";
         if (blockTarget) h.dataset.searchTarget = blockTarget;
-        appendRuns(h, block.runs);
+        appendRuns(h, block.runs, signal);
         container.appendChild(h);
       } else if (block.kind === "paragraph") {
         const p = document.createElement("p");
         p.className = "office-paragraph";
         if (blockTarget) p.dataset.searchTarget = blockTarget;
-        appendRuns(p, block.runs);
+        appendRuns(p, block.runs, signal);
         container.appendChild(p);
       } else if (block.kind === "listItem") {
         const item = document.createElement("div");
@@ -837,11 +842,11 @@ export function createOfficePreviewController(
         marker.textContent = block.ordered ? `${++orderedCounter}.` : "•";
         const body = document.createElement("span");
         if (blockTarget) body.dataset.searchTarget = blockTarget;
-        appendRuns(body, block.runs);
+        appendRuns(body, block.runs, signal);
         item.append(marker, body);
         container.appendChild(item);
       } else if (block.kind === "table") {
-        renderTable(container, block.rows, sessionId, generation, blockTarget);
+        renderTable(container, block.rows, sessionId, generation, blockTarget, signal);
       } else if (block.kind === "image") {
         const figure = document.createElement("figure");
         figure.className = "office-image-wrap";
@@ -870,6 +875,7 @@ export function createOfficePreviewController(
     sessionId: string,
     generation: number,
     targetPrefix?: string,
+    signal: AbortSignal = listeners.signal,
   ) => {
     const wrap = document.createElement("div");
     wrap.className = "office-table-wrap";
@@ -885,7 +891,7 @@ export function createOfficePreviewController(
         if (cell.colspan > 1) td.colSpan = cell.colspan;
         if (cell.rowspan > 1) td.rowSpan = cell.rowspan;
         const cellPrefix = targetPrefix ? `${targetPrefix}:r${r}:c${c}` : undefined;
-        renderBlocks(td, cell.blocks, sessionId, generation, cellPrefix);
+        renderBlocks(td, cell.blocks, sessionId, generation, cellPrefix, signal);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -1066,7 +1072,16 @@ export function createOfficePreviewController(
       });
     };
 
+    let chunkListeners: AbortController | null = null;
+    listeners.signal.addEventListener("abort", () => {
+      chunkListeners?.abort();
+      chunkListeners = null;
+    }, { once: true });
+
     const renderChunk = (chunk: OfficeExcelSheetChunk) => {
+      chunkListeners?.abort();
+      chunkListeners = new AbortController();
+      const chunkSignal = chunkListeners.signal;
       currentSheetIndex = chunk.sheetIndex;
       currentRowStart = chunk.rowStart;
       currentRowCount = chunk.rowCount;
@@ -1189,7 +1204,7 @@ export function createOfficePreviewController(
               handle.classList.toggle("is-resizing", active);
             },
           });
-        }, { signal: listeners.signal });
+        }, { signal: chunkSignal });
         handle.addEventListener("dblclick", (event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -1207,7 +1222,7 @@ export function createOfficePreviewController(
           const nextW = Math.max(EXCEL_AUTO_MIN_PX, Math.min(EXCEL_AUTO_MAX_PX, Math.ceil(maxPx) + 24));
           colEl.style.width = `${nextW}px`;
           getSheetColMap(chunk.sheetIndex).set(absCol, nextW);
-        }, { signal: listeners.signal });
+        }, { signal: chunkSignal });
         th.append(labelSpan, handle);
         headTr.appendChild(th);
       }
@@ -1532,7 +1547,7 @@ export function createOfficePreviewController(
             box.style.top = `${topPct}%`;
             box.style.width = `${widthPct}%`;
             box.style.height = `${heightPct}%`;
-            renderBlocks(box, el.blocks, sessionId, generation, `ppt:${sIdx}:e${el.elementIndex}`);
+            renderBlocks(box, el.blocks, sessionId, generation, `ppt:${sIdx}:e${el.elementIndex}`, slideSignal);
             stage.appendChild(box);
           }
           outer.appendChild(stage);
@@ -1541,7 +1556,7 @@ export function createOfficePreviewController(
           const body = document.createElement("div");
           body.className = "office-slide-body";
           for (const el of slide.elements) {
-            renderBlocks(body, el.blocks, sessionId, generation, `ppt:${sIdx}:e${el.elementIndex}`);
+            renderBlocks(body, el.blocks, sessionId, generation, `ppt:${sIdx}:e${el.elementIndex}`, slideSignal);
           }
           card.appendChild(body);
         }

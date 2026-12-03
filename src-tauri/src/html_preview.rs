@@ -44,8 +44,12 @@ impl HtmlPreviews {
         Ok(())
     }
 
-    pub(crate) fn remove(&self, id: &str) -> Result<(), String> {
-        self.0.lock().map_err(|error| error.to_string())?.remove(id);
+    pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), String> {
+        let mut map = self.0.lock().map_err(|error| error.to_string())?;
+        if let Some(entry) = map.get(id) {
+            crate::access::require_matching_viewer_label_str(caller_label, &entry.owner_label)?;
+            map.remove(id);
+        }
         Ok(())
     }
 
@@ -212,7 +216,7 @@ mod tests {
         );
         assert_eq!(script.body(), b"console.log('local')");
         assert_eq!(previews.serve(request("%2e%2e/private.js")).status(), 404);
-        previews.remove(id).unwrap();
+        previews.remove("main", id).unwrap();
         assert_eq!(previews.serve(request("site/app.js")).status(), 404);
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -329,5 +333,29 @@ mod tests {
 
         assert_eq!(previews.serve(request("%2e%2e/outside.html")).status(), 404);
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    // Feature: HTML プレビュー解放の所有者認可
+    // Scenario: 他ビューアからの remove を拒否し、所有者本人または main からのみ解放できる
+    // Given: viewer-1 が登録した HTML プレビュー
+    // When: viewer-2、続いて viewer-1 から remove を呼ぶ
+    // Then: viewer-2 はエラーになり配信が維持され、viewer-1 では成功して 404 になる
+    #[test]
+    fn remove_enforces_owner_label() {
+        let previews = HtmlPreviews::default();
+        let id = "725b41d8-d3a4-40af-979c-e9feb50e9ee5";
+        previews
+            .register(id.into(), "<p>owned</p>".into(), None, "viewer-1".into())
+            .unwrap();
+        let req = || {
+            Request::builder()
+                .uri(format!("/{id}/__wasabipad_document__.html"))
+                .body(Vec::new())
+                .unwrap()
+        };
+        assert!(previews.remove("viewer-2", id).is_err());
+        assert_eq!(previews.serve(req()).status(), 200);
+        previews.remove("viewer-1", id).unwrap();
+        assert_eq!(previews.serve(req()).status(), 404);
     }
 }

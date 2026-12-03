@@ -71,8 +71,12 @@ impl ExternalHtmlPreviews {
         Ok(())
     }
 
-    pub(crate) fn remove(&self, id: &str) -> Result<(), String> {
-        self.0.lock().map_err(|error| error.to_string())?.remove(id);
+    pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), String> {
+        let mut map = self.0.lock().map_err(|error| error.to_string())?;
+        if let Some(entry) = map.get(id) {
+            crate::access::require_matching_viewer_label_str(caller_label, &entry.owner_label)?;
+            map.remove(id);
+        }
         Ok(())
     }
 
@@ -322,7 +326,7 @@ mod tests {
         assert_eq!(previews.serve(req("%2e%2e/secret.txt")).status(), 404);
         assert_eq!(previews.serve(req("assets%5cplayer.js")).status(), 404);
 
-        previews.remove(id).unwrap();
+        previews.remove("main", id).unwrap();
         assert_eq!(previews.serve(req("assets/player.js")).status(), 404);
 
         std::fs::remove_dir_all(parent).unwrap();
@@ -435,6 +439,36 @@ mod tests {
             assert_eq!(previews.serve(req("linked_in/player.js")).status(), 404);
             let _ = std::fs::remove_dir(&linked_in);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Feature: 外部 HTML プレビュー解放の所有者認可
+    // Scenario: 他ビューアからの remove を拒否し、所有者本人からのみ解放できる
+    // Given: viewer-1 が登録した外部 HTML プレビュー
+    // When: viewer-2、続いて viewer-1 から remove を呼ぶ
+    // Then: viewer-2 はエラーになり配信が維持され、viewer-1 では成功して 404 になる
+    #[test]
+    fn remove_enforces_owner_label() {
+        let dir = unique_dir("remove-owner");
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("index.html");
+        std::fs::write(&entry, "<!doctype html><p>ok</p>").unwrap();
+
+        let previews = ExternalHtmlPreviews::default();
+        let id = "835b41d8-d3a4-40af-979c-e9feb50e9ee5";
+        previews
+            .register(id.into(), entry, "viewer-1".into())
+            .unwrap();
+        let req = || {
+            Request::builder()
+                .uri(format!("/{id}/index.html"))
+                .body(Vec::new())
+                .unwrap()
+        };
+        assert!(previews.remove("viewer-2", id).is_err());
+        assert_eq!(previews.serve(req()).status(), 200);
+        previews.remove("viewer-1", id).unwrap();
+        assert_eq!(previews.serve(req()).status(), 404);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

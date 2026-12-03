@@ -129,6 +129,13 @@ pub(crate) fn line_char_len(line: usize, state: State) -> Result<usize, String> 
     with_doc(&state, |doc| doc.line_char_len(line))
 }
 
+pub(crate) fn markdown_fence_state_before(
+    line: usize,
+    state: State,
+) -> Result<Option<wasabipad_core::MarkdownFenceState>, String> {
+    with_doc(&state, |doc| doc.markdown_fence_state_before(line))
+}
+
 pub(crate) fn select_entry(
     rel_path: String,
     open_as: Option<OpenAs>,

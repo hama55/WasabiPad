@@ -17,6 +17,7 @@ import type { FindCursor } from "./generated/FindCursor";
 import type { FindResult } from "./generated/FindResult";
 import type { FindOutcome } from "./generated/FindOutcome";
 import type { FolderEntry } from "./generated/FolderEntry";
+import type { MarkdownFenceState } from "./generated/MarkdownFenceState";
 import type { TreeMetadata } from "./generated/TreeMetadata";
 import type { OpenAs } from "./generated/OpenAs";
 import type { Pos } from "./generated/Pos";
@@ -87,6 +88,7 @@ export type {
   FindResult,
   FindOutcome,
   FolderEntry,
+  MarkdownFenceState,
   OpenAs,
   Pos,
   ReplaceChunkResult,
@@ -162,6 +164,8 @@ export const closeDoc = () => invoke<void>(IPC_COMMANDS.closeDoc);
 export const lines = (start: number, count: number) =>
   invoke<string[]>(IPC_COMMANDS.lines, { start, count });
 export const lineCharLen = (line: number) => invoke<number>(IPC_COMMANDS.lineCharLen, { line });
+export const markdownFenceStateBefore = (line: number) =>
+  invoke<MarkdownFenceState | null>(IPC_COMMANDS.markdownFenceStateBefore, { line });
 export const selectEntry = (
   relPath: string,
   openAs?: OpenAs,
@@ -360,6 +364,7 @@ export const takePendingWindowRequests = () =>
 export interface DocumentClient {
   lines: typeof lines;
   lineCharLen: typeof lineCharLen;
+  markdownFenceStateBefore: typeof markdownFenceStateBefore;
   edit: typeof edit;
   editMany: typeof editMany;
   undo: typeof undo;
@@ -374,6 +379,7 @@ export interface DocumentClient {
 export const documentClient: DocumentClient = {
   lines,
   lineCharLen,
+  markdownFenceStateBefore,
   edit,
   editMany,
   undo,

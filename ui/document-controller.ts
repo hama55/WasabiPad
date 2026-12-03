@@ -138,6 +138,7 @@ export interface DocumentView {
 export class DocumentController {
   private session = initialSession();
   private loadRequest = 0;
+  private editRevision = 0;
   private draftDirectory: string | null = null;
 
   constructor(
@@ -151,6 +152,7 @@ export class DocumentController {
 
   // 編集で変わるのは行数と dirty だけ。タイトルの再描画もここに寄せる。
   onEdit(lineCount: number) {
+    this.editRevision += 1;
     this.session.lineCount = lineCount;
     if (!this.session.dirty) {
       this.session.dirty = true;
@@ -207,6 +209,7 @@ export class DocumentController {
   // アーカイブ選択後/フォルダのエントリ切替後で共通の状態反映。
   // keepViewers は「同じファイルの読み直し」= 開いているCSV/Markdownビューを維持する場合。
   applyDocInfo(info: api.DocInfo, keepViewers = false, updateTree = false) {
+    this.editRevision += 1;
     this.view.hideExternalBanner();
     this.session = sessionFromDocInfo(this.session, info);
     this.view.statusbar.setFormat(this.session);
@@ -241,6 +244,7 @@ export class DocumentController {
 
   // 選択中の実ファイルがごみ箱へ移動された後は、フォルダルートの空文書へ戻す。
   markDeleted() {
+    this.editRevision += 1;
     this.view.hideExternalBanner();
     this.session.displayPath = this.session.folderRoot ?? "";
     this.session.savePath = null;
@@ -265,6 +269,7 @@ export class DocumentController {
   }
 
   markRestored(relPath: string, absolutePath: string) {
+    this.editRevision += 1;
     this.view.hideExternalBanner();
     this.session.savePath = absolutePath;
     this.session.displayPath = absolutePath;
@@ -384,6 +389,7 @@ export class DocumentController {
       return;
     }
     if (request !== this.loadRequest) return;
+    this.editRevision += 1;
     this.view.hideExternalBanner();
     this.session = initialSession();
     if (draftSavePath !== undefined) this.session.draftSavePath = draftSavePath;
@@ -530,11 +536,13 @@ export class DocumentController {
       && this.session.selectedRelPath !== ""
       && this.session.savePath === path;
     let outcome: api.SaveOutcome;
+    let savedRevision = this.editRevision;
     try {
       // 7z エントリの書き戻し中にパスワードが要求されたら入力させて再試行する
-      outcome = await this.services.withArchivePassword(archiveRelOf(this.session.selectedRelPath), () =>
-        this.services.api.saveFile(path, format.encoding, format.eol)
-      );
+      outcome = await this.services.withArchivePassword(archiveRelOf(this.session.selectedRelPath), () => {
+        savedRevision = this.editRevision;
+        return this.services.api.saveFile(path, format.encoding, format.eol);
+      });
     } catch (e) {
       if (this.isSameDocument(request, targetSession) && !this.services.isPasswordCancelled(e)) {
         await this.reportError("保存できませんでした", e);
@@ -558,7 +566,7 @@ export class DocumentController {
     this.session.displayPath = path;
     this.session.sourceEncoding = this.session.encoding;
     this.session.sourceEol = this.session.eol;
-    this.session.dirty = false;
+    this.session.dirty = this.editRevision !== savedRevision;
     if (!folderDraftRoot && !savingSelectedEntryInPlace) {
       this.session.selectedRelPath = "";
       this.session.archivePath = null;

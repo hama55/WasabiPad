@@ -1061,6 +1061,29 @@ describe("Feature: DocumentController", () => {
     expect(showError).not.toHaveBeenCalled();
     expect(view.setLoading).toHaveBeenLastCalledWith(false);
   });
+
+  // Feature: 非同期保存中の編集保護
+  // Scenario: saveFile の完了待ち中に追加入力があった場合は dirty を維持する
+  // Given: 編集済み(dirty=true)の文書で saveFile が未解決の Promise を返す
+  // When: save() を開始し、解決前に onEdit() が呼ばれた後で saved で解決する
+  // Then: save() は true を返すが、controller.current.dirty は true のまま維持される
+  it("Scenario: 保存完了待ち中の追加入力で dirty フラグを誤クリアしない", async () => {
+    const { controller } = fakeView();
+    controller.applyDocInfo(info());
+    controller.onEdit(10);
+    let resolveSave!: (outcome: api.SaveOutcome) => void;
+    vi.spyOn(api, "saveFile").mockReturnValueOnce(new Promise<api.SaveOutcome>((resolve) => {
+      resolveSave = resolve;
+    }));
+
+    const saving = controller.save();
+    await Promise.resolve();
+    controller.onEdit(11);
+    resolveSave({ kind: "saved", modified_at: 1730000000000 });
+
+    expect(await saving).toBe(true);
+    expect(controller.current.dirty).toBe(true);
+  });
 });
 
 describe("Feature: fileNameOf", () => {
