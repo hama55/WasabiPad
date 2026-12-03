@@ -28,7 +28,7 @@ describe("Feature: プレビュー形式パネル", () => {
     expect(trigger.getAttribute("popovertarget")).toBe(panel.id);
     expect(panel.getAttribute("popover")).toBe("auto");
     const choices = [...panel.querySelectorAll<HTMLButtonElement>("[data-viewer-format]:not([hidden])")];
-    expect(choices.map(button => button.textContent)).toEqual(["Markdown", "CSV", "Image", "PDF", "html(静的)", "SQLite", "Video", "Office"]);
+    expect(choices.map(button => button.textContent)).toEqual(["Markdown", "CSV", "Image", "PDF", "HTML (Safe)", "SQLite", "Video", "Office"]);
     expect(choices.map(button => button.dataset.viewerFormat)).toEqual(["markdown", "csv", "image", "pdf", "html", "sqlite", "video", "office"]);
     expect(trigger.textContent).toContain("Markdown");
     expect(choices[0].getAttribute("aria-pressed")).toBe("true");

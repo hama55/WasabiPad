@@ -149,9 +149,15 @@ export function renderCsvTable(options: CsvTableRenderOptions): CsvTableRenderRe
     const rowCellPositions = rowOverlapsSelection
       ? row.slice(0, MAX_TABLE_COLUMNS).map((_, index) => csvCellPositions(sourceRow, index, options.delimiter))
       : null;
+    const previousRowColumns = rowIndex > 0
+      ? Math.min(values[rowIndex - 1]?.length ?? 0, MAX_TABLE_COLUMNS)
+      : null;
     row.slice(0, MAX_TABLE_COLUMNS).forEach((value, columnIndex) => {
       const cell = document.createElement(rowIndex === 0 ? "th" : "td");
       cell.dataset.sourceColumn = String(columnIndex);
+      if (previousRowColumns !== null && columnIndex >= previousRowColumns) {
+        cell.classList.add("viewer-csv-top-border");
+      }
       appendCsvCaret(cell, value, sourceRow, columnIndex, options.selection, options.delimiter);
       const cellPos = rowCellPositions?.[columnIndex];
       const cellSelected = !!cellPos

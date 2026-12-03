@@ -663,7 +663,7 @@ describe("Feature: FolderActions", () => {
       actions.showContextMenu(0, 0, { relPath, isDir: false });
       expect([...dropdown.querySelectorAll(".dd-label")].map((label) => label.textContent))
         .not.toEqual(expect.arrayContaining([
-          "CSVビュー", "Markdownビュー", "Imageビュー", "PDFビュー", "html(静的)",
+          "CSVビュー", "Markdownビュー", "Imageビュー", "PDFビュー", "HTML (Safe)",
         ]));
     }
   });

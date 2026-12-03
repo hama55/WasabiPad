@@ -90,4 +90,24 @@ describe("Feature: CSVテーブル描画", () => {
     expect(result.table.rows[2].querySelector(".viewer-line-number")?.classList.contains("viewer-caret-line-number"))
       .toBe(true);
   });
+
+  // Given: 1行目が1列、2行目が3列、3行目が2列の列数が不揃いなCSV
+  // When: CSVテーブルを描画する
+  // Then: 不足列に空セルを追加せず、2行目以降で直上セルがない列だけ上辺罫線クラスを持つ
+  it("Scenario: 直上にセルがない2行目以降のセルに上辺罫線クラスを付与する", () => {
+    const result = renderCsvTable({
+      text: "a\nb1,b2,b3\nc1,c2",
+      delimiter: ",",
+      selection: null,
+      columnWidths: [],
+      onColumnResize: vi.fn(),
+    });
+
+    expect(result.table.rows[0].cells).toHaveLength(2);
+    expect(result.table.rows[0].cells[1].classList.contains("viewer-csv-top-border")).toBe(false);
+    expect([...result.table.rows[1].cells].slice(1).map((cell) => cell.classList.contains("viewer-csv-top-border")))
+      .toEqual([false, true, true]);
+    expect([...result.table.rows[2].cells].slice(1).map((cell) => cell.classList.contains("viewer-csv-top-border")))
+      .toEqual([false, false]);
+  });
 });

@@ -161,19 +161,24 @@ let dynamicHtml = false;
 function syncHtmlModeButton() {
   if (!htmlModeButton) return;
   htmlModeButton.hidden = currentFormat !== "html" || currentExternalOutputPath !== null;
-  htmlModeButton.textContent = dynamicHtml ? "静的表示に戻す" : "動的表示";
+  htmlModeButton.textContent = dynamicHtml ? "Safeに戻す" : "Full表示";
   htmlModeButton.setAttribute("aria-pressed", String(dynamicHtml));
   if (!htmlModeButton.hidden) {
     const trigger = formatButtons.querySelector(".viewer-format-trigger");
-    if (trigger) trigger.textContent = `${dynamicHtml ? "html(動的)" : viewerFormatSpec("html").title} ▾`;
+    if (trigger) trigger.textContent = `${dynamicHtml ? "HTML (Full)" : viewerFormatSpec("html").title} ▾`;
   }
 }
 
 htmlModeButton?.addEventListener("click", () => {
-  dynamicHtml = !dynamicHtml;
-  syncHtmlModeButton();
-  if (isInlineViewer) postToParent({ type: INLINE_PREVIEW_MESSAGES.HTML_MODE_CHANGE_MESSAGE, dynamic: dynamicHtml });
-  runViewerOperation("HTML の表示を切り替えられませんでした", renderCurrentViewer);
+  const nextState: ViewerRenderState = { ...currentViewerRenderState(), dynamicHtml: !dynamicHtml };
+  runViewerOperation("HTML の表示を切り替えられませんでした", async () => {
+    const committed = await renderViewerState(nextState, imageZoom);
+    if (viewerDisposed || !committed) return;
+    publishViewerRenderState(nextState, imageZoom);
+    if (isInlineViewer) {
+      postToParent({ type: INLINE_PREVIEW_MESSAGES.HTML_MODE_CHANGE_MESSAGE, dynamic: nextState.dynamicHtml });
+    }
+  });
 });
 const outputFolderButton = document.getElementById("viewer-output-folder") as HTMLButtonElement;
 let outputFolderAvailable = false;
@@ -246,6 +251,7 @@ let disposeOfficePreview: (() => void) | null = null;
 let activeOfficeController: OfficePreviewController | null = null;
 let releaseActiveExternalHtmlPreview: (() => void) | null = null;
 let releaseActivePdfPreview: (() => void) | null = null;
+let releaseActiveHtmlPreview: (() => void) | null = null;
 let gitPreview: ReturnType<typeof createGitPreviewController> | null = null;
 let videoPreview: ReturnType<typeof createVideoPreview> | null = null;
 let previewVisible = true;
@@ -290,6 +296,7 @@ interface ViewerRenderState {
   archivePath: string | null;
   archiveEntry: string | null;
   externalOutputPath: string | null;
+  dynamicHtml: boolean;
 }
 
 function archiveFormatExtension(extension: string | null, archiveEntry: string | null): boolean {
@@ -307,10 +314,15 @@ function currentViewerRenderState(): ViewerRenderState {
     archiveEntry: currentArchiveEntry,
     externalOutputPath: currentExternalOutputPath,
     renderId: currentExternalRenderId,
+    dynamicHtml,
   };
 }
 
-function viewerRenderStateOf(payload: ViewerPayload, renderId?: string): ViewerRenderState {
+function viewerRenderStateOf(
+  payload: ViewerPayload,
+  renderId?: string,
+  nextDynamicHtml = false,
+): ViewerRenderState {
   return {
     format: payload.format,
     text: payload.text,
@@ -321,10 +333,12 @@ function viewerRenderStateOf(payload: ViewerPayload, renderId?: string): ViewerR
     archiveEntry: payload.archive_entry,
     externalOutputPath: payload.external_output_path ?? null,
     renderId,
+    dynamicHtml: nextDynamicHtml,
   };
 }
 
 function publishViewerRenderState(state: ViewerRenderState, nextImageZoom: number) {
+  dynamicHtml = state.dynamicHtml;
   currentFormat = state.format;
   currentText = state.text;
   currentSelection = state.selection;
@@ -521,13 +535,17 @@ function setFullscreenButton(fullscreen: boolean) {
 function replaceActiveScopedPreviews(
   nextExternalHtml: (() => void) | null = null,
   nextPdf: (() => void) | null = null,
+  nextHtml: (() => void) | null = null,
 ) {
   const previousExternalHtml = releaseActiveExternalHtmlPreview;
   const previousPdf = releaseActivePdfPreview;
+  const previousHtml = releaseActiveHtmlPreview;
   releaseActiveExternalHtmlPreview = nextExternalHtml;
   releaseActivePdfPreview = nextPdf;
+  releaseActiveHtmlPreview = nextHtml;
   if (previousExternalHtml && previousExternalHtml !== nextExternalHtml) previousExternalHtml();
   if (previousPdf && previousPdf !== nextPdf) previousPdf();
+  if (previousHtml && previousHtml !== nextHtml) previousHtml();
 }
 
 function disposeViewer() {
@@ -1222,27 +1240,31 @@ async function renderHtml(
   const generation = beginRender();
   const signal = renderAbortController.signal;
   const previousDisposeImagePan = disposeImagePan;
+  let pendingHtmlRelease: (() => void) | null = null;
+  let adoptedHtmlRelease = false;
   try {
     const sourcePath = state.sourcePath;
     const name = basename(sourcePath ?? state.archiveEntry ?? "document.html");
     let dynamicUrl: string | undefined;
-    if (dynamicHtml) {
+    if (state.dynamicHtml) {
       const id = window.crypto.randomUUID();
       await registerHtmlPreview(id, text, state.archivePath ? null : sourcePath);
+      let released = false;
       const release = () => {
+        if (released) return;
+        released = true;
         void releaseHtmlPreview(id).catch((error) => console.warn("HTML プレビューを解放できませんでした", error));
       };
-      if (signal.aborted) {
-        release();
+      pendingHtmlRelease = release;
+      if (generation !== renderGeneration || signal.aborted) {
         return false;
       }
-      signal.addEventListener("abort", release, { once: true });
       dynamicUrl = `${convertFileSrc(id, "wasabi-html")}/__wasabipad_document__.html`;
     }
     const { wrapper } = createHtmlPreview({
       name,
       html: text,
-      baseUrl: htmlBaseUrl(sourcePath),
+      baseUrl: state.archivePath ? null : htmlBaseUrl(sourcePath),
       dynamicUrl,
       onContextMenu: (x, y) => {
         if (generation !== renderGeneration || !sourcePath) return;
@@ -1264,13 +1286,17 @@ async function renderHtml(
     disposeImagePan = null;
     currentRows = [];
     chartController.clear();
-    replaceActiveScopedPreviews(null, null);
+    replaceActiveScopedPreviews(null, null, ready ? pendingHtmlRelease : null);
+    if (ready && pendingHtmlRelease) adoptedHtmlRelease = true;
     revokeArchiveAssetUrls();
     summary.classList.remove("warning");
     summary.title = "";
     summary.textContent = name;
     return true;
   } finally {
+    if (pendingHtmlRelease && !adoptedHtmlRelease) {
+      pendingHtmlRelease();
+    }
     finishRender(generation);
   }
 }
@@ -1648,17 +1674,18 @@ async function renderPayload(
 ): Promise<boolean> {
   if (!isViewerPayload(payload)) throw new Error("ビューのデータが不正です");
   const previousState = currentViewerRenderState();
-  const previousDynamicHtml = dynamicHtml;
-  const nextState = viewerRenderStateOf(payload, renderId);
-  const sourceChanged = nextState.sourcePath !== previousState.sourcePath
-    || nextState.effectiveExtension !== previousState.effectiveExtension
-    || nextState.archivePath !== previousState.archivePath
-    || nextState.archiveEntry !== previousState.archiveEntry
-    || nextState.externalOutputPath !== previousState.externalOutputPath;
+  const sourceChanged = payload.source_path !== previousState.sourcePath
+    || payload.effective_extension !== previousState.effectiveExtension
+    || payload.archive_path !== previousState.archivePath
+    || payload.archive_entry !== previousState.archiveEntry
+    || (payload.external_output_path ?? null) !== previousState.externalOutputPath;
+  const nextDynamicHtml = inlineHtmlMode !== undefined
+    ? inlineHtmlMode
+    : sourceChanged
+      ? false
+      : previousState.dynamicHtml;
+  const nextState = viewerRenderStateOf(payload, renderId, nextDynamicHtml);
   const formatChanged = nextState.format !== previousState.format;
-  const startGeneration = renderGeneration;
-  if (inlineHtmlMode !== undefined) dynamicHtml = inlineHtmlMode;
-  else if (sourceChanged) dynamicHtml = false;
   if (nextState.format !== "git") { gitPreview?.dispose(); gitPreview = null; }
   const nextImageZoom = sourceChanged ? DEFAULT_IMAGE_ZOOM : imageZoom;
   if (sourceChanged) archiveAssetSession.clearCachedAssets();
@@ -1672,9 +1699,6 @@ async function renderPayload(
   }
   const committed = await renderViewerState(nextState, nextImageZoom, requireLoadedOutput);
   if (viewerDisposed || !committed) {
-    if (!viewerDisposed && renderGeneration === startGeneration + 1) {
-      dynamicHtml = previousDynamicHtml;
-    }
     return false;
   }
   csvEditToken = nextCsvEditToken;

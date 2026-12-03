@@ -75,8 +75,8 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
   },
   html: {
     id: "html",
-    label: "html(静的)",
-    title: "html(静的)",
+    label: "HTML (Safe)",
+    title: "HTML (Safe)",
     previewOrder: 4,
     iconClass: MENU_ICON.html,
     extensions: [".html", ".htm"],
