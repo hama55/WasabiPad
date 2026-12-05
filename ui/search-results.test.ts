@@ -134,4 +134,13 @@ describe("Feature: highlightedPreview", () => {
     expect(host.querySelectorAll("mark")).toHaveLength(0);
     expect(host.textContent).toBe("abc");
   });
+
+  // Given: サロゲートペアを含まない日本語BMP文字列に2箇所の範囲を指定
+  // When: highlight描画
+  // Then: 指定された文字位置の2箇所だけがmarkで囲まれ全文が保持される
+  it("Scenario: 日本語BMP文字列でも文字位置どおりに強調できる", () => {
+    const host = render("検索対象と検索結果", [[0, 2], [5, 2]]);
+    expect([...host.querySelectorAll("mark")].map((el) => el.textContent)).toEqual(["検索", "検索"]);
+    expect(host.textContent).toBe("検索対象と検索結果");
+  });
 });

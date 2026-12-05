@@ -5,14 +5,15 @@
 // 外部 rg.exe を同梱せずクレートを組み込むのは、配布物を1つに保ちたいのと、
 // 検索条件を JSON へ組み立て直さずそのまま渡せるため。
 use crate::doc::WorkspaceSearchResult;
-use crate::fuzzy::{has_contiguous_match, match_path, to_ranges};
+use crate::fuzzy::{has_contiguous_match_with, match_path_with, to_ranges, FuzzyScratch};
+use crate::protocol;
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use ignore::overrides::OverrideBuilder;
 use ignore::{WalkBuilder, WalkState};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -93,11 +94,14 @@ fn limit(value: usize) -> usize {
     }
 }
 
+// 0=自動のときに使う並列数の上限（ローカル SSD 実測で 8 が最速域、16 では OS open 競合で悪化）
+const AUTO_WORKERS_MAX: usize = 8;
+
 // 0=自動。上限は論理コア数で、それを超える指定は意味がないので切り詰める
 fn clamp_workers(requested: usize) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
     if requested == 0 {
-        cores.min(8)
+        cores.min(AUTO_WORKERS_MAX)
     } else {
         requested.min(cores).max(1)
     }
@@ -351,6 +355,8 @@ struct Engine<'a> {
     exclude_binary: bool,
     utf8: Searcher,
     sjis: Option<Searcher>,
+    head_buf: Vec<u8>,
+    fuzzy: FuzzyScratch,
 }
 
 impl<'a> Engine<'a> {
@@ -369,6 +375,8 @@ impl<'a> Engine<'a> {
             sjis: grep_searcher::Encoding::new("sjis")
                 .ok()
                 .map(|enc| searcher(Some(enc), options.exclude_binary)),
+            head_buf: vec![0u8; PROBE_BYTES],
+            fuzzy: FuzzyScratch::default(),
         }
     }
 
@@ -381,16 +389,28 @@ impl<'a> Engine<'a> {
     ) -> FileHits {
         let mut hits = Vec::new();
         if self.match_names {
-            hits.extend(name_hit(self.name, pattern, relative, self.match_case));
+            hits.extend(name_hit(
+                self.name,
+                pattern,
+                relative,
+                self.match_case,
+                &mut self.fuzzy,
+            ));
         }
-        if self.content.is_none() && !self.exclude_binary {
+        let Some(matcher) = self.content else {
+            return FileHits {
+                hits,
+                limited: false,
+                skipped: false,
+            };
+        };
+        if self.exclude_binary && is_known_binary_path(path) {
             return FileHits {
                 hits,
                 limited: false,
                 skipped: false,
             };
         }
-        // exclude_binary が有効な場合は、名前検索だけでもバイナリ判定が必要。
         // 本文検索で開けないファイルは名前一致を残したまま、検索不完全として返す。
         // 成功した空結果と混同させない。
         let mut file = match File::open(path) {
@@ -403,8 +423,8 @@ impl<'a> Engine<'a> {
                 };
             }
         };
-        let probe = match probe_head(&mut file) {
-            Ok(probe) => probe,
+        let (read, eof) = match read_head(&mut file, &mut self.head_buf) {
+            Ok(result) => result,
             Err(_) => {
                 return FileHits {
                     hits,
@@ -413,20 +433,21 @@ impl<'a> Engine<'a> {
                 };
             }
         };
-        if self.exclude_binary && probe.binary {
-            return FileHits {
-                hits: Vec::new(),
-                limited: false,
-                skipped: false,
-            };
-        }
-        let Some(matcher) = self.content else {
+        if read == 0 {
             return FileHits {
                 hits,
                 limited: false,
                 skipped: false,
             };
-        };
+        }
+        let probe = probe_bytes(&self.head_buf[..read]);
+        if self.exclude_binary && probe.binary {
+            return FileHits {
+                hits,
+                limited: false,
+                skipped: false,
+            };
+        }
         let searcher = match (probe.sjis, self.sjis.as_mut()) {
             (true, Some(sjis)) => sjis,
             _ => &mut self.utf8,
@@ -439,7 +460,15 @@ impl<'a> Engine<'a> {
             limited: false,
         };
         // 途中で読めなくなったファイルは黙って飛ばす (ここまでの一致は残す)
-        let skipped = searcher.search_file(matcher, &file, &mut collector).is_err();
+        let skipped = if eof {
+            drop(file);
+            searcher
+                .search_slice(matcher, &self.head_buf[..read], &mut collector)
+                .is_err()
+        } else {
+            let reader = Cursor::new(&self.head_buf[..read]).chain(file);
+            searcher.search_reader(matcher, reader, &mut collector).is_err()
+        };
         let limited = collector.limited;
         FileHits { hits, limited, skipped }
     }
@@ -453,6 +482,7 @@ fn name_hit(
     pattern: &str,
     relative: &str,
     match_case: bool,
+    scratch: &mut FuzzyScratch,
 ) -> Option<WorkspaceSearchResult> {
     let prefix = NAME_PREFIX.chars().count();
     let (highlights, score) = match matcher {
@@ -473,15 +503,15 @@ fn name_hit(
             (spans, 0)
         }
         None => {
-            let found = match_path(pattern, relative, match_case)?;
             let filename_pattern = pattern
                 .rsplit(['/', '\\'])
                 .next()
                 .unwrap_or(pattern);
             let filename = relative.rsplit('/').next().unwrap_or(relative);
-            if !has_contiguous_match(filename_pattern, filename, match_case) {
+            if !has_contiguous_match_with(scratch, filename_pattern, filename, match_case) {
                 return None;
             }
+            let found = match_path_with(scratch, pattern, relative, match_case)?;
             let spans = to_ranges(&found.positions)
                 .into_iter()
                 .map(|[at, len]| [at + prefix, len])
@@ -600,25 +630,137 @@ struct Probe {
     sjis: bool,
 }
 
+// 既知のバイナリ拡張子かどうかを判定する。protocol.rs の単一定義を再利用し、
+// テキスト形式である svg は除外したうえで、一般的なバイナリ拡張子だけを補完する。
+fn is_known_binary_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    is_known_binary_extension(ext)
+}
+
+fn is_known_binary_extension(ext: &str) -> bool {
+    if !ext.is_ascii() || ext.len() > 16 {
+        return false;
+    }
+    let mut lower_buf = [0u8; 16];
+    for (dst, src) in lower_buf.iter_mut().zip(ext.bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let lower = std::str::from_utf8(&lower_buf[..ext.len()]).unwrap_or("");
+    if lower == "svg" {
+        return false;
+    }
+    if protocol::is_archive_extension(lower)
+        || protocol::is_office_extension(lower)
+        || protocol::is_video_extension(lower)
+        || protocol::is_image_extension(lower)
+    {
+        return true;
+    }
+    matches!(
+        lower,
+        "pdf"
+            | "doc"
+            | "ppt"
+            | "tif"
+            | "tiff"
+            | "psd"
+            | "raw"
+            | "heic"
+            | "heif"
+            | "tga"
+            | "dds"
+            | "exr"
+            | "avi"
+            | "mkv"
+            | "webm"
+            | "wmv"
+            | "flv"
+            | "m4v"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "flac"
+            | "m4a"
+            | "aac"
+            | "wma"
+            | "opus"
+            | "mid"
+            | "midi"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "rar"
+            | "cab"
+            | "iso"
+            | "dmg"
+            | "lz4"
+            | "exe"
+            | "dll"
+            | "so"
+            | "dylib"
+            | "bin"
+            | "o"
+            | "obj"
+            | "lib"
+            | "a"
+            | "pdb"
+            | "pyc"
+            | "pyo"
+            | "class"
+            | "jar"
+            | "war"
+            | "wasm"
+            | "msi"
+            | "apk"
+            | "ipa"
+            | "sys"
+            | "drv"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "eot"
+            | "sqlite"
+            | "sqlite3"
+            | "db"
+            | "lnk"
+    )
+}
+
+// 先頭バッファを満たすか EOF に達するまで読む。
+// 8KB 未満のファイルは eof=true で返り、以降の seek や再 read なしで search_slice できる。
+fn read_head(file: &mut File, buf: &mut [u8]) -> io::Result<(usize, bool)> {
+    let mut total = 0;
+    while total < buf.len() {
+        match file.read(&mut buf[total..]) {
+            Ok(0) => return Ok((total, true)),
+            Ok(n) => total += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok((total, false))
+}
+
 // 先頭だけを覗いて、バイナリかどうかと Shift-JIS 扱いが要るかを決める。
 // grep-searcher は BOM 付き (UTF-8 / UTF-16) を自前で解くので、そこは触らない。
-// 読み終えたら位置を戻す (同じ File をそのまま本文検索へ渡すため)。
-fn probe_head(file: &mut File) -> io::Result<Probe> {
-    let mut head = [0u8; PROBE_BYTES];
-    let read = file.read(&mut head)?;
-    file.seek(SeekFrom::Start(0))?;
-    let head = &head[..read];
+fn probe_bytes(head: &[u8]) -> Probe {
     if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
-        return Ok(Probe {
+        return Probe {
             binary: false,
             sjis: false,
-        });
+        };
     }
-    Ok(Probe {
+    Probe {
         binary: head.contains(&0),
         // 末尾で多バイト文字が切れただけなら UTF-8 のまま扱う
         sjis: std::str::from_utf8(head).is_err_and(|error| error.error_len().is_some()),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -735,25 +877,48 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    // Feature: ファイルツリーのバイナリ検索
-    // Scenario: バイナリ除外設定に応じてファイル名と本文を検索する
-    // Given: バイナリファイルを含むワークスペースがある
-    // When: バイナリ除外設定を切り替えて検索する
-    // Then: 除外時は本文を除外し、許可時は本文も検索する
+    // Feature: ファイルツリーのバイナリ除外スコープ
+    // Scenario: バイナリ除外が有効でもファイル名一致は保持し本文だけ除外する
+    // Given: テキストファイルと先頭にNULを含むバイナリファイル(blob.pyc)がある
+    // When: バイナリ除外を有効にして「ファイル名のみ」および「ファイル名＋本文」で検索し、無効でも検索する
+    // Then: バイナリ除外が有効でもファイル名一致は残り本文一致だけ除外され、無効にすると本文もヒットする
     #[test]
     fn binary_files_are_excluded_only_when_asked() {
         let root = workspace("binary");
         let mut opts = filename_options();
-        assert!(run(&root, "blob", &opts).results.is_empty());
+        let found = run(&root, "blob", &opts);
+        assert_eq!(found.results.len(), 1, "バイナリ除外有効でも名前一致は残る");
+        assert!(found.results[0].is_filename);
+        assert_eq!(found.results[0].rel_path, "blob.pyc");
+
+        opts.search_contents = true;
+        let found_name_and_body = run(&root, "blob", &opts);
+        assert_eq!(
+            found_name_and_body.results.len(),
+            1,
+            "全体検索でもバイナリの名前一致は残る"
+        );
+        assert!(found_name_and_body.results[0].is_filename);
+
+        let found_body_excluded = run(&root, "needle", &opts);
+        assert_eq!(
+            found_body_excluded
+                .results
+                .iter()
+                .filter(|hit| hit.rel_path == "blob.pyc")
+                .count(),
+            0,
+            "バイナリ除外有効時はバイナリ本文を除外する"
+        );
 
         opts.exclude_binary = false;
-        let found = run(&root, "blob", &opts);
-        assert_eq!(found.results.len(), 1, "名前一致だけは残る");
-
         opts.search_file_names = false;
         opts.search_contents = true;
         let found = run(&root, "needle", &opts);
-        assert_eq!(found.results.iter().filter(|hit| hit.rel_path == "blob.pyc").count(), 1);
+        assert_eq!(
+            found.results.iter().filter(|hit| hit.rel_path == "blob.pyc").count(),
+            1
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1050,5 +1215,254 @@ mod tests {
         opts.use_regex = true;
         let found = run(workspace.path(), "(?-u:.)", &opts);
         assert!(found.results.iter().any(|r| r.is_filename && r.rel_path == "日本語.txt"));
+    }
+
+    // Feature: ファイル名のみ検索時のファイルオープン回避
+    // Scenario: 本文検索が無効なときは開けないファイルがあってもスキップ扱いせず名前一致を返す
+    // Given: 排他オープン(share_mode=0)で他から開けないファイルがワークスペースにある
+    // When: exclude_binary=true かつ search_contents=false, search_file_names=true でそのファイル名を検索する
+    // Then: File::open が実行されず skipped_files=0 のままファイル名一致が返る
+    #[cfg(windows)]
+    #[test]
+    fn filename_only_search_does_not_open_files_even_when_excluding_binary() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let workspace = FilenameWorkspace::new("locked_name_only", &[("locked-target.txt", "body")]);
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(workspace.path().join("locked-target.txt"))
+            .unwrap();
+
+        let opts = filename_options();
+        let found = run(workspace.path(), "locked-target", &opts);
+        assert_eq!(found.skipped_files, 0, "ファイル名のみ検索では File::open しない");
+        assert_eq!(found.results.len(), 1);
+        assert!(found.results[0].is_filename);
+    }
+
+    // Feature: 既知バイナリ拡張子の本文検索スキップ
+    // Scenario: 既知バイナリ拡張子は中身を見ずに本文検索から除外し、SVG等のテキスト拡張子は対象にする
+    // Given: 内容に "needle" を含む .png/.PNG/.pdf/.zip/.exe/.pyc と .svg/.txt を配置する
+    // When: exclude_binary=true と false を切り替えて "needle" をファイル名+本文検索する
+    // Then: exclude_binary=true では既知バイナリ拡張子の本文は除外されファイル名一致のみ返り、.svg/.txt は本文もヒットする。exclude_binary=false ではすべて本文ヒットする
+    #[test]
+    fn known_binary_extensions_skip_content_search_but_keep_svg_and_text() {
+        let workspace = FilenameWorkspace::new(
+            "known_binary_ext",
+            &[
+                ("needle_img.png", "needle in png"),
+                ("needle_upper.PNG", "needle in upper png"),
+                ("needle_doc.pdf", "needle in pdf"),
+                ("needle_arc.zip", "needle in zip"),
+                ("needle_bin.exe", "needle in exe"),
+                ("needle_py.pyc", "needle in pyc"),
+                ("needle_vec.svg", "<svg>needle in svg</svg>"),
+                ("needle_note.txt", "needle in txt"),
+            ],
+        );
+
+        let mut opts = options();
+        opts.search_file_names = true;
+        opts.search_contents = true;
+        opts.exclude_binary = true;
+        let found = run(workspace.path(), "needle", &opts);
+
+        let mut body_paths: Vec<String> = found
+            .results
+            .iter()
+            .filter(|r| !r.is_filename)
+            .map(|r| r.rel_path.clone())
+            .collect();
+        body_paths.sort();
+        assert_eq!(
+            body_paths,
+            vec!["needle_note.txt".to_string(), "needle_vec.svg".to_string()],
+            "既知バイナリ拡張子の本文はスキップされ、svg/txt のみ本文ヒットする"
+        );
+        let name_hits = found.results.iter().filter(|r| r.is_filename).count();
+        assert_eq!(name_hits, 8, "全ファイルのファイル名一致は保持される");
+
+        opts.exclude_binary = false;
+        let found_all = run(workspace.path(), "needle", &opts);
+        let body_hits_all = found_all.results.iter().filter(|r| !r.is_filename).count();
+        assert_eq!(body_hits_all, 8, "exclude_binary=false ではすべて本文ヒットする");
+    }
+
+    // Feature: 既知バイナリ拡張子のファイルオープン回避
+    // Scenario: 既知バイナリ拡張子のファイルは排他ロック中でも File::open せず本文検索から除外する
+    // Given: share_mode=0 で排他ロック中の sample.png と sample.pdf がある
+    // When: exclude_binary=true かつ search_contents=true で全体検索する
+    // Then: File::open を呼ばないため skipped_files=0 で正常完了し、名前一致のみ返る
+    #[cfg(windows)]
+    #[test]
+    fn known_binary_extensions_are_not_opened_when_excluding_binary() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let workspace = FilenameWorkspace::new(
+            "locked_known_binary",
+            &[("sample.png", "sample"), ("sample.pdf", "sample")],
+        );
+        let _lock_png = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(workspace.path().join("sample.png"))
+            .unwrap();
+        let _lock_pdf = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(workspace.path().join("sample.pdf"))
+            .unwrap();
+
+        let mut opts = options();
+        opts.search_file_names = true;
+        opts.search_contents = true;
+        opts.exclude_binary = true;
+        let found = run(workspace.path(), "sample", &opts);
+        assert_eq!(found.skipped_files, 0, "既知バイナリ拡張子は File::open しない");
+        assert_eq!(found.results.len(), 2);
+        assert!(found.results.iter().all(|r| r.is_filename));
+    }
+
+    // Feature: 先頭検査と本文検索のストリーム統合
+    // Scenario: 空ファイル・8KB境界・UTF-8 BOM・Shift-JIS・UTF-16 BOM・8KB以降NULで本文検索が正確に動作する
+    // Given: 0B空ファイル、小ファイル・8KB境界跨ぎ・16KB超の UTF-8/UTF-8 BOM/Shift-JIS/UTF-16LE/UTF-16BE、および8KB以降にNULを含むファイルがある
+    // When: 全体検索を実行する
+    // Then: すべてのテキスト形式から正しい一致が返り、8KB以降にNULがあるファイルはNUL以降の一致を拾わない
+    #[test]
+    fn head_probe_and_stream_search_handle_boundaries_and_encodings() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad_ws_{}_probe_stream",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 0B 空ファイル
+        std::fs::write(root.join("empty.txt"), b"").unwrap();
+
+        // 小 UTF-8 (8KB 未満 → search_slice 経路)
+        std::fs::write(root.join("small_utf8.txt"), "alpha\nneedle_small\n").unwrap();
+
+        // 小 UTF-8 BOM
+        let mut small_bom = vec![0xEF, 0xBB, 0xBF];
+        small_bom.extend_from_slice(b"needle_small_bom\n");
+        std::fs::write(root.join("small_bom.txt"), &small_bom).unwrap();
+
+        // 8KB 超 UTF-8（ちょうど 8KB 境界に文字をまたぐ）
+        let mut boundary_utf8 = vec![b'a'; super::PROBE_BYTES - 3];
+        boundary_utf8.extend_from_slice(b"\nneedle_boundary\n");
+        boundary_utf8.extend_from_slice(&vec![b'b'; 1024]);
+        std::fs::write(root.join("boundary_utf8.txt"), &boundary_utf8).unwrap();
+
+        // 小 Shift-JIS ("検索" = 0x8C 0x9F 0x8D 0xF5)
+        let mut small_sjis = Vec::new();
+        small_sjis.extend_from_slice(b"\x8c\x9f\x8d\xf5 needle_small_sjis\n");
+        std::fs::write(root.join("small_sjis.txt"), &small_sjis).unwrap();
+
+        // 8KB 境界で 2 バイト Shift-JIS 文字を跨ぐファイル
+        // 先頭 8191 バイトを ASCII + 1 バイトだけ SJIS 1文字目の 0x8C を置き、8192 バイト目に 0x9F を置く
+        let mut boundary_sjis = Vec::with_capacity(super::PROBE_BYTES + 256);
+        boundary_sjis.extend_from_slice(b"\x8c\x9f\x8d\xf5\n"); // 5 bytes
+        let pad_len = (super::PROBE_BYTES - 1) - boundary_sjis.len();
+        boundary_sjis.resize(boundary_sjis.len() + pad_len, b'x');
+        boundary_sjis.extend_from_slice(b"\x8c\x9f\x8d\xf5 needle_boundary_sjis\n");
+        std::fs::write(root.join("boundary_sjis.txt"), &boundary_sjis).unwrap();
+
+        // 小 UTF-16LE BOM
+        let mut small_utf16le = vec![0xFF, 0xFE];
+        for unit in "needle_u16le\n".encode_utf16() {
+            small_utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(root.join("small_u16le.txt"), &small_utf16le).unwrap();
+
+        // 8KB 超 UTF-16BE BOM
+        let mut large_utf16be = vec![0xFE, 0xFF];
+        for _ in 0..5000 {
+            for unit in "a".encode_utf16() {
+                large_utf16be.extend_from_slice(&unit.to_be_bytes());
+            }
+        }
+        for unit in "\nneedle_u16be\n".encode_utf16() {
+            large_utf16be.extend_from_slice(&unit.to_be_bytes());
+        }
+        std::fs::write(root.join("large_u16be.txt"), &large_utf16be).unwrap();
+
+        // 8KB 以降に NUL があり、その後に needle があるファイル
+        let mut late_nul = vec![b'a'; super::PROBE_BYTES + 128];
+        late_nul.push(0x00);
+        late_nul.extend_from_slice(b"\nneedle_after_nul\n");
+        std::fs::write(root.join("late_nul.dat"), &late_nul).unwrap();
+
+        let opts = options();
+        let found = run(&root, "needle_", &opts);
+        let mut hit_files: Vec<String> = found.results.iter().map(|r| r.rel_path.clone()).collect();
+        hit_files.sort();
+        assert_eq!(
+            hit_files,
+            vec![
+                "boundary_sjis.txt",
+                "boundary_utf8.txt",
+                "large_u16be.txt",
+                "small_bom.txt",
+                "small_sjis.txt",
+                "small_u16le.txt",
+                "small_utf8.txt",
+            ]
+        );
+        assert_eq!(found.skipped_files, 0);
+
+        // Shift-JIS 日本語文字の 8KB 境界跨ぎ自体も検索できること
+        let found_jp = run(&root, "検索", &opts);
+        assert!(
+            found_jp
+                .results
+                .iter()
+                .any(|r| r.rel_path == "boundary_sjis.txt" && r.line == 1),
+            "8KB 境界で分断された Shift-JIS 2 バイト文字も正しく復号・一致する"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // Feature: ファイル名ファジー候補の事前枝刈り
+    // Scenario: フォルダ名との組み合わせでもファイル名に連続一致しない候補は正確に除外し、連続一致候補は強調位置を保つ
+    // Given: folderA/fileA.txt, folderA/fa_x_b.txt, ui/sidebar.ts, 日本語ファイル.txt がある
+    // When: "fa", "fab", "ui/sidebar", "日本語" をそれぞれ大文字小文字区別あり・なしで検索する
+    // Then: 連続一致を満たす候補だけを正しい強調範囲で返す
+    #[test]
+    fn fuzzy_pre_pruning_preserves_exact_candidates_and_highlights() {
+        let workspace = FilenameWorkspace::new(
+            "fuzzy_pre_prune",
+            &[
+                ("folderA/fileA.txt", "body"),
+                ("folderA/fa_x_b.txt", "body"),
+                ("ui/sidebar.ts", "body"),
+                ("日本語ファイル.txt", "body"),
+            ],
+        );
+
+        let mut opts = filename_options();
+        let found_fa = run(workspace.path(), "fa", &opts);
+        let paths_fa: Vec<&str> = found_fa.results.iter().map(|r| r.rel_path.as_str()).collect();
+        assert_eq!(paths_fa, vec!["folderA/fa_x_b.txt"]);
+
+        let found_fab = run(workspace.path(), "fab", &opts);
+        assert!(found_fab.results.is_empty(), "非連続の fab は事前枝刈りで除外される");
+
+        let found_path = run(workspace.path(), "ui/sidebar", &opts);
+        assert_eq!(found_path.results.len(), 1);
+        assert_eq!(found_path.results[0].rel_path, "ui/sidebar.ts");
+        assert!(!found_path.results[0].highlights.is_empty());
+
+        let found_jp = run(workspace.path(), "日本語", &opts);
+        assert_eq!(found_jp.results.len(), 1);
+        assert_eq!(found_jp.results[0].rel_path, "日本語ファイル.txt");
+
+        opts.match_case = true;
+        assert!(run(workspace.path(), "FA", &opts).results.is_empty());
+        assert_eq!(run(workspace.path(), "fa", &opts).results.len(), 1);
     }
 }

@@ -27,6 +27,16 @@ pub struct FuzzyMatch {
     pub positions: Vec<usize>, // 対象文字列の char index (昇順)
 }
 
+/// ワーカーごとに使い回す一時バッファ。ファイル数だけ Vec 確保するのを防ぐ。
+#[derive(Default)]
+pub struct FuzzyScratch {
+    pat: Vec<char>,
+    target: Vec<char>,
+    bonuses: Vec<i32>,
+    ends: Vec<i32>,
+    best: Vec<i32>,
+}
+
 fn same(a: char, b: char, match_case: bool) -> bool {
     if match_case {
         a == b
@@ -50,15 +60,14 @@ fn boundary_bonus(prev: char, current: char) -> i32 {
     }
 }
 
-fn bonuses(word: &[char]) -> Vec<i32> {
+fn fill_bonuses(word: &[char], out: &mut Vec<i32>) {
+    out.clear();
+    out.reserve(word.len());
     let mut prev = '/'; // 先頭は区切りの直後とみなす
-    word.iter()
-        .map(|&c| {
-            let bonus = boundary_bonus(prev, c);
-            prev = c;
-            bonus
-        })
-        .collect()
+    for &c in word {
+        out.push(boundary_bonus(prev, c));
+        prev = c;
+    }
 }
 
 // 順序を保って全文字が現れるか。ここで落ちる候補が大半なので DP の前に済ませる
@@ -67,23 +76,53 @@ fn is_subsequence(pattern: &[char], word: &[char], match_case: bool) -> bool {
     pattern.iter().all(|&p| chars.any(|&w| same(w, p, match_case)))
 }
 
-fn match_chars(pattern: &str, word: &str) -> (Vec<char>, Vec<char>) {
-    (
-        pattern.chars().filter(|c| !c.is_whitespace()).collect(),
-        word.chars().collect(),
-    )
+fn fill_match_chars(pattern: &str, word: &str, pat: &mut Vec<char>, target: &mut Vec<char>) {
+    pat.clear();
+    pat.extend(pattern.chars().filter(|c| !c.is_whitespace()));
+    target.clear();
+    target.extend(word.chars());
 }
 
 /// pattern が word の中に連続して含まれるかを確認する。
 /// 候補抽出のファジー一致とは別に、表示してよいファイル名かを検証するために使う。
+#[cfg(test)]
 pub fn has_contiguous_match(pattern: &str, word: &str, match_case: bool) -> bool {
-    let (pat, target) = match_chars(pattern, word);
-    !pat.is_empty()
-        && pat.len() <= target.len()
-        && target.windows(pat.len()).any(|window| {
+    let mut scratch = FuzzyScratch::default();
+    has_contiguous_match_with(&mut scratch, pattern, word, match_case)
+}
+
+/// `FuzzyScratch` を再利用して連続一致を確認する。ASCII のみならヒープ確保なしで判定する。
+pub fn has_contiguous_match_with(
+    scratch: &mut FuzzyScratch,
+    pattern: &str,
+    word: &str,
+    match_case: bool,
+) -> bool {
+    if pattern.is_ascii()
+        && word.is_ascii()
+        && !pattern.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        let pat = pattern.as_bytes();
+        let target = word.as_bytes();
+        if pat.is_empty() || pat.len() > target.len() {
+            return false;
+        }
+        return if match_case {
+            target.windows(pat.len()).any(|w| w == pat)
+        } else {
+            target
+                .windows(pat.len())
+                .any(|w| w.eq_ignore_ascii_case(pat))
+        };
+    }
+
+    fill_match_chars(pattern, word, &mut scratch.pat, &mut scratch.target);
+    !scratch.pat.is_empty()
+        && scratch.pat.len() <= scratch.target.len()
+        && scratch.target.windows(scratch.pat.len()).any(|window| {
             window
                 .iter()
-                .zip(&pat)
+                .zip(&scratch.pat)
                 .all(|(&word_char, &pattern_char)| same(word_char, pattern_char, match_case))
         })
 }
@@ -91,22 +130,42 @@ pub fn has_contiguous_match(pattern: &str, word: &str, match_case: bool) -> bool
 /// pattern が word に順序を保って含まれるなら、最良の配置とそのスコアを返す。
 /// 大小文字の扱いは DP の中で決める。配置を1つ選んでから後段で大小を検めると、
 /// "abAB" から "AB" を探したときにスコアの高い "ab" 側が選ばれて落ちてしまう。
+#[cfg(test)]
 pub fn fuzzy_match(pattern: &str, word: &str, match_case: bool) -> Option<FuzzyMatch> {
-    let (pat, target) = match_chars(pattern, word);
-    if pat.is_empty()
-        || pat.len() > target.len()
-        || pat.len() > MAX_PATTERN_CHARS
-        || target.len() > MAX_WORD_CHARS
-        || !is_subsequence(&pat, &target, match_case)
+    let mut scratch = FuzzyScratch::default();
+    fuzzy_match_with(&mut scratch, pattern, word, match_case)
+}
+
+pub fn fuzzy_match_with(
+    scratch: &mut FuzzyScratch,
+    pattern: &str,
+    word: &str,
+    match_case: bool,
+) -> Option<FuzzyMatch> {
+    fill_match_chars(pattern, word, &mut scratch.pat, &mut scratch.target);
+    let (rows, cols) = (scratch.pat.len(), scratch.target.len());
+    if rows == 0
+        || rows > cols
+        || rows > MAX_PATTERN_CHARS
+        || cols > MAX_WORD_CHARS
+        || !is_subsequence(&scratch.pat, &scratch.target, match_case)
     {
         return None;
     }
 
-    let (rows, cols) = (pat.len(), target.len());
-    let bonus = bonuses(&target);
+    fill_bonuses(&scratch.target, &mut scratch.bonuses);
     // ends: その位置で一致して終わる最良スコア / best: その位置までの最良スコア
-    let mut ends = vec![SCORE_MIN; rows * cols];
-    let mut best = vec![SCORE_MIN; rows * cols];
+    let size = rows * cols;
+    scratch.ends.clear();
+    scratch.ends.resize(size, SCORE_MIN);
+    scratch.best.clear();
+    scratch.best.resize(size, SCORE_MIN);
+
+    let pat = &scratch.pat;
+    let target = &scratch.target;
+    let bonus = &scratch.bonuses;
+    let ends = &mut scratch.ends;
+    let best = &mut scratch.best;
 
     for (i, &pat_char) in pat.iter().enumerate() {
         let gap = if i == rows - 1 { SCORE_GAP_TRAILING } else { SCORE_GAP_INNER };
@@ -133,8 +192,8 @@ pub fn fuzzy_match(pattern: &str, word: &str, match_case: bool) -> Option<FuzzyM
     }
 
     Some(FuzzyMatch {
-        score: best[rows * cols - 1],
-        positions: backtrack(&ends, &best, rows, cols),
+        score: best[size - 1],
+        positions: backtrack(ends, best, rows, cols),
     })
 }
 
@@ -163,10 +222,22 @@ fn backtrack(ends: &[i32], best: &[i32], rows: usize, cols: usize) -> Vec<usize>
 
 /// 相対パスに対する一致。ファイル名だけで当たるならそちらを優先し、
 /// 位置は常に rel_path 上の char index で返す。
+#[cfg(test)]
 pub fn match_path(pattern: &str, rel_path: &str, match_case: bool) -> Option<FuzzyMatch> {
-    let name_start = rel_path.chars().count() - rel_path.rsplit('/').next().unwrap_or("").chars().count();
-    let name: String = rel_path.chars().skip(name_start).collect();
-    if let Some(found) = fuzzy_match(pattern, &name, match_case) {
+    let mut scratch = FuzzyScratch::default();
+    match_path_with(&mut scratch, pattern, rel_path, match_case)
+}
+
+pub fn match_path_with(
+    scratch: &mut FuzzyScratch,
+    pattern: &str,
+    rel_path: &str,
+    match_case: bool,
+) -> Option<FuzzyMatch> {
+    let name_byte_start = rel_path.rfind('/').map_or(0, |i| i + 1);
+    let name = &rel_path[name_byte_start..];
+    if let Some(found) = fuzzy_match_with(scratch, pattern, name, match_case) {
+        let name_start = rel_path[..name_byte_start].chars().count();
         return Some(FuzzyMatch {
             score: found.score.saturating_add(SCORE_IN_FILE_NAME),
             positions: found.positions.iter().map(|at| at + name_start).collect(),
@@ -177,7 +248,7 @@ pub fn match_path(pattern: &str, rel_path: &str, match_case: bool) -> Option<Fuz
     // 飛ばした分の減点が加点を上回ったもの = 当たったより飛ばしたほうが多い
     // 一致なので、偶然として捨てる。フォルダを跨ぐ意図的な指定 ("ui/sidebar",
     // "srcmain") は隙間が小さく、実測でも正の側に十分な差で残る。
-    fuzzy_match(pattern, rel_path, match_case).filter(|found| found.score >= 0)
+    fuzzy_match_with(scratch, pattern, rel_path, match_case).filter(|found| found.score >= 0)
 }
 
 /// 隣接する位置をまとめて [開始, 長さ] の並びにする (強調表示用)。
@@ -265,5 +336,50 @@ mod tests {
     fn adjacent_positions_merge_into_one_range() {
         assert_eq!(to_ranges(&[0, 1, 2, 5, 7, 8]), vec![[0, 3], [5, 1], [7, 2]]);
         assert_eq!(to_ranges(&[]), Vec::<[usize; 2]>::new());
+    }
+
+    // Feature: ファジー検索のバッファ再利用と事前一致判定
+    // Scenario: FuzzyScratch を連続再利用しても異なる条件・非ASCII文字の結果が汚染されない
+    // Given: 単一の FuzzyScratch インスタンス
+    // When: 長大パス・日本語・大小文字切替・不一致・連続一致確認を連続実行する
+    // Then: 毎回新規実行した fuzzy_match / match_path / has_contiguous_match と同一のスコア・位置・真偽値を返す
+    #[test]
+    fn scratch_reuse_matches_fresh_calls_across_diverse_inputs() {
+        use super::{
+            fuzzy_match_with, has_contiguous_match, has_contiguous_match_with, match_path_with,
+            FuzzyScratch,
+        };
+
+        let mut scratch = FuzzyScratch::default();
+        let cases = [
+            ("wsopt", "ui/workspace-search-options.ts", false),
+            ("AB", "src/abAB.ts", true),
+            ("AB", "src/abAB.ts", false),
+            ("日本語", "フォルダ/日本語ファイル.txt", false),
+            ("ui/sidebar", "ui/sidebar.ts", false),
+            ("no_match", "a/b/c/very-long-file-name-for-scratch-reuse.rs", true),
+            ("s i d e", "ui/sidebar.ts", false),
+        ];
+        for (pattern, rel_path, match_case) in cases {
+            let expected_contig = has_contiguous_match(pattern, rel_path, match_case);
+            let actual_contig = has_contiguous_match_with(&mut scratch, pattern, rel_path, match_case);
+            assert_eq!(actual_contig, expected_contig, "contiguous mismatch for {pattern}");
+
+            let expected_fuzzy = fuzzy_match(pattern, rel_path, match_case);
+            let actual_fuzzy = fuzzy_match_with(&mut scratch, pattern, rel_path, match_case);
+            assert_eq!(
+                actual_fuzzy.as_ref().map(|m| (m.score, &m.positions)),
+                expected_fuzzy.as_ref().map(|m| (m.score, &m.positions)),
+                "fuzzy mismatch for {pattern}"
+            );
+
+            let expected_path = match_path(pattern, rel_path, match_case);
+            let actual_path = match_path_with(&mut scratch, pattern, rel_path, match_case);
+            assert_eq!(
+                actual_path.as_ref().map(|m| (m.score, &m.positions)),
+                expected_path.as_ref().map(|m| (m.score, &m.positions)),
+                "path mismatch for {pattern}"
+            );
+        }
     }
 }

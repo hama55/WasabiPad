@@ -1037,4 +1037,72 @@ describe("Feature: WorkspaceSearchPanel", () => {
     expect(mounted.bar.hidden).toBe(true);
     expect(onClose).toHaveBeenCalledWith(true);
   });
+
+  // Feature: 途中結果の増分更新と描画キャッシュ
+  // Scenario: 複数バッチ受信後の選択操作やグループ開閉で並び・選択・展開状態が保たれ既存DOM要素が再利用される
+  // Given: 検索中に2回のバッチで複数ファイルの検索結果を受け取る
+  // When: 結果行クリックで選択変更し、さらにグループ開閉と置換欄表示切替を行う
+  // Then: 並び順・件数・選択状態(.sel)・置換ボタン表示が正しく同期され、既存の .ws-group / .ws-match 要素が再利用される
+  it("Scenario: 複数バッチ後の選択変更やグループ開閉で既存DOM要素を再利用する", async () => {
+    vi.useFakeTimers();
+    let resolveSearch!: (outcome: WorkspaceSearchOutcome) => void;
+    let activeSearchId = 0;
+    const host = mount(
+      (_pat, _opts, searchId) => {
+        activeSearchId = searchId;
+        return new Promise<WorkspaceSearchOutcome>((resolve) => {
+          resolveSearch = resolve;
+        });
+      },
+      async () => true,
+    );
+    await search(host, "needle");
+
+    const hitB = hit("b.txt", 3, "b needle");
+    const hitA2 = hit("a.txt", 5, "a second needle");
+    const hitA1 = hit("a.txt", 1, "a first needle");
+    mounted.acceptBatch(activeSearchId, [hitB, hitA2]);
+    mounted.acceptBatch(activeSearchId, [hitA1]);
+
+    const firstGroups = [...host.querySelectorAll<HTMLElement>(".ws-group")];
+    const firstMatches = [...host.querySelectorAll<HTMLElement>(".ws-match")];
+    expect(firstGroups.map((el) => el.querySelector(".ws-file")?.textContent)).toEqual(["a.txt", "b.txt"]);
+    expect(firstMatches.map((el) => el.querySelector(".ws-line")?.textContent)).toEqual(["2", "6", "4"]);
+
+    const groupA = firstGroups[0];
+    const matchA1 = firstMatches[0];
+    const matchB = firstMatches[2];
+
+    // 結果行クリックで選択変更（再描画後も同じ DOM 要素が再利用される）
+    matchA1.click();
+    await Promise.resolve();
+    expect(host.querySelectorAll(".ws-match")[0]).toBe(matchA1);
+    expect(matchA1.classList.contains("sel")).toBe(true);
+    expect(host.querySelectorAll(".ws-group")[0]).toBe(groupA);
+
+    // グループ a.txt を折りたたんで再展開しても b.txt と a.txt の DOM 要素が再利用される
+    groupA.click();
+    expect(host.querySelectorAll(".ws-match")).toHaveLength(1);
+    expect(host.querySelectorAll(".ws-match")[0]).toBe(matchB);
+    groupA.click();
+    expect(host.querySelectorAll(".ws-match")).toHaveLength(3);
+    expect(host.querySelectorAll(".ws-match")[0]).toBe(matchA1);
+
+    // 置換欄を開くと再利用中の行の置換ボタンも同期して表示される
+    host.querySelector<HTMLButtonElement>(".ws-replace-toggle")!.click();
+    expect(matchA1.querySelector<HTMLButtonElement>(".ws-replace-button")?.hidden).toBe(false);
+
+    // 完了時も正しく最終結果へ切り替わる
+    resolveSearch({
+      results: [hitB, hitA2, hitA1],
+      scanned_files: 2,
+      skipped_files: 0,
+      hit_file_limit: false,
+      hit_result_limit: false,
+      pattern_error: null,
+      file_name_match_mode: "fuzzy",
+    });
+    await Promise.resolve();
+    expect(host.querySelector(".ws-summary")?.textContent).toContain("2 個のファイルに 3 件の結果");
+  });
 });
