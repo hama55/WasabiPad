@@ -168,6 +168,7 @@ export function checkIpcContract() {
   const folder = read("core/src/folder.rs");
   const gitPreview = read("core/src/git_preview.rs");
   const sqlitePreview = read("core/src/sqlite_preview.rs");
+  const binaryPreview = read("core/src/binary_preview.rs");
   const externalPreviewRunner = read("src-tauri/src/external_preview_runner.rs");
   const systemCommands = read("src-tauri/src/commands/system.rs");
   const officePreview = read("core/src/office_preview/mod.rs");
@@ -286,6 +287,7 @@ export function checkIpcContract() {
     [gitPreview, "GitFileDiff", "GitFileDiff", true],
     [sqlitePreview, "SqliteObject", "SqliteObject", true],
     [sqlitePreview, "SqlitePreview", "SqlitePreview", true],
+    [binaryPreview, "BinaryPreviewInfo", "BinaryPreviewInfo", true],
     [externalPreviewRunner, "ExternalPreviewResolveRequest", "ExternalPreviewResolveRequest", true],
     [externalPreviewRunner, "ExternalPreviewResolved", "ExternalPreviewResolved", true],
     [externalPreviewRunner, "ExternalPreviewRequest", "ExternalPreviewRequest", true],

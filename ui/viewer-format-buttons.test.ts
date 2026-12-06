@@ -28,8 +28,8 @@ describe("Feature: プレビュー形式パネル", () => {
     expect(trigger.getAttribute("popovertarget")).toBe(panel.id);
     expect(panel.getAttribute("popover")).toBe("auto");
     const choices = [...panel.querySelectorAll<HTMLButtonElement>("[data-viewer-format]:not([hidden])")];
-    expect(choices.map(button => button.textContent)).toEqual(["Markdown", "CSV", "Image", "PDF", "HTML (Safe)", "SQLite", "Video", "Office"]);
-    expect(choices.map(button => button.dataset.viewerFormat)).toEqual(["markdown", "csv", "image", "pdf", "html", "sqlite", "video", "office"]);
+    expect(choices.map(button => button.textContent)).toEqual(["Markdown", "CSV", "Image", "PDF", "HTML (Safe)", "SQLite", "Video", "Office", "Binary"]);
+    expect(choices.map(button => button.dataset.viewerFormat)).toEqual(["markdown", "csv", "image", "pdf", "html", "sqlite", "video", "office", "binary"]);
     expect(trigger.textContent).toContain("Markdown");
     expect(choices[0].getAttribute("aria-pressed")).toBe("true");
     expect(choices[1].getAttribute("aria-pressed")).toBe("false");
@@ -96,5 +96,36 @@ describe("Feature: プレビュー形式パネル", () => {
     syncViewerActionButtons(host, "markdown");
     expect(host.hidden).toBe(true);
     expect([...host.querySelectorAll<HTMLButtonElement>("button")].every(button => button.hidden)).toBe(true);
+  });
+
+  // Feature: 標準プレビューON/OFFの形式選択パネル反映と英語表記
+  // Scenario: OFFにした形式をドロップダウンから非表示にし、全ボタンを英語名で表示する
+  // Given: 形式選択パネルと、csvとbinaryをOFFにした標準プレビュー設定
+  // When: syncViewerFormatButtonsを呼ぶ
+  // Then: 全ボタン名が英語表記であり、OFFの形式はhiddenかつdisabledになる
+  it("Scenario: OFFの形式をドロップダウンから除外し英語名で表示する", () => {
+    const { host } = mount();
+    const enabled = {
+      markdown: true,
+      csv: false,
+      image: true,
+      pdf: true,
+      html: true,
+      sqlite: true,
+      video: true,
+      office: true,
+      git: true,
+      binary: false,
+    };
+    syncViewerFormatButtons(host, "markdown", "note.md", false, enabled);
+    const csvBtn = host.querySelector<HTMLButtonElement>("[data-viewer-format='csv']")!;
+    const binBtn = host.querySelector<HTMLButtonElement>("[data-viewer-format='binary']")!;
+    const gitBtn = host.querySelector<HTMLButtonElement>("[data-viewer-format='git']")!;
+    expect(csvBtn.hidden).toBe(true);
+    expect(csvBtn.disabled).toBe(true);
+    expect(binBtn.hidden).toBe(true);
+    expect(binBtn.disabled).toBe(true);
+    expect(binBtn.textContent).toBe("Binary");
+    expect(gitBtn.textContent).toBe("Git History");
   });
 });

@@ -44,6 +44,7 @@ export function pathSegments(path: string): BreadcrumbSegment[] {
 export class AddressBar {
   private input: HTMLInputElement;
   private breadcrumb: HTMLElement;
+  private findButton: HTMLButtonElement;
   private folderRoot: string | null = null;
   private draftPath: string | null = null;
   private lastRender: { path: string; segments?: BreadcrumbSegment[] } | null = null;
@@ -62,7 +63,8 @@ export class AddressBar {
     this.pick("addressbar-save").addEventListener("click", ports.onSave);
     this.pick("addressbar-save-as").addEventListener("click", ports.onSaveAs);
     this.pick("addressbar-new").addEventListener("click", ports.onNew);
-    this.pick("addressbar-find").addEventListener("click", ports.onFind);
+    this.findButton = this.pick<HTMLButtonElement>("addressbar-find");
+    this.findButton.addEventListener("click", ports.onFind);
     this.pick("addressbar-open").addEventListener("click", ports.onPick);
     this.pick("addressbar-settings").addEventListener("click", ports.onSettings);
   }
@@ -74,6 +76,11 @@ export class AddressBar {
   // 入力中の値も含めた「いま指しているパス」。空なら空文字。
   get path(): string {
     return this.input.value.trim();
+  }
+
+  setFindActive(active: boolean) {
+    this.findButton.classList.toggle("on", active);
+    this.findButton.setAttribute("aria-pressed", String(active));
   }
 
   render(path: string, folderRoot: string | null = null, draft = false, segments?: BreadcrumbSegment[]) {

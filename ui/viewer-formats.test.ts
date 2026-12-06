@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createViewerFormatHandlers,
   canRenderViewerFormat,
+  DEFAULT_ENABLED_STANDARD_PREVIEWS,
   isAssetViewerFormat,
   isSqliteCandidatePath,
   isViewerFormat,
+  resolvePreviewToggleTarget,
   resolveSqlitePreviewAction,
   sourcePathForViewer,
+  STANDARD_PREVIEW_FORMATS,
   viewerFormatForAutomaticPreview,
   viewerFormatForPreviewToggle,
   viewerFormatForPath,
@@ -202,6 +205,7 @@ describe("Feature: viewer formats", () => {
       video: vi.fn(),
       office: vi.fn(),
       git: vi.fn(),
+      binary: vi.fn(),
     });
 
     expect(handlers.csv.render).toBe(csvRenderer);
@@ -212,5 +216,43 @@ describe("Feature: viewer formats", () => {
     expect(handlers.sqlite.render).toBe(sqliteRenderer);
     expect(handlers.csv.title).toBe("CSV");
     expect(handlers.markdown.title).toBe("Markdown");
+    expect(handlers.git.title).toBe("Git History");
+    expect(handlers.binary.title).toBe("Binary");
+  });
+
+  // Feature: 標準プレビューのON/OFFとバイナリ自動判定
+  // Scenario: OFFにした標準プレビューは自動・手動・形式切替すべてから除外され、他形式OFF時にバイナリへ自動フォールバックしない
+  // Given: pdfをOFF・binaryをONにした標準プレビュー設定
+  // When: .pdf(バイナリ)、.bin(バイナリ)、.txt(テキスト)の自動/手動/形式切替を判定する
+  // Then: .pdfは自動・手動ともnull、.binはbinary、.txtは自動null・手動markdown、任意ファイルでbinary形式切替が可能
+  it("Scenario: 標準プレビューON/OFFとバイナリ自動判定・非フォールバックを判定する", () => {
+    const enabled = { ...DEFAULT_ENABLED_STANDARD_PREVIEWS, pdf: false };
+    expect(STANDARD_PREVIEW_FORMATS).toContain("binary");
+    expect(viewerFormatForAutomaticPreview("doc.pdf", enabled, true)).toBeNull();
+    expect(resolvePreviewToggleTarget("doc.pdf", enabled, true)).toEqual({
+      format: null,
+      disabledReasonFormat: "pdf",
+    });
+    expect(viewerFormatForAutomaticPreview("dump.bin", enabled, true)).toBe("binary");
+    expect(resolvePreviewToggleTarget("dump.bin", enabled, true)).toEqual({
+      format: "binary",
+      disabledReasonFormat: null,
+    });
+    expect(canRenderViewerFormat("pdf", "doc.pdf", false, enabled)).toBe(false);
+    expect(canRenderViewerFormat("binary", "doc.pdf", false, enabled)).toBe(true);
+    expect(canRenderViewerFormat("binary", "note.txt", false, enabled)).toBe(true);
+    expect(sourcePathForViewer("binary", null, "C:\\work\\dump.bin")).toBe("C:\\work\\dump.bin");
+
+    const allOff = { ...DEFAULT_ENABLED_STANDARD_PREVIEWS, markdown: false, binary: false };
+    expect(resolvePreviewToggleTarget("note.txt", allOff, false)).toEqual({
+      format: null,
+      disabledReasonFormat: "markdown",
+    });
+    expect(resolvePreviewToggleTarget("dump.bin", allOff, true)).toEqual({
+      format: null,
+      disabledReasonFormat: "binary",
+    });
+    expect(viewerFormatSpec("binary").title).toBe("Binary");
+    expect(viewerFormatSpec("git").title).toBe("Git History");
   });
 });

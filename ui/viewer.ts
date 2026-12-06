@@ -5,6 +5,8 @@ import {
   EVENT_NAMES,
   openExternalUrl,
   openInDefaultBrowser,
+  probeBinaryPreview,
+  readBinaryChunk,
   readOfficeMedia,
   readOfficePreview,
   readOfficeSheetRange,
@@ -33,7 +35,12 @@ import {
 import { isArchiveFormat } from "./generated/Protocol";
 import { formatFontFamily } from "./format";
 import { basename } from "./path";
-import { isViewerFormat, viewerFormatSpec } from "./viewer-formats";
+import {
+  DEFAULT_ENABLED_STANDARD_PREVIEWS,
+  isViewerFormat,
+  viewerFormatSpec,
+  type EnabledStandardPreviews,
+} from "./viewer-formats";
 import { getSetting, initSettings, isValidMarkdownLineHeight, setSetting } from "./settings";
 import { clampFontSize, promptFontFamily, promptFontSize as promptFontSizeDialog } from "./font-controls";
 import {
@@ -114,6 +121,12 @@ import {
 import { createSqlitePreviewController, type SqlitePreviewController } from "./viewer-sqlite";
 import { createOfficePreviewController, type OfficePreviewController } from "./viewer-office";
 import { createGitPreviewController } from "./viewer-git";
+import {
+  createBinaryPreviewController,
+  createIpcBinarySource,
+  createMemoryBinarySource,
+  type BinaryPreviewController,
+} from "./viewer-binary";
 import { createAsyncUnlisten } from "./async-unlisten";
 import { comparePos } from "./editor-math";
 import {
@@ -247,6 +260,8 @@ let renderAbortController = new AbortController();
 let imageZoom = DEFAULT_IMAGE_ZOOM;
 let disposeImagePan: (() => void) | null = null;
 let disposeSqlitePreview: (() => void) | null = null;
+let binaryPreview: BinaryPreviewController | null = null;
+let enabledStandardPreviews: EnabledStandardPreviews = getSetting("enabledStandardPreviews");
 let disposeOfficePreview: (() => void) | null = null;
 let activeOfficeController: OfficePreviewController | null = null;
 let releaseActiveExternalHtmlPreview: (() => void) | null = null;
@@ -357,7 +372,13 @@ function publishViewerRenderState(state: ViewerRenderState, nextImageZoom: numbe
   const classificationSource = state.effectiveExtension && !archiveFormatExtension(state.effectiveExtension, state.archiveEntry)
     ? `${state.archiveEntry ?? state.sourcePath ?? "source"}.${state.effectiveExtension}`
     : state.archiveEntry ?? state.sourcePath;
-  syncViewerFormatButtons(formatButtons, state.format, classificationSource, state.archivePath !== null || state.archiveEntry !== null);
+  syncViewerFormatButtons(
+    formatButtons,
+    state.format,
+    classificationSource,
+    state.archivePath !== null || state.archiveEntry !== null,
+    enabledStandardPreviews,
+  );
   syncHtmlModeButton();
   syncViewerActionButtons(actionButtons, state.format);
   csvCellEditor.hidden = state.format !== "csv" || !!state.externalOutputPath;
@@ -562,6 +583,8 @@ function disposeViewer() {
   disposeImagePan = null;
   disposeSqlitePreview?.();
   disposeSqlitePreview = null;
+  binaryPreview?.dispose();
+  binaryPreview = null;
   disposeOfficePreview?.();
   disposeOfficePreview = null;
   activeOfficeController = null;
@@ -1482,6 +1505,8 @@ async function renderSqlite(
   const generation = beginRender();
   disposeSqlitePreview?.();
   disposeSqlitePreview = null;
+  binaryPreview?.dispose();
+  binaryPreview = null;
   disposeOfficePreview?.();
   disposeOfficePreview = null;
   activeOfficeController = null;
@@ -1580,6 +1605,8 @@ async function renderOffice(
   activeOfficeController = null;
   disposeSqlitePreview?.();
   disposeSqlitePreview = null;
+  binaryPreview?.dispose();
+  binaryPreview = null;
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];
@@ -1635,6 +1662,42 @@ type ViewerStateRenderer = (
   nextImageZoom: number,
 ) => boolean | Promise<boolean>;
 
+async function renderBinary(text: string, state: ViewerRenderState): Promise<boolean> {
+  const isMemorySource = state.sourcePath === null && state.archivePath === null && state.archiveEntry === null;
+  if (isMemorySource && binaryPreview && binaryPreview.updateText(text)) {
+    return true;
+  }
+  const generation = beginRender();
+  binaryPreview?.dispose();
+  binaryPreview = null;
+  disposeImagePan?.();
+  disposeImagePan = null;
+  currentRows = [];
+  chartController.clear();
+  replaceActiveScopedPreviews(null, null);
+  revokeArchiveAssetUrls();
+  let controller: BinaryPreviewController | null = null;
+  try {
+    const source = isMemorySource
+      ? createMemoryBinarySource(text)
+      : createIpcBinarySource({
+        probe: () => probeBinaryPreview(state.sourcePath, state.archivePath, state.archiveEntry),
+        readChunk: (offset, length) =>
+          readBinaryChunk(state.sourcePath, state.archivePath, state.archiveEntry, offset, length),
+      });
+    controller = createBinaryPreviewController(content, summary, source);
+    binaryPreview = controller;
+    await controller.load();
+    return generation === renderGeneration;
+  } finally {
+    if (generation !== renderGeneration) {
+      controller?.dispose();
+      if (binaryPreview === controller) binaryPreview = null;
+    }
+    finishRender(generation);
+  }
+}
+
 const VIEWER_RENDERERS: Record<ViewerFormat, ViewerStateRenderer> = {
   csv: renderTable,
   markdown: renderMarkdown,
@@ -1645,6 +1708,7 @@ const VIEWER_RENDERERS: Record<ViewerFormat, ViewerStateRenderer> = {
   video: renderVideo,
   office: renderOffice,
   git: renderGit,
+  binary: renderBinary,
 };
 
 async function renderViewerState(
@@ -1696,6 +1760,10 @@ async function renderPayload(
   if (nextState.format !== "sqlite") {
     disposeSqlitePreview?.();
     disposeSqlitePreview = null;
+  }
+  if (nextState.format !== "binary" || sourceChanged) {
+    binaryPreview?.dispose();
+    binaryPreview = null;
   }
   const committed = await renderViewerState(nextState, nextImageZoom, requireLoadedOutput);
   if (viewerDisposed || !committed) {
@@ -1930,6 +1998,8 @@ async function start() {
           activeOfficeController = null;
           disposeSqlitePreview?.();
           disposeSqlitePreview = null;
+          binaryPreview?.dispose();
+          binaryPreview = null;
           videoPreview?.dispose();
           videoPreview = null;
           disposeImagePan?.();
@@ -2019,6 +2089,23 @@ async function start() {
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.CSV_EDIT_STATE_MESSAGE) {
           editableCsv = event.data.editable === true;
           csvCellEditor.readOnly = !editableCsv;
+          return;
+        }
+        if (event.data?.type === INLINE_PREVIEW_MESSAGES.STANDARD_PREVIEWS_MESSAGE) {
+          if (event.data.enabled && typeof event.data.enabled === "object") {
+            enabledStandardPreviews = { ...DEFAULT_ENABLED_STANDARD_PREVIEWS, ...event.data.enabled };
+            const state = currentViewerRenderState();
+            const classificationSource = state.effectiveExtension && !archiveFormatExtension(state.effectiveExtension, state.archiveEntry)
+              ? `${state.archiveEntry ?? state.sourcePath ?? "source"}.${state.effectiveExtension}`
+              : state.archiveEntry ?? state.sourcePath;
+            syncViewerFormatButtons(
+              formatButtons,
+              state.format,
+              classificationSource,
+              state.archivePath !== null || state.archiveEntry !== null,
+              enabledStandardPreviews,
+            );
+          }
           return;
         }
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.FONT_MESSAGE) {

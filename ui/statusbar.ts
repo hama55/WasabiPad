@@ -78,6 +78,7 @@ export class EditingStatusBar {
   private committedFontSize = MIN_FONT_SIZE;
   private familyCandidatePending = false;
   private sizeCandidatePending = false;
+  private noticeTimer?: number;
 
   constructor(private host: HTMLElement, private ports: StatusBarPorts) {
     this.indentSelect.replaceChildren(
@@ -259,6 +260,32 @@ export class EditingStatusBar {
 
   setPreviewFormat(format: ViewerFormat | null) {
     this.previewDelimiter.hidden = format === null || !viewerFormatSpec(format).supportsDelimiter;
+  }
+
+  notify(text: string, durationMs = 3000) {
+    const notice = this.host.querySelector<HTMLElement>("#st-notice");
+    if (!notice) return;
+    window.clearTimeout(this.noticeTimer);
+    notice.textContent = text;
+    notice.title = text;
+    notice.hidden = text.length === 0;
+    if (text.length > 0 && durationMs > 0) {
+      this.noticeTimer = window.setTimeout(() => this.clearNotice(), durationMs);
+    }
+  }
+
+  clearNotice() {
+    window.clearTimeout(this.noticeTimer);
+    this.noticeTimer = undefined;
+    const notice = this.host.querySelector<HTMLElement>("#st-notice");
+    if (!notice) return;
+    notice.textContent = "";
+    notice.title = "";
+    notice.hidden = true;
+  }
+
+  dispose() {
+    this.clearNotice();
   }
 
   // 文字コードは読込専用（再読込）、改行コードは保存改行コード（次回保存時に反映）。

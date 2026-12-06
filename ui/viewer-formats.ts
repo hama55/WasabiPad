@@ -13,6 +13,7 @@ export interface ViewerFormatSpec {
   readonly id: ViewerFormat;
   readonly label: string;
   readonly title: string;
+  readonly settingsLabel: string;
   readonly previewOrder: number;
   readonly iconClass: MenuIconClass;
   readonly extensions: readonly string[];
@@ -30,6 +31,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     id: "csv",
     label: "CSVビュー",
     title: "CSV",
+    settingsLabel: "CSV",
     previewOrder: 1,
     iconClass: MENU_ICON.csv,
     extensions: [".csv"],
@@ -42,6 +44,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     id: "markdown",
     label: "Markdownビュー",
     title: "Markdown",
+    settingsLabel: "Markdown",
     previewOrder: 0,
     iconClass: MENU_ICON.markdown,
     extensions: [".md", ".markdown"],
@@ -54,6 +57,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     id: "image",
     label: "Imageビュー",
     title: "Image",
+    settingsLabel: "Image",
     previewOrder: 2,
     iconClass: MENU_ICON.image,
     extensions: Object.keys(IMAGE_MIME_TYPES).map((extension) => `.${extension}`),
@@ -65,6 +69,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     id: "pdf",
     label: "PDFビュー",
     title: "PDF",
+    settingsLabel: "PDF",
     previewOrder: 3,
     iconClass: MENU_ICON.pdf,
     extensions: [".pdf"],
@@ -77,6 +82,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     id: "html",
     label: "HTML (Safe)",
     title: "HTML (Safe)",
+    settingsLabel: "HTML",
     previewOrder: 4,
     iconClass: MENU_ICON.html,
     extensions: [".html", ".htm"],
@@ -89,6 +95,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     id: "sqlite",
     label: "SQLiteビュー",
     title: "SQLite",
+    settingsLabel: "SQLite",
     previewOrder: 5,
     iconClass: MENU_ICON.sqlite,
     extensions: [".sqlite", ".sqlite3"],
@@ -100,6 +107,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     id: "video",
     label: "Videoビュー",
     title: "Video",
+    settingsLabel: "Video",
     previewOrder: 6,
     iconClass: MENU_ICON.video,
     extensions: VIDEO_EXTENSIONS.map((extension) => `.${extension}`),
@@ -111,6 +119,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     id: "office",
     label: "Officeビュー",
     title: "Office",
+    settingsLabel: "Office",
     previewOrder: 7,
     iconClass: MENU_ICON.office,
     extensions: OFFICE_EXTENSIONS.map((extension) => `.${extension}`),
@@ -124,11 +133,35 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     ],
   },
   git: {
-    id: "git", label: "Git履歴", title: "Git履歴", previewOrder: 8,
+    id: "git", label: "Git履歴", title: "Git History", settingsLabel: "Git履歴", previewOrder: 8,
     iconClass: MENU_ICON.expandFolder, extensions: [],
     supportsDelimiter: false, supportsChart: false, supportsDefaultBrowser: false,
   },
+  binary: {
+    id: "binary", label: "バイナリビュー", title: "Binary", settingsLabel: "バイナリ", previewOrder: 9,
+    iconClass: MENU_ICON.text, extensions: [],
+    supportsDelimiter: false, supportsChart: false, supportsDefaultBrowser: false,
+  },
 };
+
+export type EnabledStandardPreviews = Readonly<Record<ViewerFormat, boolean>>;
+
+export const STANDARD_PREVIEW_FORMATS: readonly ViewerFormat[] = Object.values(VIEWER_FORMATS)
+  .sort((left, right) => left.previewOrder - right.previewOrder)
+  .map((spec) => spec.id);
+
+export const DEFAULT_ENABLED_STANDARD_PREVIEWS: EnabledStandardPreviews = Object.fromEntries(
+  STANDARD_PREVIEW_FORMATS.map((format) => [format, true]),
+) as EnabledStandardPreviews;
+
+export function isStandardPreviewEnabled(
+  format: ViewerFormat | null,
+  enabled?: EnabledStandardPreviews,
+): boolean {
+  if (format === null) return false;
+  if (!enabled) return true;
+  return enabled[format] !== false;
+}
 
 export function viewerFormatSpec(format: ViewerFormat): ViewerFormatSpec {
   return VIEWER_FORMATS[format];
@@ -174,12 +207,53 @@ export async function resolveSqlitePreviewAction(
   return isSqliteCandidatePath(sourcePath) && await probe(sourcePath) ? "sqlite" : fallback;
 }
 
-export function viewerFormatForAutomaticPreview(path: string): ViewerFormat | null {
-  return isSqliteCandidatePath(path) ? "sqlite" : viewerFormatForPath(path);
+export function viewerFormatForAutomaticPreview(
+  path: string,
+  enabled?: EnabledStandardPreviews,
+  isBinary = false,
+): ViewerFormat | null {
+  const handled = isSqliteCandidatePath(path) ? "sqlite" : viewerFormatForPath(path);
+  if (handled !== null) {
+    return isStandardPreviewEnabled(handled, enabled) ? handled : null;
+  }
+  if (isBinary) {
+    return isStandardPreviewEnabled("binary", enabled) ? "binary" : null;
+  }
+  return null;
 }
 
-export function viewerFormatForPreviewToggle(path: string): ViewerFormat | null {
-  return viewerFormatForAutomaticPreview(path) ?? "markdown";
+export interface PreviewToggleResolution {
+  format: ViewerFormat | null;
+  disabledReasonFormat: ViewerFormat | null;
+}
+
+export function resolvePreviewToggleTarget(
+  path: string,
+  enabled?: EnabledStandardPreviews,
+  isBinary = false,
+): PreviewToggleResolution {
+  const handled = isSqliteCandidatePath(path) ? "sqlite" : viewerFormatForPath(path);
+  if (handled !== null) {
+    return isStandardPreviewEnabled(handled, enabled)
+      ? { format: handled, disabledReasonFormat: null }
+      : { format: null, disabledReasonFormat: handled };
+  }
+  if (isBinary) {
+    return isStandardPreviewEnabled("binary", enabled)
+      ? { format: "binary", disabledReasonFormat: null }
+      : { format: null, disabledReasonFormat: "binary" };
+  }
+  return isStandardPreviewEnabled("markdown", enabled)
+    ? { format: "markdown", disabledReasonFormat: null }
+    : { format: null, disabledReasonFormat: "markdown" };
+}
+
+export function viewerFormatForPreviewToggle(
+  path: string,
+  enabled?: EnabledStandardPreviews,
+  isBinary = false,
+): ViewerFormat | null {
+  return resolvePreviewToggleTarget(path, enabled, isBinary).format;
 }
 
 export function isAssetViewerFormat(format: ViewerFormat | null): format is "image" | "pdf" | "video" {
@@ -191,12 +265,23 @@ export function sourcePathForViewer(
   savePath: string | null,
   displayPath: string,
 ): string | null {
-  return savePath ?? (isAssetViewerFormat(format) || format === "sqlite" || format === "office" ? displayPath : null);
+  return savePath ?? (
+    isAssetViewerFormat(format) || format === "sqlite" || format === "office" || format === "binary"
+      ? displayPath
+      : null
+  );
 }
 
-export function canRenderViewerFormat(format: ViewerFormat, sourcePath: string | null, archiveSource = false): boolean {
+export function canRenderViewerFormat(
+  format: ViewerFormat,
+  sourcePath: string | null,
+  archiveSource = false,
+  enabled?: EnabledStandardPreviews,
+): boolean {
+  if (!isStandardPreviewEnabled(format, enabled)) return false;
   const gitTarget = sourcePath !== null && isGitPreviewPath(sourcePath) && !archiveSource;
   if (format === "git" || gitTarget) return format === "git" && gitTarget;
+  if (format === "binary") return true;
   if (format === "video" && archiveSource) return false;
   if (sourcePath && isSqliteCandidatePath(sourcePath)) return format === "sqlite";
   const sourceFormat = sourcePath ? viewerFormatForPath(sourcePath) : null;

@@ -73,10 +73,13 @@ import { promptAndSaveRegisteredString } from "./registered-string-dialog";
 import { openSearchSettings as openSearchSettingsDialog } from "./search-settings-dialog";
 import {
   isAssetViewerFormat,
+  isStandardPreviewEnabled,
+  resolvePreviewToggleTarget,
   resolveSqlitePreviewAction,
   sourcePathForViewer,
   viewerFormatForAutomaticPreview,
-  viewerFormatForPreviewToggle,
+  viewerFormatSpec,
+  type EnabledStandardPreviews,
   type SqlitePreviewFallback,
 } from "./viewer-formats";
 import { classificationPathOf, documentPathOf, isFolderDraftInfo, type DocumentSession } from "./session";
@@ -465,13 +468,19 @@ const inlinePreviewPorts = {
     await flushSettings();
     return value;
   },
-  onFormatChange: (format) => openPreviewFormat(
-    doc.current,
-    documentPathOf(doc.current),
-    format,
-    null,
-    { sqliteMismatch: "keep", keepPreviewRange: true, errorTitle: "ビューを切り替えられませんでした" },
-  ),
+  onFormatChange: (format) => {
+    if (!isStandardPreviewEnabled(format, getSetting("enabledStandardPreviews"))) {
+      editingStatusbar.notify(`${viewerFormatSpec(format).settingsLabel} プレビューは設定で無効になっています`);
+      return;
+    }
+    openPreviewFormat(
+      doc.current,
+      documentPathOf(doc.current),
+      format,
+      null,
+      { sqliteMismatch: "keep", keepPreviewRange: true, errorTitle: "ビューを切り替えられませんでした" },
+    );
+  },
   onDelimiterChange: (delimiter) => inlinePreview.setDelimiter(delimiter),
   canEditCsv: () => !doc.current.readOnly && previewDocument?.format === "csv"
     && isCurrentPreviewDocument(previewDocument, tabs?.state.activeId ?? null, documentPathOf(doc.current)),
@@ -523,7 +532,7 @@ const inlinePreviewPorts = {
   onError: (error) => reportBackgroundError("プレビュー通知を処理できませんでした", error),
 } satisfies InlinePreviewPorts;
 
-let previewDocument: (PreviewDocument & { externalAdapter?: ExternalPreviewAdapter; rangeReset?: boolean }) | null = null;
+let previewDocument: (PreviewDocument & { externalAdapter?: ExternalPreviewAdapter; rangeReset?: boolean; binaryMemory?: boolean }) | null = null;
 const dynamicHtmlByTab = new Map<string, string | null>();
 let gitPreviewTarget: (GitPreviewTarget & { token: string }) | null = null;
 let gitSelectionGeneration = 0;
@@ -537,6 +546,24 @@ let displayedExternalPreviewSource: string | null = null;
 let displayedExternalPreviewKind: api.ExternalPreviewSourceKind | null = null;
 let externalPreviewSaving = false;
 let pendingPreviewClear: Promise<void> = Promise.resolve();
+
+function isBinaryMemorySource(session: Readonly<DocumentSession>): boolean {
+  if (session.dirty) return true;
+  if (session.archivePath !== null || session.archiveEntry !== null) return false;
+  if (session.savePath !== null) return false;
+  if (isFolderDraftInfo({ path: session.displayPath, folder_root: session.folderRoot })) return true;
+  return !session.readOnly || !session.displayPath;
+}
+
+function handleEnabledStandardPreviewsChange(enabled: EnabledStandardPreviews) {
+  inlinePreview.setEnabledStandardPreviews(enabled);
+  if (previewDocument && !previewDocument.externalAdapter && !isStandardPreviewEnabled(previewDocument.format, enabled)) {
+    if (previewDocument.format === "git") gitPreviewTarget = null;
+    clearPreview(doc.current);
+    void editor.cancelPendingTextViewerOpens();
+    updatePreviewVisibility();
+  }
+}
 
 function cleanupExternalPreviewOutput(path: string | null) {
   if (!path) return;
@@ -635,7 +662,7 @@ function openPreviewFormat(
   openingPreviewRequestGeneration = null;
   cancelPendingExternalPreviewRequest();
   const previousPreviewDocument = keepCurrentUntilOpened ? previewDocument : null;
-  const document: PreviewDocument & { externalAdapter?: ExternalPreviewAdapter } = {
+  const document: PreviewDocument & { externalAdapter?: ExternalPreviewAdapter; binaryMemory?: boolean } = {
     ownerTabId: tabs?.state.activeId ?? null,
     path,
     format,
@@ -823,19 +850,30 @@ function openPreviewFormat(
           return;
         }
         if (action === "markdown") {
+          if (!isStandardPreviewEnabled("markdown", getSetting("enabledStandardPreviews"))) {
+            clearPreview(session);
+            editingStatusbar.notify(`${viewerFormatSpec("markdown").settingsLabel} プレビューは設定で無効になっています`);
+            return;
+          }
           resolvedFormat = action;
           document.format = action;
           effectiveExtension = null;
         }
       }
       if (!isCurrentRequest()) return;
+      const binaryMemory = resolvedFormat === "binary" && isBinaryMemorySource(session);
+      if (resolvedFormat === "binary") document.binaryMemory = binaryMemory;
       inlinePreview.setHtmlMode(document.ownerTabId !== null
         && dynamicHtmlByTab.get(document.ownerTabId) === document.path);
       inlinePreview.setSourcePath(
-        resolvedFormat === "git" ? path : sourcePathForViewer(resolvedFormat, session.savePath, session.displayPath),
-        resolvedFormat === "git" ? null : session.archivePath,
-        resolvedFormat === "git" ? null : session.archiveEntry,
-        resolvedFormat === "git" ? null : effectiveExtension,
+        resolvedFormat === "git"
+          ? path
+          : binaryMemory
+            ? null
+            : sourcePathForViewer(resolvedFormat, session.savePath, session.displayPath),
+        resolvedFormat === "git" || binaryMemory ? null : session.archivePath,
+        resolvedFormat === "git" || binaryMemory ? null : session.archiveEntry,
+        resolvedFormat === "git" || binaryMemory ? null : effectiveExtension,
       );
       inlinePreview.setPendingExternalOutputPath(generatedOutputPath);
       openingPreviewRequestGeneration = requestGeneration;
@@ -847,6 +885,7 @@ function openPreviewFormat(
         generatedOutputPath,
         isCurrentRequest,
         sourceSelection,
+        binaryMemory,
       );
       if (!isCurrentRequest()) {
         if (generatedOutputPath) {
@@ -950,6 +989,10 @@ function sqlitePreviewSourcePath(session: Readonly<DocumentSession>): string | n
 }
 
 async function openGitPreview(relPath: string) {
+  if (!isStandardPreviewEnabled("git", getSetting("enabledStandardPreviews"))) {
+    editingStatusbar.notify(`${viewerFormatSpec("git").settingsLabel} プレビューは設定で無効になっています`);
+    return;
+  }
   const generation = ++gitSelectionGeneration;
   const session = doc.current;
   if (!session.folderRoot) return;
@@ -981,20 +1024,28 @@ async function navigateTreeEntry(relPath: string, openAs?: api.OpenAs) {
 function syncPreviewDocument(session: Readonly<DocumentSession>, force = false, fragment: string | null = null) {
   const path = documentPathOf(session);
   const activeTabId = tabs?.state.activeId ?? null;
+  const enabledStandardPreviews = getSetting("enabledStandardPreviews");
   if (gitPreviewTarget) {
-    if (gitPreviewTarget.documentPath === path) {
+    if (!isStandardPreviewEnabled("git", enabledStandardPreviews)) {
+      gitPreviewTarget = null;
+    } else if (gitPreviewTarget.documentPath === path) {
       if (!isCurrentPreviewDocument(previewDocument, activeTabId, gitPreviewTarget.path)) {
         openPreviewFormat(session, gitPreviewTarget.path, "git");
       }
       return;
+    } else {
+      gitPreviewTarget = null;
     }
-    gitPreviewTarget = null;
   }
   if (previewDocument?.format === "video" && !isCurrentPreviewDocument(previewDocument, activeTabId, path)) {
     inlinePreview.setVisibility(false, true);
   }
   const classificationPath = classificationPathOf(session);
-  const standardFormat = viewerFormatForAutomaticPreview(classificationPath);
+  const standardFormat = viewerFormatForAutomaticPreview(
+    classificationPath,
+    enabledStandardPreviews,
+    session.isBinary,
+  );
   if (
     (standardFormat === "csv" || standardFormat === "markdown" || standardFormat === "html")
     && (session.isHuge || session.byteLen > 10 * 1024 * 1024)
@@ -1045,7 +1096,10 @@ function syncPreviewDocument(session: Readonly<DocumentSession>, force = false, 
     clearPreview(session);
     return;
   }
-  if (!force && isCurrentPreviewDocument(previewDocument, activeTabId, path) && (!isAssetPreview || format === "video")) return;
+  const binarySourceChanged = format === "binary"
+    && previewDocument?.format === "binary"
+    && previewDocument.binaryMemory !== isBinaryMemorySource(session);
+  if (!force && !binarySourceChanged && isCurrentPreviewDocument(previewDocument, activeTabId, path) && (!isAssetPreview || format === "video")) return;
   if (!format) {
     clearPreview(session);
     return;
@@ -1256,6 +1310,7 @@ const editorPorts = {
       () => api.savePastedImage(bytes, mimeType),
     );
   },
+  onSearchVisibilityChange: (open) => addressbar?.setFindActive(open),
   prepareDiagram: async () => {
     const owner = tabs.state.activeId;
     if (doc.current.readOnly) return null;
@@ -1330,6 +1385,7 @@ function applySettingsToUi() {
     setMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
     setMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
     setMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
+    setEnabledStandardPreviews: handleEnabledStandardPreviewsChange,
     setPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
     syncSidebar: () => {
       sidebar?.setSearchOptions(loadSearchOptions());
@@ -1375,6 +1431,7 @@ settingsPorts = {
   applyMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
   applyMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
   applyMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
+  applyEnabledStandardPreviews: handleEnabledStandardPreviewsChange,
   applyPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
   pickPreviewCacheDirectory: async (defaultPath?: string) => {
     try {
@@ -1457,7 +1514,7 @@ const workspaceHost = new WorkspaceHost(
       onSave: () => runBackground("保存できませんでした", () => saveCurrentDocument()),
       onSaveAs: () => runBackground("名前を付けて保存できませんでした", () => saveCurrentDocument(true)),
       onNew: () => runBackground("新規ウィンドウを開けませんでした", launchNewWindow),
-      onFind: () => editor.openSearch(),
+      onFind: () => editor.toggleSearch(),
       onPick: () => runBackground("ファイルを開けませんでした", () => pickAndOpen(false)),
       onFavorite: () => runBackground("お気に入りに追加できませんでした", () => favbar.addCurrent()),
       onSettings: openSettings,
@@ -1556,6 +1613,7 @@ const workspaceHost = new WorkspaceHost(
   loadSearchOptions(),
 );
 addressbar = workspaceHost.addressbar;
+addressbar.setFindActive(editor.isSearchOpen);
 sidebar = workspaceHost.sidebar;
 window.addEventListener("resize", () => sidebar.fitWidth());
 favbar = workspaceHost.favbar;
@@ -1868,7 +1926,12 @@ function openPreview(placement?: PreviewPlacement) {
     const session = doc.current;
     const path = documentPathOf(session);
     const classificationPath = classificationPathOf(session);
-    const standardFormat = viewerFormatForAutomaticPreview(classificationPath);
+    const enabledStandardPreviews = getSetting("enabledStandardPreviews");
+    const standardFormat = viewerFormatForAutomaticPreview(
+      classificationPath,
+      enabledStandardPreviews,
+      session.isBinary,
+    );
     const adapter = externalPreviewAdapterForPath(
       classificationPath,
       getSetting("externalPreviewAdapters"),
@@ -1885,8 +1948,12 @@ function openPreview(placement?: PreviewPlacement) {
       );
       return;
     }
-    const format = viewerFormatForPreviewToggle(classificationPath);
-    if (format) openPreviewFormat(session, path, format, null, { placement });
+    const resolved = resolvePreviewToggleTarget(classificationPath, enabledStandardPreviews, session.isBinary);
+    if (resolved.format) {
+      openPreviewFormat(session, path, resolved.format, null, { placement });
+    } else if (resolved.disabledReasonFormat) {
+      editingStatusbar.notify(`${viewerFormatSpec(resolved.disabledReasonFormat).settingsLabel} プレビューは設定で無効になっています`);
+    }
     return;
   }
   selectPreviewPlacement(placement);
@@ -2098,7 +2165,7 @@ await runAppStartup({
           await sidebar.restoreViewState(state);
           sidebar.fitWidth();
           if (owner !== tabs.state.activeId) return;
-          if (state?.gitPreviewPath) {
+          if (state?.gitPreviewPath && isStandardPreviewEnabled("git", getSetting("enabledStandardPreviews"))) {
             gitPreviewTarget = { path: state.gitPreviewPath, documentPath: documentPathOf(doc.current), collapsed: false, token: window.crypto.randomUUID() };
             openPreviewFormat(doc.current, gitPreviewTarget.path, "git");
           }

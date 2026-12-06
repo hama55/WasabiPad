@@ -13,6 +13,7 @@ function mount(overrides: Partial<StatusBarPorts> = {}) {
       <span id="st-binary" hidden></span>
       <button id="st-delimiter" hidden>区切り文字</button>
       <button id="st-pos"></button><button id="st-lines"></button>
+      <span id="st-notice" hidden></span>
       <select id="st-font"></select><select id="st-font-size"></select>
       <select id="st-indent"></select><button id="st-wrap"></button>
       <select id="st-source-enc"></select><select id="st-eol"></select>
@@ -392,5 +393,29 @@ describe("Feature: statusbar preview controls", () => {
     expect(eolSelect.disabled).toBe(true);
     expect(eolSelect.value).toBe("lf");
     expect(eolSelect.title).toContain("CRLF");
+  });
+
+  // Feature: ステータスバー通知表示
+  // Scenario: notifyで通知メッセージを表示し、指定時間経過後に自動で非表示にする
+  // Given: EditingStatusBar
+  // When: notify("PDF プレビューは設定で無効になっています", 1000) を呼ぶ
+  // Then: #st-notice が表示され、1000ms経過後に自動でhiddenになる
+  it("Scenario: ステータスバー通知を表示して一定時間後に自動で消す", () => {
+    vi.useFakeTimers();
+    try {
+      const { host, statusbar } = mount();
+      const notice = host.querySelector<HTMLElement>("#st-notice")!;
+      expect(notice.hidden).toBe(true);
+
+      statusbar.notify("PDF プレビューは設定で無効になっています", 1000);
+      expect(notice.hidden).toBe(false);
+      expect(notice.textContent).toBe("PDF プレビューは設定で無効になっています");
+
+      vi.advanceTimersByTime(1000);
+      expect(notice.hidden).toBe(true);
+      expect(notice.textContent).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

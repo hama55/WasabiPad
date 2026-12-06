@@ -2,7 +2,7 @@
 // UI から同期的に読めるよう、起動時に一度だけ読み込んでメモリへ載せる。
 // 配色モードだけは localStorage に残す (ウィンドウ間の即時同期を storage イベントに任せるため)。
 import { parseExternalPreviewPreferences } from "./external-preview-preferences";
-import type { WorkspaceSearchOptions } from "./api";
+import type { ViewerFormat, WorkspaceSearchOptions } from "./api";
 import { loadSettings as loadSettingsJson, updateSetting } from "./api";
 import { clampSearchOptions, DEFAULT_SEARCH_OPTIONS } from "./workspace-search-options";
 import { normalizeStoredTabs, type StoredTabs } from "./stored-tabs";
@@ -11,6 +11,7 @@ import { DEFAULT_INDENT_SIZE, INDENT_SIZES, isValidFontSize } from "./font-contr
 import { isRegisteredCommand, normalizeRegisteredCommand, type RegisteredCommand } from "./registered-command-model";
 import { GIT_PREVIEW_MIN_RATIO, GIT_PREVIEW_MAX_RATIO, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, isPreviewPlacement, type PreviewPlacement, type PreviewOpenPlacement } from "./preview-layout";
 import { parseExternalPreviewAdapters, type ExternalPreviewAdapter } from "./external-preview-adapter-model";
+import { DEFAULT_ENABLED_STANDARD_PREVIEWS, STANDARD_PREVIEW_FORMATS } from "./viewer-formats";
 
 export type { RegisteredCommand } from "./registered-command-model";
 export type { ExternalPreviewAdapter } from "./external-preview-adapter-model";
@@ -54,6 +55,7 @@ export interface Settings {
   markdownHeadingUnderlines: boolean;
   sqlitePreviewRows: number;
   gitPreviewRatio: number;
+  enabledStandardPreviews: Record<ViewerFormat, boolean>;
   previewCacheDirectory: string | null;
   externalPreviewTemporaryDirectory: string | null;
   externalPreviewTemporaryDirectories: string[];
@@ -91,6 +93,7 @@ const DEFAULT_USER_SETTINGS: Pick<Settings, UserSettingKey> = {
   markdownHeadingUnderlines: false,
   sqlitePreviewRows: DEFAULT_SQLITE_PREVIEW_ROWS,
   gitPreviewRatio: 0.4,
+  enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
   previewCacheDirectory: null,
   externalPreviewTemporaryDirectory: null,
   externalPreviewTemporaryDirectories: [],
@@ -230,6 +233,7 @@ export function parseSettingsResult(text: string): SettingsParseResult {
     sqlitePreviewRows: isValidSqlitePreviewRows(value.sqlitePreviewRows)
       ? value.sqlitePreviewRows
       : DEFAULTS.sqlitePreviewRows,
+    enabledStandardPreviews: parseEnabledStandardPreviews(value.enabledStandardPreviews),
     previewCacheDirectory: typeof value.previewCacheDirectory === "string" && value.previewCacheDirectory.trim().length > 0
       ? value.previewCacheDirectory
       : DEFAULTS.previewCacheDirectory,
@@ -262,6 +266,18 @@ export function parseSettingsResult(text: string): SettingsParseResult {
     openTabs: normalizeStoredTabs(value.openTabs) ?? DEFAULTS.openTabs,
   };
   return { settings, corrupted: false, ...(legacyExternalPreviewAdapters ? { legacyExternalPreviewAdapters: true } : {}) };
+}
+
+function parseEnabledStandardPreviews(value: unknown): Record<ViewerFormat, boolean> {
+  const result = { ...DEFAULT_ENABLED_STANDARD_PREVIEWS } as Record<ViewerFormat, boolean>;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return result;
+  const record = value as Record<string, unknown>;
+  for (const format of STANDARD_PREVIEW_FORMATS) {
+    if (typeof record[format] === "boolean") {
+      result[format] = record[format];
+    }
+  }
+  return result;
 }
 
 function parseExternalPreviewAdapterSelections(
@@ -325,7 +341,10 @@ export function resetUserSettings(): void {
 }
 
 function resetUserSetting<K extends UserSettingKey>(key: K): void {
-  setSetting(key, DEFAULT_USER_SETTINGS[key] as Settings[K]);
+  const value = key === "enabledStandardPreviews"
+    ? { ...DEFAULT_ENABLED_STANDARD_PREVIEWS }
+    : DEFAULT_USER_SETTINGS[key];
+  setSetting(key, value as Settings[K]);
 }
 
 export async function flushSettings(): Promise<void> {

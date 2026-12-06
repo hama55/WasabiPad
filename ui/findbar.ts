@@ -58,6 +58,7 @@ export class FindBar {
   private onError: (message: string, error: unknown) => void | Promise<void>;
   private onInitialQuery?: (pat: string, matchCase: boolean, useRegex: boolean, wholeWord: boolean) => void;
   private onCancelFind?: () => void;
+  private onVisibilityChange?: (open: boolean) => void;
   private running: Promise<void> = Promise.resolve();
   private findRequest = 0;
 
@@ -72,6 +73,7 @@ export class FindBar {
     onInitialQuery?: FindBar["onInitialQuery"],
     private onFindAll?: (query: SearchHighlightQuery) => Promise<void>,
     onCancelFind?: () => void,
+    onVisibilityChange?: (open: boolean) => void,
   ) {
     this.onFind = onFind;
     this.onReplaceAll = onReplaceAll;
@@ -81,6 +83,7 @@ export class FindBar {
     this.onInitialQuery = onInitialQuery;
     this.onReplaceSelection = onReplaceSelection;
     this.onCancelFind = onCancelFind;
+    this.onVisibilityChange = onVisibilityChange;
 
     this.root = document.createElement("div");
     this.root.className = "ve-find";
@@ -165,7 +168,12 @@ export class FindBar {
     this.isHuge = huge;
   }
 
+  get showing(): boolean {
+    return !this.root.hidden;
+  }
+
   open(initial: string) {
+    const wasHidden = this.root.hidden;
     this.host.classList.add("ve-search-open");
     this.root.hidden = false;
     if (initial) this.findIn.value = initial;
@@ -174,9 +182,11 @@ export class FindBar {
     this.onInitialQuery?.(this.findIn.value, ...this.options);
     this.findIn.focus();
     this.findIn.select();
+    if (wasHidden) this.onVisibilityChange?.(true);
   }
 
   close() {
+    const wasShowing = !this.root.hidden;
     window.clearTimeout(this.debounceTimer);
     this.debounceTimer = undefined;
     this.findRequest++;
@@ -185,6 +195,7 @@ export class FindBar {
     this.host.classList.remove("ve-search-open");
     this.root.hidden = true;
     this.onDone();
+    if (wasShowing) this.onVisibilityChange?.(false);
   }
 
   setProgress(text: string) {

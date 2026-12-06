@@ -4,6 +4,7 @@ import packageInfo from "../package.json";
 import { releaseTag } from "../version-policy.mjs";
 import { APP_NAME } from "./app-config";
 import type { Settings } from "./settings";
+import { DEFAULT_ENABLED_STANDARD_PREVIEWS } from "./viewer-formats";
 import {
   createSettingsOpener,
   openSettingsModal,
@@ -37,6 +38,7 @@ function makePorts(
     markdownHeadingUnderlines: false,
     sqlitePreviewRows: 100,
     gitPreviewRatio: 0.4,
+    enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
     previewCacheDirectory: null,
     externalPreviewTemporaryDirectory: null,
     externalPreviewTemporaryDirectories: [],
@@ -1007,5 +1009,49 @@ describe("Feature: settings modal", () => {
     expect(getPreviewCacheInfo).toHaveBeenCalledTimes(1);
     expect(previewSection.querySelector('[data-setting="preview-cache-directory"]')?.textContent)
       .toBe("D:\\cache-old");
+  });
+});
+
+
+describe("Feature: 標準プレビューのON/OFFチェックボックスと外部プレビュー選択肢の連動", () => {
+  // Scenario: プレビュー設定でPDFをOFFにすると設定が保存され、外部プレビュータブの表記が「標準プレビュー（無効）」になる
+  // Given: .pdf向け外部プレビューアダプタが登録された設定モーダル
+  // When: プレビューセクションでPDFチェックボックスをOFFにする
+  // Then: enabledStandardPreviews.pdfがfalseで保存・適用され、.pdfの外部プレビュー選択肢が「標準プレビュー（無効）」へ更新される
+  it("Scenario: 標準プレビューチェックボックス変更が保存と外部プレビュー表記へ連動する", () => {
+    const applyEnabledStandardPreviews = vi.fn();
+    const ports = Object.assign(makePorts({
+      externalPreviewAdapters: [{
+        id: "ext-pdf",
+        name: "ExtPDF",
+        extensions: ["pdf"],
+        command: "extpdf.exe",
+        args: "{input}",
+        outputFormat: "html",
+        preferExternal: false,
+      }],
+    }), { applyEnabledStandardPreviews });
+    openSettingsModal(ports as SettingsPanelPorts);
+
+    const previewSection = document.querySelector<HTMLElement>("[data-settings-section=プレビュー]")!;
+    const checkboxes = previewSection.querySelectorAll<HTMLInputElement>('input[data-setting^="standard-preview-"]');
+    expect(checkboxes).toHaveLength(10);
+    expect([...checkboxes].every((c) => c.checked)).toBe(true);
+
+    const extOption = document.querySelector<HTMLOptionElement>('[data-external-preview-selection="pdf"] select option[value=""]')!;
+    expect(extOption.textContent).toBe("標準プレビュー");
+
+    const pdfCheckbox = previewSection.querySelector<HTMLInputElement>('input[data-setting="standard-preview-pdf"]')!;
+    pdfCheckbox.checked = false;
+    pdfCheckbox.dispatchEvent(new Event("change"));
+
+    expect(ports.setSetting).toHaveBeenCalledWith(
+      "enabledStandardPreviews",
+      expect.objectContaining({ pdf: false, binary: true }),
+    );
+    expect(applyEnabledStandardPreviews).toHaveBeenCalledWith(
+      expect.objectContaining({ pdf: false, binary: true }),
+    );
+    expect(extOption.textContent).toBe("標準プレビュー（無効）");
   });
 });

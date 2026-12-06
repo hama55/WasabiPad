@@ -296,5 +296,26 @@ describe("Feature: AddressBar layout", () => {
       .toBe("設定");
     expect(page.querySelector("#addressbar-back")).toBeNull();
     expect(page.querySelector("#addressbar-forward")).toBeNull();
+    expect(page.querySelector<HTMLButtonElement>("#addressbar-find")?.getAttribute("aria-pressed"))
+      .toBe("false");
+  });
+
+  // Feature: アドレスバー検索ボタンのON/OFF状態表示
+  // Scenario: 検索バーの開閉に応じて虫眼鏡ボタンのアクティブ表示を切り替える
+  // Given: 初期状態のAddressBar
+  // When: setFindActive(true) と setFindActive(false) を順に呼ぶ
+  // Then: #addressbar-find の .on クラスと aria-pressed が同期して切り替わる
+  it("Scenario: setFindActiveで検索ボタンのアクティブ表示を切り替える", () => {
+    const { host, ports } = addressBarFixture();
+    const addressbar = new AddressBar(host, ports);
+    const findBtn = host.querySelector<HTMLButtonElement>("#addressbar-find")!;
+
+    addressbar.setFindActive(true);
+    expect(findBtn.classList.contains("on")).toBe(true);
+    expect(findBtn.getAttribute("aria-pressed")).toBe("true");
+
+    addressbar.setFindActive(false);
+    expect(findBtn.classList.contains("on")).toBe(false);
+    expect(findBtn.getAttribute("aria-pressed")).toBe("false");
   });
 });

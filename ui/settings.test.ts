@@ -612,4 +612,23 @@ describe("Feature: settings", () => {
     expect(updateSettingMock).toHaveBeenNthCalledWith(2, "sidebarWidth", "230");
   });
 
+  // Feature: 標準プレビューON/OFF設定の永続化と後方互換
+  // Scenario: 未設定や部分欠損・不正値を含む設定JSONから安全に全10種を復元する
+  // Given: enabledStandardPreviews が未指定または一部のみ記載・不正型を含む設定JSON
+  // When: parseSettings を呼ぶ
+  // Then: 未指定・不正型は true にフォールバックし、明示された boolean は保持する
+  it("Scenario: enabledStandardPreviewsの欠損と不正値を既定値trueで補完する", () => {
+    const empty = parseSettings("{}");
+    expect(Object.values(empty.enabledStandardPreviews).every((v) => v === true)).toBe(true);
+    expect(Object.keys(empty.enabledStandardPreviews)).toHaveLength(10);
+
+    const partial = parseSettings(JSON.stringify({
+      enabledStandardPreviews: { pdf: false, binary: "invalid", unknown: false },
+    }));
+    expect(partial.enabledStandardPreviews.pdf).toBe(false);
+    expect(partial.enabledStandardPreviews.binary).toBe(true);
+    expect(partial.enabledStandardPreviews.markdown).toBe(true);
+    expect("unknown" in partial.enabledStandardPreviews).toBe(false);
+  });
+
 });

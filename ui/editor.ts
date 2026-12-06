@@ -18,7 +18,7 @@ import { MENU_ICON } from "./menu-icons";
 import { MENU_LABELS } from "./menu-labels";
 import { REGISTERED_COMMAND_LABELS } from "./registered-command-model";
 import { createOpenAsMenu } from "./open-as-menu";
-import { viewerFormatForPath } from "./viewer-formats";
+import { isStandardPreviewEnabled, viewerFormatForPath } from "./viewer-formats";
 import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
 import { EditorMutationController } from "./editor-mutation";
 import { LiveViewers } from "./live-viewers";
@@ -72,6 +72,7 @@ function isPreviewLine(line: number, range: { start: Pos; end: Pos } | null): bo
 export interface EditorPorts {
   onDocChange: (lineCount: number, edits?: api.EditManyItem[]) => void;
   onCursor: (line: number, col: number) => void;
+  onSearchVisibilityChange?: (open: boolean) => void;
   onFontChange: (fontFamily: string, fontSize: number, changed: "family" | "size" | "both") => void;
   openExternally: (path: string) => void | Promise<unknown>;
   togglePreview: () => void;
@@ -165,6 +166,7 @@ export class VirtualEditor {
 
   private onDocChange: (lineCount: number, edits?: api.EditManyItem[]) => void;
   private onCursor: (line: number, col: number) => void;
+  private onSearchVisibilityChange?: (open: boolean) => void;
   private onFontChange: (fontFamily: string, fontSize: number, changed: "family" | "size" | "both") => void;
   private externalFilePath: string | null = null;
   private registeredCommandPath: string | null = null;
@@ -237,6 +239,7 @@ export class VirtualEditor {
     });
     this.onDocChange = ports.onDocChange;
     this.onCursor = ports.onCursor;
+    this.onSearchVisibilityChange = ports.onSearchVisibilityChange;
     this.onFontChange = ports.onFontChange;
     this.openExternally = ports.openExternally;
     this.openInNewTab = ports.openInNewTab;
@@ -327,6 +330,7 @@ export class VirtualEditor {
         this.findResults.open(query, this.host.querySelector(".ve-find")!.getBoundingClientRect().bottom + 8);
       },
       () => this.cancelActiveDocFind(),
+      (open) => this.onSearchVisibilityChange?.(open),
     );
 
     this.scroll.addEventListener("scroll", () => {
@@ -610,10 +614,22 @@ export class VirtualEditor {
     this.imeBlurTimer = window.setTimeout(() => this.blurImeAfterGeometry(), 50);
   }
 
+  get isSearchOpen(): boolean {
+    return this.findBar.showing;
+  }
+
   openSearch() {
     const sel = this.selectionText();
     this.notifyCursor();
     this.findBar.open(sel);
+  }
+
+  toggleSearch() {
+    if (this.findBar.showing) {
+      this.findBar.close();
+      return;
+    }
+    this.openSearch();
   }
 
   goTo(line: number, col: number) {
@@ -1956,10 +1972,17 @@ export class VirtualEditor {
     externalOutputPath?: string | null,
     isCurrentRequest?: () => boolean,
     sourceSelection: Pick<EditorViewState, "anchor" | "caret"> = this.captureViewState(),
+    binaryMemorySource = false,
   ) {
     await this.liveViewers.cancelPendingOpen();
     if (isCurrentRequest && !isCurrentRequest()) return null;
-    if (format === "sqlite" || format === "video" || format === "git" || format === "office") {
+    if (
+      format === "sqlite"
+      || format === "video"
+      || format === "git"
+      || format === "office"
+      || (format === "binary" && !binaryMemorySource)
+    ) {
       const opened = isCurrentRequest
         ? await this.openViewer(format, "", null, sqliteHeaderChecked, undefined, isCurrentRequest)
         : await this.openViewer(format, "", null, sqliteHeaderChecked);
@@ -1973,17 +1996,19 @@ export class VirtualEditor {
     const [selectionStart, selectionEnd] = cmp(anchor, caret) <= 0 ? [anchor, caret] : [caret, anchor];
     const selection = { start: selectionStart, end: selectionEnd };
     const previewRange = keepPreviewRange ? this.liveViewers.previewRange() : null;
-    const range = format === "image" ? null : keepPreviewRange ? previewRange : (cmp(selectionStart, selectionEnd) !== 0
+    const range = format === "image" || format === "binary" ? null : keepPreviewRange ? previewRange : (cmp(selectionStart, selectionEnd) !== 0
       ? { start: { ...selectionStart }, end: { ...selectionEnd } }
       : null);
     if (
       range === null
-      && (format === "csv" || format === "markdown" || format === "html")
+      && (format === "csv" || format === "markdown" || format === "html" || format === "binary")
       && (this.isHuge || this.docByteLen > MAX_TEXT_IN_RANGE_BYTES)
     ) {
       await this.onError(
         "プレビューを表示できませんでした",
-        "ファイルサイズが大きすぎるため全文プレビューを表示できません。範囲を選択してからプレビューを開いてください",
+        format === "binary"
+          ? "未保存の文書が大きすぎるためバイナリプレビューを表示できません。保存してから表示してください"
+          : "ファイルサイズが大きすぎるため全文プレビューを表示できません。範囲を選択してからプレビューを開いてください",
       );
       return null;
     }
@@ -2107,7 +2132,9 @@ export class VirtualEditor {
     if (generation !== this.documentGeneration || this.readOnly) return;
     await this.insertText(`<img src="${src}" alt="貼り付け画像"${widthAttribute}>\n`);
     if (generation !== this.documentGeneration) return;
-    if (!this.liveViewers.has("markdown")) await this.openTextViewer("markdown");
+    if (!this.liveViewers.has("markdown") && isStandardPreviewEnabled("markdown", getSetting("enabledStandardPreviews"))) {
+      await this.openTextViewer("markdown");
+    }
   }
 
   async editDiagramAt(pos: Pos): Promise<void> {
@@ -2185,7 +2212,9 @@ export class VirtualEditor {
           try {
             await this.renderAfterEdit();
             if (generation !== this.documentGeneration) return;
-            if (!this.liveViewers.has("markdown")) await this.openTextViewer("markdown");
+            if (!this.liveViewers.has("markdown") && isStandardPreviewEnabled("markdown", getSetting("enabledStandardPreviews"))) {
+              await this.openTextViewer("markdown");
+            }
           } catch (error) { await this.reportActionError("図は反映しましたが、プレビューを更新できませんでした", error); }
         } finally {
           try { await session.finish(); }

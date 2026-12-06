@@ -23,7 +23,7 @@
       <button id="addressbar-save" title="保存">💾</button>
       <button id="addressbar-save-as" title="名前を付けて保存...">💾⁺</button>
       <button id="addressbar-new" title="新規ウィンドウで開く">🗔</button>
-      <button id="addressbar-find" title="検索と置換">🔍</button>
+      <button id="addressbar-find" type="button" title="検索と置換" aria-pressed="false">🔍</button>
       <button id="external-preview-log" type="button" title="外部プレビュー実行ログ" hidden>実行ログ</button>
       <button id="addressbar-open" title="ファイルを選択...">📁</button>
       <button id="addressbar-fav" title="お気に入りに追加">☆</button>
@@ -74,6 +74,7 @@
       <button id="st-pos" title="指定行へ移動">1行 1列</button>
       <span class="st-sep" aria-hidden="true"></span>
       <button id="st-lines" title="最後の行へ移動">1 行</button>
+      <span id="st-notice" role="status" aria-live="polite" hidden></span>
       <span class="st-spacer"></span>
       <select id="st-font" title="フォントを変更" aria-label="フォント">
       </select>

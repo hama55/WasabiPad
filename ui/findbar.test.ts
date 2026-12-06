@@ -216,4 +216,46 @@ describe("Feature: FindBar", () => {
       vi.useRealTimers();
     }
   });
+
+  // Feature: 検索バー表示状態の通知と検索中の即時クローズ
+  // Scenario: 検索バーの開閉でonVisibilityChangeが発火し、検索実行中でもcloseで即中止して閉じる
+  // Given: onVisibilityChangeとonCancelFindを接続したFindBar
+  // When: openを2回呼び、検索実行中にcloseを呼ぶ
+  // Then: open時は最初の1回だけtrueが通知され、close時は検索が中止されて非表示になりfalseが通知される
+  it("Scenario: 表示状態変化を通知し検索中でもcloseで即中止して閉じる", () => {
+    const onFind = vi.fn().mockImplementation(() => new Promise<boolean>(() => {}));
+    const onDone = vi.fn();
+    const onCancelFind = vi.fn();
+    const onVisibilityChange = vi.fn();
+    const host = document.createElement("div");
+    const bar = new FindBar(
+      host,
+      onFind,
+      async () => 0,
+      async () => 0,
+      async () => false,
+      onDone,
+      async () => {},
+      undefined,
+      undefined,
+      onCancelFind,
+      onVisibilityChange,
+    );
+
+    expect(bar.showing).toBe(false);
+    bar.open("foo");
+    expect(bar.showing).toBe(true);
+    bar.open("bar");
+    expect(onVisibilityChange.mock.calls).toEqual([[true]]);
+
+    const input = host.querySelector<HTMLInputElement>(".ve-find-in")!;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onFind).toHaveBeenCalledTimes(1);
+
+    bar.close();
+    expect(bar.showing).toBe(false);
+    expect(onCancelFind).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onVisibilityChange.mock.calls).toEqual([[true], [false]]);
+  });
 });

@@ -4,6 +4,7 @@
 mod archive;
 mod archive_port;
 mod atomic_file;
+mod binary_preview;
 mod bookmarks;
 mod buffer;
 mod doc;
@@ -34,6 +35,10 @@ mod xlstext;
 mod ziptext;
 
 pub use atomic_file::atomic_write;
+pub use binary_preview::{
+    probe_file_binary, read_file_binary_chunk, slice_binary_chunk, BinaryPreviewInfo,
+    BinaryPreviewSourceKind, MAX_BINARY_ARCHIVE_BYTES, MAX_BINARY_CHUNK_BYTES,
+};
 pub use bookmarks::{load as load_bookmarks, save as save_bookmarks, Node as BookmarkNode};
 pub use doc::{
     ArchiveAssetReadPlan, Doc, DocInfo, EditManyItem, EditManyResult, EditResult, ExternalCheck,

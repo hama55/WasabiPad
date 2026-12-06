@@ -1,5 +1,12 @@
 import type { ViewerFormat } from "./api";
-import { canRenderViewerFormat, isSqliteCandidatePath, VIEWER_FORMATS, viewerFormatSpec } from "./viewer-formats";
+import {
+  canRenderViewerFormat,
+  isSqliteCandidatePath,
+  isStandardPreviewEnabled,
+  VIEWER_FORMATS,
+  viewerFormatSpec,
+  type EnabledStandardPreviews,
+} from "./viewer-formats";
 
 export type ViewerFormatCallback = (format: ViewerFormat) => void;
 
@@ -45,15 +52,26 @@ export function createViewerFormatButtons(host: HTMLElement, onSelect: ViewerFor
   syncViewerFormatButtons(host, "markdown");
 }
 
-export function syncViewerFormatButtons(host: HTMLElement, current: ViewerFormat, sourcePath: string | null = null, archiveSource = false) {
+export function syncViewerFormatButtons(
+  host: HTMLElement,
+  current: ViewerFormat,
+  sourcePath: string | null = null,
+  archiveSource = false,
+  enabledStandardPreviews?: EnabledStandardPreviews,
+) {
   host.querySelector<HTMLButtonElement>(".viewer-format-trigger")?.replaceChildren(document.createTextNode(`${viewerFormatSpec(current).title} ▾`));
   host.querySelectorAll<HTMLButtonElement>("[data-viewer-format]").forEach((button) => {
     const format = button.dataset.viewerFormat as ViewerFormat;
-    const available = sourcePath && isSqliteCandidatePath(sourcePath)
-      ? (current === "sqlite" ? format === "sqlite" : format === current || format === "sqlite")
-      : canRenderViewerFormat(format, sourcePath, archiveSource);
+    const enabled = isStandardPreviewEnabled(format, enabledStandardPreviews);
+    const available = !enabled
+      ? false
+      : (sourcePath && isSqliteCandidatePath(sourcePath)
+        ? (current === "sqlite"
+          ? format === "sqlite" || format === "binary"
+          : format === current || format === "sqlite" || format === "binary")
+        : canRenderViewerFormat(format, sourcePath, archiveSource, enabledStandardPreviews));
     button.disabled = !available;
-    button.hidden = format === "git" && !available;
+    button.hidden = !enabled || (format === "git" && !available);
     button.setAttribute("aria-disabled", String(!available));
     button.setAttribute("aria-pressed", String(format === current));
   });

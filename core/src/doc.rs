@@ -1016,6 +1016,26 @@ impl Doc {
         )
     }
 
+    pub fn prepare_archive_binary_preview_read(
+        &mut self,
+        archive: &Path,
+        entry: &str,
+    ) -> io::Result<ArchiveAssetReadPlan> {
+        let allow_fallback = self
+            .archive_port
+            .supports_legacy_zip_fallback(&classification_path(
+                archive,
+                self.open_as_for_path(archive),
+            ));
+        self.prepare_archive_binary_read(
+            archive,
+            entry,
+            crate::binary_preview::MAX_BINARY_ARCHIVE_BYTES,
+            "バイナリプレビューのサイズ上限を超えています",
+            allow_fallback,
+        )
+    }
+
     fn prepare_archive_binary_read(
         &mut self,
         archive: &Path,
@@ -2014,12 +2034,18 @@ impl Doc {
         }
         let is_binary = fileio::is_binary_bytes(&bytes);
         if is_binary {
-            return Ok((
-                fileio::sanitize_binary_text(fileio::decode(&bytes).0),
-                None,
-                true,
-                entry_open_as,
-            ));
+            let sanitized = fileio::sanitize_binary_text(fileio::decode(&bytes).0);
+            let is_pdf = Path::new(entry)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+            if !is_pdf && bytes.len() <= crate::binary_preview::MAX_BINARY_ARCHIVE_BYTES {
+                self.archive_asset = Some(CachedArchiveAsset {
+                    archive: archive.to_path_buf(),
+                    entry: entry.to_string(),
+                    bytes,
+                });
+            }
+            return Ok((sanitized, None, true, entry_open_as));
         }
         let (text, enc) = fileio::decode(&bytes);
         let eol = fileio::detect_eol(&text);

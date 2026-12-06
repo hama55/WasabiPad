@@ -95,6 +95,8 @@ export const IPC_COMMANDS = {
   readOfficeMedia: "read_office_media",
   searchOfficePreview: "search_office_preview",
   releaseOfficeSession: "release_office_session",
+  probeBinaryPreview: "probe_binary_preview",
+  readBinaryChunk: "read_binary_chunk",
   probeSqlitePreview: "probe_sqlite_preview",
   readSqlitePreview: "read_sqlite_preview",
   readGitHistory: "read_git_history",

@@ -648,6 +648,61 @@ mark.office-search-hit-active { background: #f97316; color: #ffffff; }
 .office-search-hidden-badge { flex: none; font-size: 10px; padding: 1px 4px; border-radius: 3px; border: 1px solid var(--border-strong); color: var(--fg-dim); }
 .office-search-result-preview { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .office-search-result-preview mark { background: #fde047; color: #111827; border-radius: 2px; }
+
+/* ---- バイナリプレビュー ---- */
+.binary-preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  font-family: var(--font-mono);
+  font-size: var(--viewer-font-size, 13px);
+}
+.binary-header {
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-side);
+  color: var(--fg-dim);
+  white-space: pre;
+  user-select: none;
+  overflow: hidden;
+}
+.binary-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  padding: 0 12px;
+}
+.binary-spacer {
+  position: relative;
+  width: max-content;
+  min-width: 100%;
+}
+.binary-lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  user-select: text;
+  white-space: pre;
+}
+.binary-line {
+  white-space: pre;
+}
+.binary-offset {
+  color: var(--fg-dim);
+}
+.binary-hex {
+  color: var(--fg);
+}
+.binary-ascii {
+  color: var(--accent);
+}
+.binary-empty {
+  padding: 16px 0;
+  color: var(--fg-dim);
+}
 .office-search-results-resize { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; }
 .office-search-results-resize-top { position: absolute; top: 0; left: 0; right: 0; height: 4px; cursor: ns-resize; }
 .office-search-results-resize-bottom { position: absolute; bottom: 0; left: 0; right: 12px; height: 4px; cursor: ns-resize; }

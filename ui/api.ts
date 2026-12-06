@@ -37,6 +37,8 @@ import type { ViewerSelection } from "./generated/ViewerSelection";
 import type { SqliteCell } from "./generated/SqliteCell";
 import type { SqliteObject } from "./generated/SqliteObject";
 import type { SqlitePreview } from "./generated/SqlitePreview";
+import type { BinaryPreviewInfo } from "./generated/BinaryPreviewInfo";
+import type { BinaryPreviewSourceKind } from "./generated/BinaryPreviewSourceKind";
 import type { ExcelCell } from "./generated/ExcelCell";
 import type { ExcelMergeRange } from "./generated/ExcelMergeRange";
 import type { ExcelRow } from "./generated/ExcelRow";
@@ -115,6 +117,8 @@ export type {
   SqliteCell,
   SqliteObject,
   SqlitePreview,
+  BinaryPreviewInfo,
+  BinaryPreviewSourceKind,
   ExcelCell,
   ExcelMergeRange,
   ExcelRow,
@@ -547,6 +551,30 @@ export const readOfficeSheetRange = (
 
 export const readOfficeMedia = (sessionId: string, mediaId: string) =>
   invoke<ArrayBuffer>(IPC_COMMANDS.readOfficeMedia, { sessionId, mediaId });
+
+export const probeBinaryPreview = (
+  path: string | null,
+  archivePath: string | null = null,
+  archiveEntry: string | null = null,
+) => invoke<BinaryPreviewInfo>(IPC_COMMANDS.probeBinaryPreview, {
+  path,
+  archivePath,
+  archiveEntry,
+});
+
+export const readBinaryChunk = (
+  path: string | null,
+  archivePath: string | null,
+  archiveEntry: string | null,
+  offset: number,
+  length: number,
+) => invoke<ArrayBuffer>(IPC_COMMANDS.readBinaryChunk, {
+  path,
+  archivePath,
+  archiveEntry,
+  offset,
+  length,
+});
 
 export const searchOfficePreview = (sessionId: string, query: OfficeSearchQuery) =>
   invoke<OfficeSearchOutcome>(IPC_COMMANDS.searchOfficePreview, { sessionId, query });

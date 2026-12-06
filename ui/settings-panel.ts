@@ -29,6 +29,14 @@ import {
 } from "./external-preview-adapter-model";
 import { THEME_LABELS, THEMES, type Theme } from "./theme";
 import { isPreviewPlacement } from "./preview-layout";
+import type { ViewerFormat } from "./api";
+import {
+  isStandardPreviewEnabled,
+  STANDARD_PREVIEW_FORMATS,
+  viewerFormatForAutomaticPreview,
+  viewerFormatSpec,
+  type EnabledStandardPreviews,
+} from "./viewer-formats";
 
 export interface SettingsPanelPorts {
   getTheme: () => Theme;
@@ -42,6 +50,7 @@ export interface SettingsPanelPorts {
   applyMarkdownSoftBreaks: (enabled: boolean) => void;
   applyMarkdownLineHeight: (value: number) => void;
   applyMarkdownHeadingUnderlines: (enabled: boolean) => void;
+  applyEnabledStandardPreviews?: (enabled: Record<ViewerFormat, boolean>) => void;
   applyPreviewCacheDirectory?: (directory: string | null) => void;
   pickPreviewCacheDirectory?: (defaultPath?: string) => string | null | Promise<string | null>;
   pickExternalPreviewTemporaryDirectory?: (defaultPath?: string) => string | null | Promise<string | null>;
@@ -202,6 +211,7 @@ export function openSettingsModal(
       name: "プレビュー",
       id: "settings-preview",
       build: () => [
+        standardPreviewTogglesField(ports, () => refreshExternalPreviewStandardOptions()),
         ...buildCommonSettingFields(ports, [
           "previewFontSize",
           "markdownSoftBreaks",
@@ -246,6 +256,16 @@ export function openSettingsModal(
   const tabs = new Map<string, HTMLButtonElement>();
   let renderedSections: HTMLElement[] = [];
   let activeSectionId = initialState?.activeSectionId ?? sectionSpecs[0].id;
+
+  const refreshExternalPreviewStandardOptions = () => {
+    const enabled = ports.getSetting("enabledStandardPreviews");
+    content.querySelectorAll<HTMLElement>(".settings-external-preview-selection").forEach((row) => {
+      const extension = row.dataset.externalPreviewSelection;
+      const option = row.querySelector<HTMLOptionElement>('select option[value=""]');
+      if (!extension || !option) return;
+      option.textContent = standardPreviewOptionLabel(extension, enabled);
+    });
+  };
 
   const setActiveSection = (sectionId: string) => {
     activeSectionId = sectionId;
@@ -597,7 +617,7 @@ function externalPreviewAdaptersField(ports: SettingsPanelPorts): HTMLElement {
       select.setAttribute("aria-label", `.${extension} のプレビュー`);
       const standard = document.createElement("option");
       standard.value = "";
-      standard.textContent = "標準プレビュー";
+      standard.textContent = standardPreviewOptionLabel(extension, ports.getSetting("enabledStandardPreviews"));
       select.append(standard);
       const candidatesByName = [...candidates].sort((left, right) =>
         externalPreviewAdapterName(left).localeCompare(externalPreviewAdapterName(right), "ja"));
@@ -627,6 +647,54 @@ function externalPreviewAdaptersField(ports: SettingsPanelPorts): HTMLElement {
     ));
   };
   render();
+  return group;
+}
+
+function standardPreviewOptionLabel(
+  extension: string,
+  enabled: EnabledStandardPreviews,
+): string {
+  const autoFormat = viewerFormatForAutomaticPreview(`sample.${extension}`);
+  if (autoFormat !== null && !isStandardPreviewEnabled(autoFormat, enabled)) {
+    return "標準プレビュー（無効）";
+  }
+  return "標準プレビュー";
+}
+
+function standardPreviewTogglesField(
+  ports: SettingsPanelPorts,
+  onChanged: () => void,
+): HTMLElement {
+  const group = document.createElement("div");
+  group.className = "settings-group settings-standard-previews";
+  const title = document.createElement("div");
+  title.className = "settings-group-title";
+  title.textContent = "使用する標準プレビュー";
+  const grid = document.createElement("div");
+  grid.className = "settings-standard-preview-grid";
+  for (const format of STANDARD_PREVIEW_FORMATS) {
+    const spec = viewerFormatSpec(format);
+    const row = document.createElement("label");
+    row.className = "settings-checkbox-item";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.dataset.setting = `standard-preview-${format}`;
+    checkbox.checked = isStandardPreviewEnabled(format, ports.getSetting("enabledStandardPreviews"));
+    checkbox.addEventListener("change", () => {
+      const next = {
+        ...ports.getSetting("enabledStandardPreviews"),
+        [format]: checkbox.checked,
+      };
+      ports.setSetting("enabledStandardPreviews", next);
+      ports.applyEnabledStandardPreviews?.(next);
+      onChanged();
+    });
+    const text = document.createElement("span");
+    text.textContent = spec.settingsLabel;
+    row.append(checkbox, text);
+    grid.append(row);
+  }
+  group.append(title, grid);
   return group;
 }
 

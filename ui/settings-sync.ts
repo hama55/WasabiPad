@@ -1,5 +1,6 @@
 import { resolvePreviewPlacement, type PreviewPlacement } from "./preview-layout";
 import { getSetting } from "./settings";
+import type { EnabledStandardPreviews } from "./viewer-formats";
 
 export interface SettingsUiSyncPorts {
   setSidebarWidth: (width: number) => void;
@@ -10,6 +11,7 @@ export interface SettingsUiSyncPorts {
   setMarkdownSoftBreaks: (enabled: boolean) => void;
   setMarkdownLineHeight: (value: number) => void;
   setMarkdownHeadingUnderlines: (enabled: boolean) => void;
+  setEnabledStandardPreviews?: (enabled: EnabledStandardPreviews) => void;
   setPreviewCacheDirectory: (directory: string | null) => void;
   syncSidebar?: () => void;
   setPreviewLayout: (layout: {
@@ -33,6 +35,7 @@ export function applyUserSettingsToUi(ports: SettingsUiSyncPorts): void {
   ports.setMarkdownSoftBreaks(getSetting("markdownSoftBreaks"));
   ports.setMarkdownLineHeight(getSetting("markdownLineHeight"));
   ports.setMarkdownHeadingUnderlines(getSetting("markdownHeadingUnderlines"));
+  ports.setEnabledStandardPreviews?.(getSetting("enabledStandardPreviews"));
   ports.setPreviewCacheDirectory(getSetting("previewCacheDirectory"));
   ports.syncSidebar?.();
   ports.setPreviewLayout({

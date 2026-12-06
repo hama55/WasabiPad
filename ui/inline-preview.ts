@@ -3,7 +3,7 @@ import { EXTERNAL_PREFERENCE_READY, EXTERNAL_PREFERENCE_RESULT, isExternalPrefer
 import { setInlinePreviewFocus } from "./api";
 import type { ViewerFormat, ViewerPayload, ViewerSelection } from "./api";
 import { runAsyncBoundary } from "./async-boundary";
-import { isViewerFormat } from "./viewer-formats";
+import { isViewerFormat, type EnabledStandardPreviews } from "./viewer-formats";
 import { isViewerSelection } from "./viewer-payload";
 import { INLINE_PREVIEW_MESSAGES } from "./inline-preview-protocol";
 import type { ExternalPreviewHeaderSourceKind, PreviewStatus } from "./inline-preview-protocol";
@@ -23,6 +23,7 @@ const {
   MARKDOWN_SOFT_BREAKS_MESSAGE,
   MARKDOWN_LINE_HEIGHT_MESSAGE,
   MARKDOWN_HEADING_UNDERLINES_MESSAGE,
+  STANDARD_PREVIEWS_MESSAGE,
   PREVIEW_CACHE_DIRECTORY_MESSAGE,
   FONT_CHANGE_MESSAGE,
   FULLSCREEN_CHANGE_MESSAGE,
@@ -105,6 +106,7 @@ export class InlinePreview {
   private markdownSoftBreaks = true;
   private markdownLineHeight: number | null = null;
   private markdownHeadingUnderlines: boolean | null = null;
+  private enabledStandardPreviews: EnabledStandardPreviews | null = null;
   private previewCacheDirectory: string | null | undefined = undefined;
   private readonly ackTimeoutMs: number;
   private fullscreen = false;
@@ -472,6 +474,11 @@ export class InlinePreview {
     this.sendMarkdownHeadingUnderlines();
   }
 
+  setEnabledStandardPreviews(enabled: EnabledStandardPreviews) {
+    this.enabledStandardPreviews = { ...enabled };
+    this.sendEnabledStandardPreviews();
+  }
+
   setPreviewCacheDirectory(directory: string | null) {
     this.previewCacheDirectory = directory && directory.trim().length > 0 ? directory : null;
     this.sendPreviewCacheDirectory();
@@ -701,6 +708,7 @@ export class InlinePreview {
     this.sendMarkdownSoftBreaks();
     this.sendMarkdownLineHeight();
     this.sendMarkdownHeadingUnderlines();
+    this.sendEnabledStandardPreviews();
     this.sendPreviewCacheDirectory();
   }
 
@@ -945,6 +953,14 @@ export class InlinePreview {
     this.frame.contentWindow?.postMessage({
       type: MARKDOWN_HEADING_UNDERLINES_MESSAGE,
       enabled: this.markdownHeadingUnderlines,
+    }, window.location.origin);
+  }
+
+  private sendEnabledStandardPreviews() {
+    if (!this.ready || this.enabledStandardPreviews === null) return;
+    this.frame.contentWindow?.postMessage({
+      type: STANDARD_PREVIEWS_MESSAGE,
+      enabled: this.enabledStandardPreviews,
     }, window.location.origin);
   }
 
