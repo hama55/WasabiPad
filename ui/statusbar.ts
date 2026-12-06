@@ -1,4 +1,4 @@
-import { READ_ENCODINGS, type ReadEncoding, type ViewerFormat } from "./api";
+import { READ_ENCODINGS, type Eol, type ReadEncoding, type ViewerFormat } from "./api";
 import type { DocumentSession } from "./session";
 import { readEncodingOf } from "./session";
 import { formatByteSize, formatCursor, formatFontFamily, formatLineCount, formatModifiedAt } from "./format";
@@ -14,7 +14,7 @@ import { promptFields } from "./prompt";
 import { runAsyncBoundary } from "./async-boundary";
 import { viewerFormatSpec } from "./viewer-formats";
 import { reportErrorSafely } from "./report-error";
-import { ENCODING_LABELS } from "./generated/Protocol";
+import { ENCODING_LABELS, EOL_LABELS } from "./generated/Protocol";
 
 function option(value: string, label: string): HTMLOptionElement {
   const element = document.createElement("option");
@@ -34,6 +34,8 @@ export interface StatusBarPorts {
   onPreviewDelimiter?: () => void;
   // 再読込を受け入れたら true。false なら選択を元へ戻す (成否の判断は呼び出し側に残す)
   onReadEncoding: (encoding: ReadEncoding) => Promise<boolean>;
+  // 保存改行コードの変更を受け入れたら true。false なら選択を元へ戻す
+  onEol?: (eol: Eol) => boolean;
   onError?: (title: string, error: unknown) => void | Promise<void>;
 }
 
@@ -71,6 +73,7 @@ export class EditingStatusBar {
   private wrap = false;
   // change 後の select からは元の値が読めないため、直近に表示した値を控えておく
   private shownReadEncoding: ReadEncoding = "utf8";
+  private shownEol: Eol = "crlf";
   private committedFontFamily = FONT_FAMILIES[0];
   private committedFontSize = MIN_FONT_SIZE;
   private familyCandidatePending = false;
@@ -91,6 +94,9 @@ export class EditingStatusBar {
     );
     this.sourceEncodingSelect.replaceChildren(
       ...READ_ENCODINGS.map((encoding) => option(encoding, ENCODING_LABELS[encoding])),
+    );
+    this.eolSelect.replaceChildren(
+      ...(Object.entries(EOL_LABELS) as [Eol, string][]).map(([eol, label]) => option(eol, label)),
     );
     this.previewDelimiter.addEventListener("click", () => {
       this.run("CSV区切り文字を変更できませんでした", () => this.ports.onPreviewDelimiter?.());
@@ -146,6 +152,7 @@ export class EditingStatusBar {
     this.pick("st-pos").addEventListener("click", () => this.run("指定行へ移動できませんでした", () => this.promptGoTo()));
     this.pick("st-lines").addEventListener("click", () => this.run("指定行へ移動できませんでした", () => this.promptGoTo()));
     this.sourceEncodingSelect.addEventListener("change", () => this.run("文字コードを変更できませんでした", () => this.requestReadEncoding()));
+    this.eolSelect.addEventListener("change", () => this.run("改行コードを変更できませんでした", () => this.requestEol()));
   }
 
   private pick<T extends HTMLElement>(id: string): T {
@@ -174,6 +181,10 @@ export class EditingStatusBar {
 
   private get sourceEncodingSelect() {
     return this.pick<HTMLSelectElement>("st-source-enc");
+  }
+
+  private get eolSelect() {
+    return this.pick<HTMLSelectElement>("st-eol");
   }
 
   private get previewDelimiter() {
@@ -250,14 +261,22 @@ export class EditingStatusBar {
     this.previewDelimiter.hidden = format === null || !viewerFormatSpec(format).supportsDelimiter;
   }
 
-  // ステータスバーが示すのは読込時の形式だけ。保存形式は別名保存ダイアログが持つ。
+  // 文字コードは読込専用（再読込）、改行コードは保存改行コード（次回保存時に反映）。
   setFormat(session: Readonly<DocumentSession>) {
     const source = this.sourceEncodingSelect;
     this.shownReadEncoding = readEncodingOf(session.sourceEncoding);
     source.value = this.shownReadEncoding;
     source.disabled = session.readOnly || !session.savePath;
-    source.title = session.sourceEncoding === "utf8bom" ? "読込文字コード: UTF-8 (BOMあり)" : "読込文字コード";
-    this.pick("st-eol").textContent = session.sourceEol.toUpperCase();
+    source.title = session.sourceEncoding === "utf8bom"
+      ? "読込文字コード（再読込）: UTF-8 (BOMあり)"
+      : "読込文字コード（再読込）";
+    const eol = this.eolSelect;
+    this.shownEol = session.eol;
+    eol.value = this.shownEol;
+    eol.disabled = session.readOnly;
+    eol.title = session.eol !== session.sourceEol
+      ? `保存改行コード（次回保存時に反映・読込時: ${EOL_LABELS[session.sourceEol]}）`
+      : "保存改行コード（次回保存時に反映）";
     const binary = this.pick<HTMLElement>("st-binary");
     binary.hidden = !session.isBinary;
     binary.textContent = session.isBinary ? "閲覧専用（バイナリ）" : "";
@@ -268,6 +287,14 @@ export class EditingStatusBar {
     const requested = select.value as ReadEncoding;
     if (requested === this.shownReadEncoding) return;
     if (!(await this.ports.onReadEncoding(requested))) select.value = this.shownReadEncoding;
+  }
+
+  private requestEol() {
+    const select = this.eolSelect;
+    const requested = select.value as Eol;
+    if (requested === this.shownEol) return;
+    if (this.ports.onEol?.(requested) === false) select.value = this.shownEol;
+    else this.shownEol = requested;
   }
 
   private async promptGoTo() {

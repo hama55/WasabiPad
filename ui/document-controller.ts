@@ -148,6 +148,7 @@ export class DocumentController {
   private session = initialSession();
   private loadRequest = 0;
   private editRevision = 0;
+  private savedEditRevision = 0;
   private draftDirectory: string | null = null;
 
   constructor(
@@ -159,6 +160,10 @@ export class DocumentController {
     return this.session;
   }
 
+  private hasUnsavedChanges(): boolean {
+    return this.editRevision !== this.savedEditRevision || this.session.eol !== this.session.sourceEol;
+  }
+
   // 編集で変わるのは行数と dirty だけ。タイトルの再描画もここに寄せる。
   onEdit(lineCount: number) {
     this.editRevision += 1;
@@ -167,6 +172,19 @@ export class DocumentController {
       this.session.dirty = true;
       this.updateTitle();
     }
+  }
+
+  setEol(eol: api.Eol): boolean {
+    if (this.session.readOnly) return false;
+    if (this.session.eol === eol) return true;
+    this.session.eol = eol;
+    const nextDirty = this.hasUnsavedChanges();
+    const dirtyChanged = this.session.dirty !== nextDirty;
+    this.session.dirty = nextDirty;
+    this.view.statusbar.setFormat(this.session);
+    if (dirtyChanged) this.updateTitle();
+    else this.view.onSessionChange?.(this.session);
+    return true;
   }
 
   updateTitle(notifySession = true) {
@@ -219,6 +237,7 @@ export class DocumentController {
   // keepViewers は「同じファイルの読み直し」= 開いているCSV/Markdownビューを維持する場合。
   applyDocInfo(info: api.DocInfo, keepViewers = false, updateTree = false) {
     this.editRevision += 1;
+    this.savedEditRevision = this.editRevision;
     this.view.hideExternalBanner();
     this.session = sessionFromDocInfo(this.session, info);
     this.view.statusbar.setFormat(this.session);
@@ -280,6 +299,7 @@ export class DocumentController {
   // 選択中の実ファイルがごみ箱へ移動された後は、フォルダルートの空文書へ戻す。
   markDeleted() {
     this.editRevision += 1;
+    this.savedEditRevision = this.editRevision;
     this.view.hideExternalBanner();
     this.session.displayPath = this.session.folderRoot ?? "";
     this.session.savePath = null;
@@ -290,6 +310,7 @@ export class DocumentController {
     this.session.readOnly = false;
     this.session.isBinary = false;
     this.session.dirty = false;
+    this.session.eol = this.session.sourceEol;
     this.session.lineCount = 1;
     this.session.indexedLineCount = 1;
     this.session.lineCountEstimated = false;
@@ -430,6 +451,7 @@ export class DocumentController {
     }
     if (request !== this.loadRequest) return;
     this.editRevision += 1;
+    this.savedEditRevision = this.editRevision;
     this.view.hideExternalBanner();
     this.session = initialSession();
     if (draftSavePath !== undefined) this.session.draftSavePath = draftSavePath;
@@ -451,6 +473,7 @@ export class DocumentController {
   showMissingDocument(path: string) {
     this.view.hideExternalBanner();
     this.session.readOnly = true;
+    this.view.statusbar.setFormat(this.session);
     this.view.addressbar.render(path, null);
     this.view.editor.open(1, true);
   }
@@ -492,7 +515,6 @@ export class DocumentController {
       let newMemoFormat: SaveFormat | undefined;
       if (!defaultPath && this.session.draftSavePath !== undefined) {
         defaultPath = this.session.draftSavePath ?? `${DEFAULT_MEMO_STEM}.${DEFAULT_MEMO_EXTENSION}`;
-        newMemoFormat = DEFAULT_MEMO_FORMAT;
         let directoryAvailable = false;
         try {
           directoryAvailable = !!this.draftDirectory && await this.services.api.pathIsDirectory(this.draftDirectory);
@@ -617,7 +639,8 @@ export class DocumentController {
     this.session.displayPath = path;
     this.session.sourceEncoding = this.session.encoding;
     this.session.sourceEol = this.session.eol;
-    this.session.dirty = this.editRevision !== savedRevision;
+    this.savedEditRevision = savedRevision;
+    this.session.dirty = this.hasUnsavedChanges();
     if (!folderDraftRoot && !savingSelectedEntryInPlace) {
       this.session.selectedRelPath = "";
       this.session.archivePath = null;
@@ -763,7 +786,7 @@ export class DocumentController {
     return this.memoCreationSpec(await this.promptMemoValues(
       "新規メモ保存",
       directory,
-      this.services.saveFormatFields(DEFAULT_MEMO_FORMAT),
+      this.services.saveFormatFields(this.session),
     ));
   }
 

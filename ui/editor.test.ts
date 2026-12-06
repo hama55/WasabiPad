@@ -3443,8 +3443,11 @@ describe("Feature: VirtualEditor", () => {
 
     expect(openViewer).toHaveBeenCalledWith("csv", "two\nthree", {
       start: { line: 0, col: 0 },
-      end: { line: 1, col: 5 },
-      caret: { line: 1, col: 5 },
+      end: { line: 0, col: 0 },
+    });
+    expect(editor.captureViewState()).toMatchObject({
+      anchor: { line: 1, col: 0 },
+      caret: { line: 1, col: 0 },
     });
     const marks = [...host.querySelectorAll<HTMLElement>(".ve-preview-mark")];
     expect(marks.filter((mark) => !mark.hidden).map((mark) => mark.textContent)).toEqual(["P", "P"]);
@@ -3493,6 +3496,7 @@ describe("Feature: VirtualEditor", () => {
     expect(editor.captureViewState()).toMatchObject({ anchor: selection.anchor, caret: selection.caret });
     await editor.openTextViewer("markdown", true);
     expect(openViewer.mock.calls[2][1]).toBe("one\ntwo\nthree");
+    await editor.restoreViewState({ anchor: { line: 1, col: 0 }, caret: { line: 2, col: 5 }, topLine: 0, wrapIntraLinePx: 0, scrollLeft: 0 });
     await editor.openTextViewer("csv");
     expect(openViewer.mock.calls[3][1]).toBe("two\nthree");
   });

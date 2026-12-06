@@ -138,6 +138,7 @@ describe("Feature: DocumentController", () => {
     const controller = new DocumentController(view, {
       ...services(),
       api: { ...api, newDoc: vi.fn(async () => {}), pathIsDirectory: vi.fn(async () => true), saveFile },
+      promptSaveFormat: vi.fn(async (current) => ({ encoding: current.encoding, eol: current.eol })),
     });
     await controller.newFile(false, "C:\\notes", "C:\\notes\\memo.txt");
     controller.onEdit(8);
@@ -152,16 +153,17 @@ describe("Feature: DocumentController", () => {
   // Scenario: 仮名の表示からキャンセル、保存、通常保存へ進む
   // Given: 実ファイルを作らずに仮保存パスを割り当てた新規文書
   // When: 初回保存をキャンセルした後、別名で保存して再度保存する
-  // Then: キャンセルでは未保存状態を保持し、名前・形式の追加入力なく選択先へ保存する
-  it("Scenario: 仮保存パスを表示し初回保存はOSダイアログだけを使う", async () => {
+  // Then: キャンセルでは未保存状態を保持し、初回保存ではOSダイアログ後に保存形式を選んで選択先へ保存する
+  it("Scenario: 仮保存パスを表示し初回保存はOSダイアログと保存形式ダイアログを使う", async () => {
     const { view } = fakeView();
     const saveFile = vi.fn(async () => ({ kind: "saved" as const, modified_at: null }));
-    const prompt = vi.fn();
+    const promptFields = vi.fn();
+    const promptSaveFormat = vi.fn(async (current) => ({ encoding: current.encoding, eol: current.eol }));
     const controller = new DocumentController(view, {
       ...services(),
       api: { ...api, newDoc: vi.fn(async () => {}), saveFile, pathIsDirectory: vi.fn(async () => true) },
-      promptFields: prompt,
-      promptSaveFormat: prompt,
+      promptFields,
+      promptSaveFormat,
     });
     await controller.newFile(false, "C:\\notes", "C:\\notes\\memo1.txt");
     controller.onEdit(3);
@@ -178,7 +180,8 @@ describe("Feature: DocumentController", () => {
     expect(saveFile).toHaveBeenLastCalledWith("C:\\elsewhere\\chosen.txt", "utf8", "crlf");
     expect(controller.current.savePath).toBe("C:\\elsewhere\\chosen.txt");
     expect(controller.current.draftSavePath).toBeUndefined();
-    expect(prompt).not.toHaveBeenCalled();
+    expect(promptFields).not.toHaveBeenCalled();
+    expect(promptSaveFormat).toHaveBeenCalledTimes(1);
     expect(view.addressbar.render).toHaveBeenLastCalledWith("C:\\elsewhere\\chosen.txt", null);
     controller.onEdit(4);
     expect(await controller.save()).toBe(true);
@@ -1116,6 +1119,79 @@ describe("Feature: DocumentController", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Feature: ステータスバーからの保存改行コード変更
+  // Scenario: 改行コードを変更すると未保存になり、本文未編集で元へ戻すと未保存を解除し、保存で反映する
+  // Given: CRLF で開いた保存済みファイル
+  // When: LF へ変更→CRLF へ戻す→再び LF へ変更して保存→本文編集後に LF→CRLF へ変更→読み取り専用で変更
+  // Then: 未編集時は元へ戻すと dirty=false、保存時は変更後 eol で保存され、本文編集後は元へ戻しても dirty=true、読み取り専用では拒否される
+  it("Scenario: 保存改行コード変更でdirty遷移し上書き保存で反映する", async () => {
+    const { view } = fakeView();
+    const saveFile = vi.fn(async () => ({ kind: "saved" as const, modified_at: null }));
+    const controller = new DocumentController(view, {
+      ...services(),
+      api: { ...api, saveFile },
+    });
+    controller.applyDocInfo(info({ eol: "crlf" }));
+    expect(controller.current).toMatchObject({ dirty: false, eol: "crlf", sourceEol: "crlf" });
+
+    expect(controller.setEol("lf")).toBe(true);
+    expect(controller.current).toMatchObject({ dirty: true, eol: "lf", sourceEol: "crlf" });
+
+    expect(controller.setEol("crlf")).toBe(true);
+    expect(controller.current).toMatchObject({ dirty: false, eol: "crlf", sourceEol: "crlf" });
+
+    expect(controller.setEol("lf")).toBe(true);
+    expect(await controller.save()).toBe(true);
+    expect(saveFile).toHaveBeenLastCalledWith("C:\\work\\memo.txt", "sjis", "lf");
+    expect(controller.current).toMatchObject({ dirty: false, eol: "lf", sourceEol: "lf" });
+
+    controller.onEdit(12);
+    expect(controller.setEol("crlf")).toBe(true);
+    expect(controller.setEol("lf")).toBe(true);
+    expect(controller.current.dirty).toBe(true);
+
+    controller.applyDocInfo(info({ view_only: true, eol: "crlf" }));
+    expect(controller.setEol("lf")).toBe(false);
+    expect(controller.current).toMatchObject({ dirty: false, eol: "crlf" });
+  });
+
+  // Feature: 名前をつけて保存の保存形式選択統一
+  // Scenario: 仮保存パス付き新規タブで保存形式ダイアログを出し、現在タブの改行コードを引き継ぎ、キャンセル時は保存を中止する
+  // Given: 仮保存パス付きの新規タブでステータスバーから改行コードを LF へ変更している
+  // When: 1回目は保存形式ダイアログをキャンセルし、2回目は Shift-JIS / LF を選んで保存する
+  // Then: 1回目は保存されず未保存のまま、2回目は初期値に LF が渡り選択した形式で保存される
+  it("Scenario: 仮保存パス付き新規タブでも保存形式ダイアログで文字コードと改行コードを選べる", async () => {
+    const { view } = fakeView();
+    const saveFile = vi.fn(async () => ({ kind: "saved" as const, modified_at: null }));
+    const promptSaveFormat = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ encoding: "sjis", eol: "lf" });
+    const controller = new DocumentController(view, {
+      ...services(),
+      api: { ...api, newDoc: vi.fn(async () => {}), pathIsDirectory: vi.fn(async () => true), saveFile },
+      promptSaveFormat,
+    });
+    await controller.newFile(false, "C:\\notes", "C:\\notes\\memo1.txt");
+    controller.setEol("lf");
+
+    view.pickSavePath.mockResolvedValueOnce("C:\\notes\\memo1.txt");
+    expect(await controller.saveAs()).toBe(false);
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(promptSaveFormat).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: "utf8", eol: "lf" }));
+
+    view.pickSavePath.mockResolvedValueOnce("C:\\notes\\memo1.txt");
+    expect(await controller.saveAs()).toBe(true);
+    expect(saveFile).toHaveBeenLastCalledWith("C:\\notes\\memo1.txt", "sjis", "lf");
+    expect(controller.current).toMatchObject({
+      savePath: "C:\\notes\\memo1.txt",
+      encoding: "sjis",
+      eol: "lf",
+      sourceEncoding: "sjis",
+      sourceEol: "lf",
+      dirty: false,
+    });
   });
 });
 

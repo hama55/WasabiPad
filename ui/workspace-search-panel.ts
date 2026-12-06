@@ -13,6 +13,7 @@ import {
   type ResultGroup,
 } from "./search-results";
 import { openSearchSettings } from "./search-settings-dialog";
+import { formatTreeModified } from "./format";
 import { addSearchInputActions } from "./search-input-actions";
 import {
   clampSearchOptions,
@@ -51,6 +52,7 @@ export interface WorkspaceSearchPorts {
   onOptionsChange: (options: WorkspaceSearchOptions) => void;
   onClear?: () => void;
   onClose?: (hadFocus: boolean) => void;
+  getModified?: (relPath: string) => number | null | undefined;
   // 出すべき中身が変わった → 器の描き替えを頼む
   onViewChange: () => void;
 }
@@ -779,13 +781,24 @@ export class WorkspaceSearchPanel {
     }
   }
 
+  resultFilePaths(): string[] {
+    return this.sortedGroupsCache?.groups.map((g) => g.relPath) ?? [];
+  }
+
+  private groupTitle(relPath: string): string {
+    const modified = this.ports.getModified?.(relPath);
+    return modified != null ? `${relPath}\n更新日時: ${formatTreeModified(modified)}` : relPath;
+  }
+
   private groupRow(group: ResultGroup): HTMLElement {
     const collapsed = this.isCollapsed(group.relPath);
+    const title = this.groupTitle(group.relPath);
     const cached = this.groupRowCache.get(group.relPath);
     if (cached) {
       cached.firstMatch = group.matches[0];
       cached.twisty.textContent = collapsed ? "›" : "⌄";
       cached.count.textContent = String(group.matches.length);
+      cached.row.title = title;
       return cached.row;
     }
     const div = document.createElement("div");
@@ -803,7 +816,7 @@ export class WorkspaceSearchPanel {
     count.className = "ws-count";
     count.textContent = String(group.matches.length);
     div.append(twisty, name, dir, count);
-    div.title = group.relPath;
+    div.title = title;
     const entry = { row: div, twisty, count, firstMatch: group.matches[0] };
     div.addEventListener("click", () => {
       this.state.collapseTouched = true;

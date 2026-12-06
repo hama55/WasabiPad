@@ -194,4 +194,26 @@ describe("Feature: 明示的なプレビューは現在の行選択を表示す�
     await vi.waitFor(() => expect(payloads.at(-1)).toMatchObject({ format, text: "selected one\n" }));
     await settle();
   });
+
+  // Feature: 範囲選択プレビュー開始時のエディタ選択解除
+  // Scenario: 範囲選択してプレビューを開くと抽出範囲を維持したままエディタの選択を解除し先頭へカーソルを置く
+  // Given: 2〜3行目を行選択している
+  // When: プレビューを開く
+  // Then: 選択範囲だけがプレビューに渡り、プレビューの初期選択は折りたたまれており、エディタ側の選択も解除される
+  it("Scenario: 範囲選択でプレビューを開くとエディタの選択を解除し塗りつぶしを防ぐ", async () => {
+    await selectLines(45);
+    expect(document.querySelectorAll(".ve-sel").length).toBeGreaterThan(0);
+
+    button().click();
+    await vi.waitFor(() => expect(payloads.at(-1)?.text).toBe("selected one\nselected two\n"));
+    await settle();
+
+    const payload = payloads.at(-1)!;
+    expect(payload.selection).toEqual({
+      start: { line: 0, col: 0 },
+      end: { line: 0, col: 0 },
+    });
+    expect(document.querySelectorAll(".ve-sel")).toHaveLength(0);
+    expect(document.getElementById("st-pos")?.textContent).toBe("2行 1列");
+  });
 });

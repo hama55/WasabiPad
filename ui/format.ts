@@ -32,6 +32,17 @@ export function formatModifiedAt(timestamp: number | null, now = Date.now()): st
   return `保存: ${relative}`;
 }
 export const formatFontFamily = (family: string) => family.split(",")[0].replaceAll("\"", "").trim();
+export function formatTreeModifiedParts(timestamp: number): { date: string; time: string } {
+  const date = new Date(timestamp);
+  return {
+    date: date.toLocaleDateString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit" }),
+    time: date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
+  };
+}
+export function formatTreeModified(timestamp: number): string {
+  const { date, time } = formatTreeModifiedParts(timestamp);
+  return `${date} ${time}`;
+}
 export const formatTitleBar = (subject: string) => `${subject} — ${APP_NAME}`;
 export const formatWindowTitle = (session: Readonly<DocumentSession>) =>
   formatTitleBar(`${session.dirty ? "● " : ""}${displayName(session)}`);

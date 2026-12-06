@@ -29,6 +29,7 @@ describe("Feature: ＋から始めたメモの保存", () => {
     const saveFile = vi.fn(async () => ({ kind: "saved" as const, modified_at: null }));
     const pickSavePath = vi.fn<(path: string) => Promise<string | null>>().mockResolvedValue(null);
     const unexpectedPrompt = vi.fn(async () => { throw new Error("追加の入力は不要"); });
+    const promptSaveFormat = vi.fn(async (current) => ({ encoding: current.encoding, eol: current.eol }));
     let tabs: TabManager;
     const doc = new DocumentController({
       editor: {
@@ -47,7 +48,7 @@ describe("Feature: ＋から始めたメモの保存", () => {
       api: { ...api, newDoc, saveFile, pathIsDirectory: async () => true },
       showError: async (_title, error) => { throw new Error(String(error)); },
       confirmSaveDiscard: async () => "discard",
-      promptFields: unexpectedPrompt, promptSaveFormat: unexpectedPrompt,
+      promptFields: unexpectedPrompt, promptSaveFormat,
       saveFormatFields, saveFormatFromValues, isPasswordCancelled, withArchivePassword,
     });
     tabs = new TabManager(host, doc, {
@@ -84,6 +85,7 @@ describe("Feature: ＋から始めたメモの保存", () => {
     expect(tabs.state.tabs.at(-1)).toMatchObject({ path: "C:\\chosen\\note.txt", kind: "file" });
     expect(tabs.state.tabs.at(-1)?.draftSavePath).toBeUndefined();
     expect(unexpectedPrompt).not.toHaveBeenCalled();
+    expect(promptSaveFormat).toHaveBeenCalledTimes(1);
     await favorites.addCurrent();
     expect(store.save).toHaveBeenCalledWith([{ kind: "file", name: "note.txt", path: "C:\\chosen\\note.txt" }]);
     favorites.dispose();

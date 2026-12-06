@@ -15,7 +15,7 @@ function mount(overrides: Partial<StatusBarPorts> = {}) {
       <button id="st-pos"></button><button id="st-lines"></button>
       <select id="st-font"></select><select id="st-font-size"></select>
       <select id="st-indent"></select><button id="st-wrap"></button>
-      <select id="st-source-enc"></select><span id="st-eol"></span>
+      <select id="st-source-enc"></select><select id="st-eol"></select>
     </div>
   `;
   document.body.replaceChildren(host);
@@ -27,6 +27,7 @@ function mount(overrides: Partial<StatusBarPorts> = {}) {
     onIndent: vi.fn(),
     onPreviewDelimiter: vi.fn(),
     onReadEncoding: vi.fn(async () => true),
+    onEol: vi.fn(() => true),
     onError: vi.fn(async () => {}),
     ...overrides,
   };
@@ -359,5 +360,37 @@ describe("Feature: statusbar preview controls", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Feature: ステータスバー右下の保存改行コード変更
+  // Scenario: 保存改行コードを選択して通知し、拒否時は元へ戻し、読み取り専用では無効化する
+  // Given: CRLF の編集可能文書がステータスバーへ設定されている
+  // When: LF へ変更し、次に拒否されるポートで CRLF へ戻そうとし、最後に読み取り専用文書を設定する
+  // Then: 受け入れ時は onEol("lf") が呼ばれ値が LF になり、拒否時は直前の値へ戻り、読み取り専用では disabled になる
+  it("Scenario: 保存改行コードを選択変更でき、拒否時は元へ戻し読み取り専用では無効化する", async () => {
+    const onEol = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+    const { host, statusbar } = mount({ onEol });
+    const eolSelect = host.querySelector<HTMLSelectElement>("#st-eol")!;
+    const session = initialSession();
+    statusbar.setFormat(session);
+
+    expect(eolSelect.value).toBe("crlf");
+    expect(eolSelect.disabled).toBe(false);
+    expect(eolSelect.title).toContain("保存");
+
+    eolSelect.value = "lf";
+    eolSelect.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(onEol).toHaveBeenCalledWith("lf"));
+    expect(eolSelect.value).toBe("lf");
+
+    eolSelect.value = "crlf";
+    eolSelect.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(onEol).toHaveBeenCalledWith("crlf"));
+    expect(eolSelect.value).toBe("lf");
+
+    statusbar.setFormat({ ...session, readOnly: true, eol: "lf", sourceEol: "crlf" });
+    expect(eolSelect.disabled).toBe(true);
+    expect(eolSelect.value).toBe("lf");
+    expect(eolSelect.title).toContain("CRLF");
   });
 });

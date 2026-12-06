@@ -21,6 +21,7 @@ import { pathSegments, type BreadcrumbSegment } from "./addressbar";
 import type { FileTreeDropRequest, FileTreeDropResult } from "./file-tree-drop";
 import { clampSearchOptions } from "./workspace-search-options";
 import { isFindShortcut } from "./commands";
+import { formatTreeModifiedParts } from "./format";
 import { isGitPreviewPath } from "./viewer-formats";
 import {
   DEFAULT_TREE_SORT,
@@ -101,7 +102,7 @@ const ROW_GLYPHS: Record<RowKind, [string, string]> = {
 // サイドバーが外界へ出す依頼。IPC も文書状態もここより先は知らない。
 // 検索の依頼 (onSearch / onCancel / onOpen / onOptionsChange) は
 // WorkspaceSearchPanel のもので、ここはそのまま素通しする。
-export interface SidebarPorts extends Omit<WorkspaceSearchPorts, "onViewChange" | "onContextMenu"> {
+export interface SidebarPorts extends Omit<WorkspaceSearchPorts, "onViewChange" | "onContextMenu" | "getModified"> {
   onSelect: (relPath: string, newTab: boolean) => void | Promise<boolean | void>;
   onClearSelection?: () => boolean | Promise<boolean>;
   onGitPreview?: (relPath: string) => void | Promise<void>;
@@ -162,6 +163,8 @@ export class Sidebar {
   private renamingRelPath: string | null = null;
   private metadata = new Map<string, TreeMetadata>();
   private metadataGeneration = 0;
+  private searchMetadataGeneration = -1;
+  private searchMetadataRequested = new Set<string>();
   private metadataRunning: number | null = null;
   private metadataPending = false;
   private metadataRefreshAll = false;
@@ -211,6 +214,7 @@ export class Sidebar {
         ports.onOptionsChange(options);
       },
       onContextMenu: (x, y, target) => this.onContextMenu(x, y, target, [target]),
+      getModified: (relPath) => this.metadata.get(relPath)?.modified ?? null,
       onViewChange: () => this.render(),
     });
     this.tree = document.createElement("div");
@@ -731,16 +735,14 @@ export class Sidebar {
     const sourceRows = refreshAll ? this.visible().map(i => this.rows[i]) : this.rows;
     const candidates = sourceRows.filter(row => (row.kind === "file" || row.kind === "archive" || (row.kind === "dir" && (this.showModified || this.showSize))) && (refreshAll || !this.metadata.has(row.relPath)));
     const pathsToLoad = candidates.map(row => row.relPath);
-    const batches: string[][] = [];
-    for (let i = 0; i < pathsToLoad.length; i += 64) batches.push(pathsToLoad.slice(i, i + 64));
     try {
-      for (const paths of batches) {
-        if (generation !== this.metadataGeneration) break;
-        let changed = false;
-        try {
-          const values = await this.onFolderMetadata(paths, this.showSize);
-          if (generation !== this.metadataGeneration) break;
-          paths.forEach((path, i) => {
+      await this.fetchMetadataBatches(
+        pathsToLoad,
+        this.showSize,
+        generation,
+        (batch, values) => {
+          let changed = false;
+          batch.forEach((path, i) => {
             const value = values[i];
             const previous = this.metadata.get(path);
             if (value && (!previous || value.size !== previous.size || value.modified !== previous.modified || value.incomplete !== previous.incomplete || value.is_link !== previous.is_link || value.child_count !== previous.child_count)) {
@@ -748,26 +750,88 @@ export class Sidebar {
               changed = true;
             }
           });
-        } catch {
-          if (generation !== this.metadataGeneration) break;
-          paths.forEach((path) => {
+          return changed;
+        },
+        (batch) => {
+          let changed = false;
+          batch.forEach((path) => {
             if (!this.metadata.get(path)?.incomplete) {
               this.metadata.set(path, { size: 0, modified: null, incomplete: true, is_link: false });
               changed = true;
             }
           });
-        }
-        if (changed && !this.renamingRelPath) {
+          return changed;
+        },
+        () => {
           if (this.viewKind === "folder" && this.sort.column !== "name") {
             this.rows = sortTreeRows(this.rows, this.sort, this.metadata);
           }
           this.render();
-        }
-      }
+        },
+      );
     } finally {
       if (this.metadataRunning === generation) this.metadataRunning = null;
       void this.loadMetadata();
     }
+  }
+
+  private async fetchMetadataBatches(
+    pathsToLoad: string[],
+    includeCounts: boolean,
+    generation: number,
+    applyValues: (batch: string[], values: TreeMetadata[]) => boolean,
+    onError: ((batch: string[]) => boolean) | null,
+    onChanged: () => void,
+  ) {
+    if (!this.onFolderMetadata) return;
+    for (let i = 0; i < pathsToLoad.length; i += 64) {
+      if (generation !== this.metadataGeneration) break;
+      const batch = pathsToLoad.slice(i, i + 64);
+      let changed = false;
+      try {
+        const values = await this.onFolderMetadata(batch, includeCounts);
+        if (generation !== this.metadataGeneration) break;
+        changed = applyValues(batch, values);
+      } catch {
+        if (generation !== this.metadataGeneration) break;
+        changed = onError ? onError(batch) : false;
+      }
+      if (changed && !this.renamingRelPath) onChanged();
+    }
+  }
+
+  private async loadSearchMetadata() {
+    if (!this.panel.showing || this.viewKind !== "folder" || !this.onFolderMetadata) return;
+    if (this.searchMetadataGeneration !== this.metadataGeneration) {
+      this.searchMetadataRequested.clear();
+      this.searchMetadataGeneration = this.metadataGeneration;
+    }
+    const generation = this.metadataGeneration;
+    const pathsToLoad = this.panel.resultFilePaths().filter((path) =>
+      !isArchiveEntryPath(path) && !this.metadata.has(path) && !this.searchMetadataRequested.has(path)
+    );
+    if (!pathsToLoad.length) return;
+    for (const path of pathsToLoad) this.searchMetadataRequested.add(path);
+    await this.fetchMetadataBatches(
+      pathsToLoad,
+      false,
+      generation,
+      (batch, values) => {
+        let changed = false;
+        batch.forEach((path, index) => {
+          const value = values[index];
+          if (value) {
+            this.metadata.set(path, value);
+            if (value.modified != null) changed = true;
+          }
+        });
+        return changed;
+      },
+      null,
+      () => {
+        if (this.panel.showing) this.render();
+      },
+    );
   }
 
   // 直接開いた (フォルダ非経由の) zip/xlsx/xls 自身を、展開前の単一行として表示する。
@@ -981,6 +1045,7 @@ export class Sidebar {
     const scrollLeft = this.tree.scrollLeft;
     this.createActions.hidden = this.panel.showing;
     this.tree.replaceChildren(this.panel.showing ? this.panel.renderTree() : this.folderTree());
+    if (this.panel.showing) void this.loadSearchMetadata();
     this.tree.scrollTop = scrollTop;
     this.tree.scrollLeft = this.autoFit ? 0 : scrollLeft;
     if (this.autoFit) this.fitWidth();
@@ -1637,13 +1702,13 @@ export class Sidebar {
             modified.className = "fv-modified";
             if (status) modified.textContent = status;
             else if (metadata?.modified != null) {
-              const date = new Date(metadata.modified);
+              const { date: dateText, time: timeText } = formatTreeModifiedParts(metadata.modified);
               const datePart = document.createElement("span");
               datePart.className = "fv-modified-date";
-              datePart.textContent = date.toLocaleDateString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit" });
+              datePart.textContent = dateText;
               const timePart = document.createElement("span");
               timePart.className = "fv-modified-time";
-              timePart.textContent = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+              timePart.textContent = timeText;
               const value = document.createElement("span");
               value.className = "fv-modified-value";
               value.append(datePart, document.createTextNode(" "), timePart);

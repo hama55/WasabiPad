@@ -1987,11 +1987,20 @@ export class VirtualEditor {
       );
       return null;
     }
+    const shouldClearSelection = !keepPreviewRange && range !== null;
+    const viewerSelection = shouldClearSelection
+      ? { start: selectionStart, end: selectionStart }
+      : selection;
+    const viewerCaret = shouldClearSelection ? selectionStart : caret;
     if (!keepCurrentUntilOpened) this.liveViewers.clear();
     const opened = await (keepCurrentUntilOpened
-      ? this.liveViewers.replace(format, range, selection, caret, externalOutputPath, isCurrentRequest)
-      : this.liveViewers.open(format, range, selection, caret, externalOutputPath, isCurrentRequest));
-    this.render();
+      ? this.liveViewers.replace(format, range, viewerSelection, viewerCaret, externalOutputPath, isCurrentRequest)
+      : this.liveViewers.open(format, range, viewerSelection, viewerCaret, externalOutputPath, isCurrentRequest));
+    if (opened && shouldClearSelection && cmp(this.sel.anchor, anchor) === 0 && cmp(this.sel.caret, caret) === 0) {
+      this.moveTo({ ...selectionStart }, false, false, false, true, false);
+    } else {
+      this.render();
+    }
     return opened;
   }
 

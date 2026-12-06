@@ -2526,4 +2526,57 @@ describe("Feature: Sidebar", () => {
       if (sizeCheck.checked) sizeCheck.click();
     }
   });
+
+  // Feature: ファイルツリー検索結果の最終更新日表示
+  // Scenario: 更新日時列がオフでも検索結果のファイル行マウスオーバーに最終更新日を併記し、一致行は一致テキストのみにする
+  // Given: 通常ツリーの更新日時列がオフで、未展開サブフォルダ配下のファイルが検索にヒットする
+  // When: ファイルツリー検索を実行し onFolderMetadata が最終更新日を返す
+  // Then: ファイル行の title に相対パスと更新日時が併記され、一致行の title は一致テキストのみになり、更新日時取得不可のファイルはパスのみになる
+  it("Scenario: 検索結果のファイル行ツールチップに最終更新日を併記する", async () => {
+    vi.useFakeTimers();
+    try {
+      const modified = new Date(2026, 11, 6, 18, 5).getTime();
+      const expectedDate = new Date(modified).toLocaleDateString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit" });
+      const expectedTime = new Date(modified).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      const onFolderMetadata = vi.fn(async (paths: string[]) => paths.map((p) => (
+        p === "sub/note.md"
+          ? { size: 120, modified, incomplete: false, is_link: false }
+          : { size: 0, modified: null, incomplete: true, is_link: false }
+      )));
+      const onSearch = vi.fn(async () => ({
+        results: [
+          { rel_path: "sub/note.md", line: 0, col: 0, preview: "needle here", highlights: [[0, 6] as [number, number]], is_filename: false, score: 0 },
+          { rel_path: "missing.md", line: 1, col: 0, preview: "needle missing", highlights: [[0, 6] as [number, number]], is_filename: false, score: 0 },
+        ],
+        scanned_files: 2,
+        skipped_files: 0,
+        hit_file_limit: false,
+        hit_result_limit: false,
+        pattern_error: null,
+        file_name_match_mode: "fuzzy" as const,
+      }));
+      const { host, sidebar } = mount({ onSearch, onFolderMetadata });
+      sidebar.setWorkspaceSearch("C:\\workspace");
+      sidebar.setEntries([{ name: "sub", is_dir: true, is_archive: false }]);
+
+      host.querySelector<HTMLButtonElement>(".fv-search-toggle")!.click();
+      const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+      input.value = "needle";
+      input.dispatchEvent(new Event("input"));
+      await vi.advanceTimersByTimeAsync(150);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const groups = [...host.querySelectorAll<HTMLElement>(".ws-group")];
+      expect(groups).toHaveLength(2);
+      expect(groups[0].title).toBe("missing.md");
+      expect(groups[1].title).toBe(`sub/note.md\n更新日時: ${expectedDate} ${expectedTime}`);
+      const matches = [...host.querySelectorAll<HTMLElement>(".ws-match")];
+      expect(matches[0].title).toBe("needle missing");
+      expect(matches[1].title).toBe("needle here");
+      expect(onFolderMetadata).toHaveBeenCalledWith(["missing.md", "sub/note.md"], false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

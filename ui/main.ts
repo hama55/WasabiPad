@@ -1072,6 +1072,7 @@ const editingStatusbarPorts = {
     if (doc.current.dirty && !(await confirmReloadDiscardingEdits())) return false;
     return doc.reloadWithEncoding(encoding);
   },
+  onEol: (eol) => doc.setEol(eol),
   onError: showError,
 } satisfies StatusBarPorts;
 function applyTheme(theme: ReturnType<typeof normalizeTheme>) {
