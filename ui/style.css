@@ -604,7 +604,10 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
 .ve-find-prev { grid-area: prev; }
 .ve-find-next { grid-area: next; }
 .ve-find-all { grid-area: all; }
-.ve-find-status { grid-area: status; }
+.ve-find-status-wrap { grid-area: status; display: flex; align-items: center; gap: 4px; min-width: 0; }
+.ve-find-status { font-size: 12px; color: var(--fg-dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ve-find-stop { flex: none; padding: 2px 5px; line-height: 1; }
+.ve-find-stop[hidden] { display: none; }
 .ve-rep-field { grid-area: rep; min-width: 0; }
 .ve-rep-in { box-sizing: border-box; min-width: 0; }
 .ve-rep-actions { grid-area: actions; display: flex; gap: 4px; min-width: 0; }
@@ -669,6 +672,9 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
   background: var(--bg-side); border-bottom: 1px solid var(--border-strong); flex: none; cursor: move; touch-action: none;
 }
 .editor-search-results-status { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg-dim); }
+.editor-search-results-stop { flex: none; padding: 2px 6px; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--bg-editor); color: var(--fg); font-size: 11px; cursor: default; }
+.editor-search-results-stop:hover { background: var(--hover); }
+.editor-search-results-stop[hidden] { display: none; }
 .editor-search-results-close { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; flex: none; border: 0; background: none; color: var(--fg); }
 .editor-search-results-close:hover { background: var(--hover); }
 .editor-search-results-list { position: relative; flex: 1; min-height: 0; overflow: auto; }

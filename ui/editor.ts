@@ -153,11 +153,14 @@ export class VirtualEditor {
   private composing = false;
   private mutation: EditorMutationController;
   private findGen = 0; // 検索ループの世代。closeやEnter連打で古いループを打ち切るため
+  private docFindSeq = 0;
+  private activeDocFindId = 0;
   private lastFindMatch: api.FindResult & SearchHighlightQuery | null = null; // 置換が対象にしてよい直前の一致
   private activeFind: SearchHighlightQuery | null = null;
   private findHighlights: api.FindResult[] = [];
   private findHighlightRequestKey = "";
   private findHighlightGeneration = 0;
+  private findHighlightTimer: number | undefined;
   private busy = false; // 全置換チャンク実行中は入力を無効化 (レジューム状態の破損防止)
 
   private onDocChange: (lineCount: number, edits?: api.EditManyItem[]) => void;
@@ -285,6 +288,12 @@ export class VirtualEditor {
 
     this.findResults = new EditorSearchResults({
       search: query => this.doc.findAllInRange(query.pat, 0, this.lineCount, query.matchCase, query.useRegex, query.wholeWord, 10_000),
+      searchAll: this.doc.docSearchAll
+        ? (query, searchId) => this.doc.docSearchAll!(query.pat, query.matchCase, query.useRegex, query.wholeWord, 10_000, searchId)
+        : undefined,
+      cancelSearch: this.doc.docSearchAllCancel
+        ? (searchId) => { void this.doc.docSearchAllCancel!(searchId); }
+        : undefined,
       line: line => this.lineCache.line(line),
       select: (match, query) => {
         if (this.busy) return;
@@ -302,6 +311,7 @@ export class VirtualEditor {
       (pat, rep, mc, regex, word) => this.doReplaceSelection(pat, rep, mc, regex, word),
       (pat, rep, mc, regex, word) => this.doReplaceNext(pat, rep, mc, regex, word),
       () => {
+        this.cancelActiveDocFind();
         this.findGen++;
         this.lastFindMatch = null;
         this.setFindHighlightQuery("", false);
@@ -310,12 +320,13 @@ export class VirtualEditor {
       (message, error) => this.reportActionError(message, error),
       (pat, matchCase, useRegex, wholeWord) => {
         this.setFindHighlightQuery(useRegex ? pat : unescapePattern(pat), matchCase, useRegex, wholeWord);
-        this.findResults.refresh(this.findBar.query);
+        this.findResults.refresh(this.findBar.query, this.isHuge ? 350 : 80);
       },
       async query => {
         this.setFindHighlightQuery(query.pat, query.matchCase, query.useRegex, query.wholeWord);
         this.findResults.open(query, this.host.querySelector(".ve-find")!.getBoundingClientRect().bottom + 8);
       },
+      () => this.cancelActiveDocFind(),
     );
 
     this.scroll.addEventListener("scroll", () => {
@@ -419,6 +430,7 @@ export class VirtualEditor {
     this.markdown = markdown;
     this.rectangularClipboard.clear();
     this.documentGeneration++;
+    this.cancelActiveDocFind();
     this.findGen++;
     this.lastFindMatch = null;
     this.invalidateFindHighlights();
@@ -428,6 +440,7 @@ export class VirtualEditor {
     this.indexedLineCount = this.lineCount;
     this.indexComplete = true;
     this.isHuge = false;
+    this.findBar.setHuge(false);
     this.docByteLen = 0;
     this.pendingEndJump = null;
     this.pendingSelectAll = false;
@@ -465,6 +478,27 @@ export class VirtualEditor {
     this.indexComplete = meta.indexComplete ?? true;
     this.isHuge = meta.isHuge ?? false;
     this.docByteLen = meta.byteLen ?? 0;
+    this.findBar.setHuge(this.isHuge);
+  }
+
+  acceptFindProgress(progress: api.DocFindProgress) {
+    if (progress.search_id !== this.activeDocFindId || this.activeDocFindId === 0) return;
+    const pct = progress.total_bytes > 0
+      ? Math.min(99, Math.floor((progress.scanned_bytes / progress.total_bytes) * 100))
+      : 0;
+    this.findBar.setProgress(`検索中… ${pct}%`);
+  }
+
+  acceptSearchAllBatch(batch: api.DocSearchAllBatch) {
+    this.findResults.acceptBatch(batch);
+  }
+
+  private cancelActiveDocFind() {
+    if (this.activeDocFindId > 0) {
+      const id = this.activeDocFindId;
+      this.activeDocFindId = 0;
+      void this.doc.docFindCancel?.(id);
+    }
   }
 
   updateIndexProgress(progress: api.DocumentIndexProgress) {
@@ -1382,12 +1416,17 @@ export class VirtualEditor {
   }
 
   private appendFindHighlights(frag: DocumentFragment, first: number, last: number) {
+    const perLineCount = new Map<number, number>();
     for (const match of this.findHighlights) {
       if (match.start.line < first || match.start.line >= last) continue;
       for (let line = match.start.line; line <= Math.min(match.end.line, last - 1); line++) {
         const str = this.lineCache.peek(line) ?? "";
+        if (str.length > VirtualEditor.MAX_HIGHLIGHT_LINE_CHARS) continue;
+        const drawn = perLineCount.get(line) ?? 0;
+        if (drawn >= VirtualEditor.MAX_HIGHLIGHT_HITS_PER_LINE) continue;
         const lineEl = this.lineElem(line);
         if (!lineEl) continue;
+        perLineCount.set(line, drawn + 1);
         const startCol = line === match.start.line ? match.start.col : 0;
         const endCol = line === match.end.line ? match.end.col : charLen(str);
         if (line > match.start.line && line === match.end.line && endCol === 0) continue;
@@ -1461,6 +1500,8 @@ export class VirtualEditor {
   }
 
   private invalidateFindHighlights() {
+    window.clearTimeout(this.findHighlightTimer);
+    this.findHighlightTimer = undefined;
     this.findHighlights = [];
     this.findHighlightRequestKey = "";
     this.findHighlightGeneration++;
@@ -1473,29 +1514,42 @@ export class VirtualEditor {
     if (key === this.findHighlightRequestKey) return;
     this.findHighlightRequestKey = key;
     const generation = ++this.findHighlightGeneration;
-    void this.doc.findAllInRange(
-      query.pat,
-      first,
-      last,
-      query.matchCase,
-      query.useRegex,
-      query.wholeWord,
-    )
-      .then((matches) => {
+    window.clearTimeout(this.findHighlightTimer);
+    this.findHighlightTimer = undefined;
+    const execute = () => {
+      void this.doc.findAllInRange(
+        query.pat,
+        first,
+        last,
+        query.matchCase,
+        query.useRegex,
+        query.wholeWord,
+      )
+        .then((matches) => {
+          if (generation !== this.findHighlightGeneration || key !== this.findHighlightRequestKey) return;
+          this.findHighlights = matches;
+          this.schedule();
+        })
+        .catch((error) => {
+          if (generation !== this.findHighlightGeneration || key !== this.findHighlightRequestKey) return;
+          this.findHighlights = [];
+          if (String(error).includes("検索パターンが不正")) {
+            this.findBar.setProgress(String(error));
+            return;
+          }
+          this.findHighlightRequestKey = "";
+          void this.reportActionError("検索結果を強調表示できませんでした", error);
+        });
+    };
+    if (this.isHuge) {
+      this.findHighlightTimer = window.setTimeout(() => {
+        this.findHighlightTimer = undefined;
         if (generation !== this.findHighlightGeneration || key !== this.findHighlightRequestKey) return;
-        this.findHighlights = matches;
-        this.schedule();
-      })
-      .catch((error) => {
-        if (generation !== this.findHighlightGeneration || key !== this.findHighlightRequestKey) return;
-        this.findHighlights = [];
-        if (String(error).includes("検索パターンが不正")) {
-          this.findBar.setProgress(String(error));
-          return;
-        }
-        this.findHighlightRequestKey = "";
-        void this.reportActionError("検索結果を強調表示できませんでした", error);
-      });
+        execute();
+      }, VirtualEditor.HUGE_HIGHLIGHT_DEBOUNCE_MS);
+    } else {
+      execute();
+    }
   }
 
   // ---- カーソル移動 ----
@@ -2810,14 +2864,18 @@ export class VirtualEditor {
   private static readonly REPLACE_BUDGET = 2_000;
   private static readonly REPLACE_WARN_THRESHOLD = 5_000;
   private static readonly FIND_WRAP_MAX_WIDTH = 920;
+  private static readonly MAX_HIGHLIGHT_LINE_CHARS = 50_000;
+  private static readonly MAX_HIGHLIGHT_HITS_PER_LINE = 200;
+  private static readonly HUGE_HIGHLIGHT_DEBOUNCE_MS = 60;
 
   private async doFind(pat: string, forward: boolean, matchCase: boolean, useRegex = false, wholeWord = false): Promise<boolean> {
     if (this.busy) return false;
+    this.cancelActiveDocFind();
     const myGen = ++this.findGen;
     const previousMatch = this.lastFindMatch;
     const p = useRegex ? pat : unescapePattern(pat);
     this.setFindHighlightQuery(p, matchCase, useRegex, wholeWord);
-    this.findResults.refresh({ pat: p, matchCase, useRegex, wholeWord });
+    this.findResults.refresh({ pat: p, matchCase, useRegex, wholeWord }, this.isHuge ? 350 : 80);
     this.lastFindMatch = null;
     if (!p) return false;
     const selectionIsPrevious = previousMatch
@@ -2834,6 +2892,21 @@ export class VirtualEditor {
       else from = from.col > 0 ? { ...from, col: from.col - 1 }
         : { line: (from.line + this.lineCount - 1) % this.lineCount, col: await this.lineCache.lineLength((from.line + this.lineCount - 1) % this.lineCount) };
       if (myGen !== this.findGen) return false;
+    }
+    if (this.doc.docFind) {
+      const searchId = ++this.docFindSeq;
+      this.activeDocFindId = searchId;
+      const outcome = await this.doc.docFind(p, from, forward, matchCase, useRegex, wholeWord, true, searchId);
+      if (this.activeDocFindId === searchId) this.activeDocFindId = 0;
+      if (myGen !== this.findGen || outcome.kind === "Cancelled") return false;
+      if (outcome.kind !== "Found") {
+        this.lastFindMatch = null;
+        return false;
+      }
+      this.findBar.setProgress("");
+      this.selectAndCenter(outcome.start, outcome.end, false);
+      this.lastFindMatch = { start: outcome.start, end: outcome.end, pat: p, matchCase, useRegex, wholeWord };
+      return true;
     }
     if (!forward) {
       const r = await this.doc.find(p, from, false, matchCase, useRegex, wholeWord);

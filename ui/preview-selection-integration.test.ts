@@ -26,6 +26,8 @@ vi.mock("./api", async (importOriginal) => {
     onExternalWindowRequest: async () => () => {},
     onDocumentLoadProgress: async () => () => {},
     onDocumentIndexProgress: async () => () => {},
+    onDocFindProgress: async () => () => {},
+    onDocSearchAllBatch: async () => () => {},
     onWorkspaceSearchBatch: async () => () => {},
     setInlinePreviewFocus: async () => {},
     pollExternal: async () => ({ kind: "unchanged" }),

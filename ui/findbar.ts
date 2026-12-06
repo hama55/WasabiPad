@@ -14,7 +14,7 @@ ab：単語単位で検索する。例：cat は scatter の一部には一致�
 ▼／検索欄のEnter：次の一致へ移動。
 ▲／検索欄のShift+Enter：前の一致へ移動。
 全て：未保存の編集も含む、現在の文書全体の一致一覧を開く。
-検索・置換欄のEsc／✕：検索バーを閉じる。
+検索・置換欄のEsc／✕：検索バーを閉じる（検索中は1回目のEscで検索を中止）。
 
 置換
 置換：検索で見つけた一致を選択中なら置換して次へ進む。それ以外は次の一致を探す。
@@ -35,6 +35,8 @@ ab：単語単位で検索する。例：cat は scatter の一部には一致�
 各入力欄の×：その欄を消去して同じ入力欄にフォーカスを戻す。検索欄を消すと強調表示と一致一覧も解除する。
 右クリック：切り取り・コピー・貼り付け・全選択。貼り付けは入力欄の選択範囲を置き換える。`;
 
+const HUGE_FIND_DEBOUNCE_MS = 200;
+
 export class FindBar {
   private root: HTMLElement;
   private findIn: HTMLInputElement;
@@ -44,6 +46,10 @@ export class FindBar {
   private wordChk: HTMLInputElement;
   private syncFindInput: () => void;
   private status: HTMLElement;
+  private stopBtn: HTMLButtonElement;
+  private isHuge = false;
+  private searching = false;
+  private debounceTimer: number | undefined;
   private onFind: (pat: string, forward: boolean, matchCase: boolean, useRegex: boolean, wholeWord: boolean) => Promise<boolean>;
   private onReplaceAll: (pat: string, rep: string, matchCase: boolean, useRegex: boolean, wholeWord: boolean) => Promise<number>;
   private onReplaceNext: (pat: string, rep: string, matchCase: boolean, useRegex: boolean, wholeWord: boolean) => Promise<boolean>;
@@ -51,6 +57,7 @@ export class FindBar {
   private onDone: () => void;
   private onError: (message: string, error: unknown) => void | Promise<void>;
   private onInitialQuery?: (pat: string, matchCase: boolean, useRegex: boolean, wholeWord: boolean) => void;
+  private onCancelFind?: () => void;
   private running: Promise<void> = Promise.resolve();
   private findRequest = 0;
 
@@ -64,6 +71,7 @@ export class FindBar {
     onError: (message: string, error: unknown) => void | Promise<void>,
     onInitialQuery?: FindBar["onInitialQuery"],
     private onFindAll?: (query: SearchHighlightQuery) => Promise<void>,
+    onCancelFind?: () => void,
   ) {
     this.onFind = onFind;
     this.onReplaceAll = onReplaceAll;
@@ -72,6 +80,7 @@ export class FindBar {
     this.onError = onError;
     this.onInitialQuery = onInitialQuery;
     this.onReplaceSelection = onReplaceSelection;
+    this.onCancelFind = onCancelFind;
 
     this.root = document.createElement("div");
     this.root.className = "ve-find";
@@ -88,7 +97,10 @@ export class FindBar {
         <button class="ve-find-next" title="次へ (Enter)">▼</button>
         <button class="ve-find-all" type="button" title="全て検索">全て</button>
         <button class="ve-find-help" type="button" title="検索・置換のヘルプ" aria-label="検索・置換のヘルプ">?</button>
-        <span class="ve-find-status"></span>
+        <span class="ve-find-status-wrap">
+          <span class="ve-find-status"></span>
+          <button class="ve-find-stop" type="button" title="検索を中止 (Esc)" aria-label="検索を中止" hidden>⏹</button>
+        </span>
         <input class="ve-rep-in" placeholder="置換" aria-label="置換" spellcheck="false" />
         <div class="ve-rep-actions"><button class="ve-rep-next">置換</button><button class="ve-rep-selection" disabled>選択のみ</button><button class="ve-rep-all">全置換</button></div>
         <button class="ve-find-close" title="閉じる (Esc)">✕</button>
@@ -101,6 +113,8 @@ export class FindBar {
     this.regexChk = this.root.querySelector(".ve-find-regex input")!;
     this.wordChk = this.root.querySelector(".ve-find-word input")!;
     this.status = this.root.querySelector(".ve-find-status")!;
+    this.stopBtn = this.root.querySelector(".ve-find-stop")!;
+    this.stopBtn.addEventListener("click", () => this.cancelActiveFind(true));
     for (const [selector, key] of [["case", "match_case"], ["word", "whole_word"], ["regex", "use_regex"]] as const) {
       const label = this.root.querySelector<HTMLElement>(`.ve-find-${selector}`)!;
       label.title = optionTitle(key);
@@ -111,7 +125,7 @@ export class FindBar {
     addSearchInputActions(this.repIn, error => this.reportError("入力を編集できませんでした", error));
     this.repIn.parentElement!.classList.add("ve-rep-field");
 
-    this.findIn.addEventListener("input", () => this.runFind(true));
+    this.findIn.addEventListener("input", () => this.scheduleFind(true));
     this.root.querySelector(".ve-find-help")!.addEventListener("click", () => {
       void showMessage("エディタ検索・置換ヘルプ", SEARCH_HELP, "閉じる", "pf-help-box");
     });
@@ -121,14 +135,22 @@ export class FindBar {
         this.runFind(!e.shiftKey);
       } else if (e.key === "Escape") {
         e.preventDefault();
-        this.close();
+        if (this.searching) {
+          this.cancelActiveFind(true);
+        } else {
+          this.close();
+        }
       }
     });
-    this.caseChk.addEventListener("change", () => this.runFind(true));
-    this.regexChk.addEventListener("change", () => this.runFind(true));
-    this.wordChk.addEventListener("change", () => this.runFind(true));
+    this.caseChk.addEventListener("change", () => this.scheduleFind(true));
+    this.regexChk.addEventListener("change", () => this.scheduleFind(true));
+    this.wordChk.addEventListener("change", () => this.scheduleFind(true));
     this.repIn.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") this.close();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (this.searching) this.cancelActiveFind(true);
+        else this.close();
+      }
     });
     this.root.querySelector(".ve-find-next")!.addEventListener("click", () => this.runFind(true));
     this.root.querySelector(".ve-find-prev")!.addEventListener("click", () => this.runFind(false));
@@ -137,6 +159,10 @@ export class FindBar {
     this.root.querySelector(".ve-rep-all")!.addEventListener("click", () => this.run(() => this.replaceAll()));
     this.root.querySelector(".ve-rep-selection")!.addEventListener("click", () => this.run(() => this.replaceSelection()));
     this.root.querySelector(".ve-rep-next")!.addEventListener("click", () => this.run(() => this.replaceNext()));
+  }
+
+  setHuge(huge: boolean) {
+    this.isHuge = huge;
   }
 
   open(initial: string) {
@@ -151,7 +177,11 @@ export class FindBar {
   }
 
   close() {
+    window.clearTimeout(this.debounceTimer);
+    this.debounceTimer = undefined;
     this.findRequest++;
+    this.setSearching(false);
+    this.onCancelFind?.();
     this.host.classList.remove("ve-search-open");
     this.root.hidden = true;
     this.onDone();
@@ -166,6 +196,45 @@ export class FindBar {
     this.root.querySelector<HTMLButtonElement>(".ve-rep-selection")!.disabled = !available;
   }
 
+  private setSearching(active: boolean) {
+    this.searching = active;
+    this.stopBtn.hidden = !active;
+  }
+
+  private cancelActiveFind(showCancelledStatus: boolean) {
+    window.clearTimeout(this.debounceTimer);
+    this.debounceTimer = undefined;
+    this.findRequest++;
+    this.setSearching(false);
+    this.onCancelFind?.();
+    if (showCancelledStatus) {
+      this.setProgress("検索を中止");
+      this.findIn.focus();
+    }
+  }
+
+  private scheduleFind(forward: boolean) {
+    window.clearTimeout(this.debounceTimer);
+    this.debounceTimer = undefined;
+    if (!this.isHuge) {
+      this.runFind(forward);
+      return;
+    }
+    if (this.searching) {
+      this.findRequest++;
+      this.setSearching(false);
+      this.onCancelFind?.();
+    }
+    if (!this.findIn.value) {
+      this.runFind(forward);
+      return;
+    }
+    this.debounceTimer = window.setTimeout(() => {
+      this.debounceTimer = undefined;
+      this.runFind(forward);
+    }, HUGE_FIND_DEBOUNCE_MS);
+  }
+
   private get options(): [boolean, boolean, boolean] {
     return [this.caseChk.checked, this.regexChk.checked, this.wordChk.checked];
   }
@@ -176,24 +245,30 @@ export class FindBar {
   }
 
   private async next(forward: boolean) {
+    window.clearTimeout(this.debounceTimer);
+    this.debounceTimer = undefined;
     const request = ++this.findRequest;
     const pat = this.findIn.value;
     if (!pat) {
+      this.setSearching(false);
       await this.onFind("", forward, ...this.options);
       if (request === this.findRequest) this.status.textContent = "";
       return;
     }
     // 後方検索やチャンク検索の最初のIPC往復中は無反応に見えるため、開始直後に表示する
     // (チャンク検索が進捗を報告し始めればこの文言は setProgress() で上書きされる)。
+    this.setSearching(true);
     this.status.textContent = "検索中…";
     let ok: boolean;
     try {
       ok = await this.onFind(pat, forward, ...this.options);
     } catch (error) {
       if (request !== this.findRequest) return;
+      this.setSearching(false);
       throw error;
     }
     if (request !== this.findRequest) return;
+    this.setSearching(false);
     this.status.textContent = ok ? "" : "見つかりません";
   }
 

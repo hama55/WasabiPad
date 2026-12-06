@@ -106,7 +106,7 @@ pub struct DocumentIndexProgress {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, serde::Deserialize, Clone, Copy, ts_rs::TS)]
+#[derive(Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 #[ts(export, rename = "Pos")]
 pub struct PosC {
     pub line: usize,
@@ -140,6 +140,57 @@ pub struct EditManyResult {
 pub struct FindResult {
     pub start: PosC,
     pub end: PosC,
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
+#[ts(export)]
+pub struct DocSearchHit {
+    pub start: PosC,
+    pub end: PosC,
+    pub preview: String,
+    pub highlight: [usize; 2],
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(tag = "kind")]
+#[ts(export)]
+pub enum DocFindOutcome {
+    Found { start: PosC, end: PosC },
+    NotFound,
+    Cancelled,
+}
+
+#[derive(Clone, Serialize, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct DocFindProgress {
+    pub search_id: u32,
+    pub scanned_bytes: u64,
+    pub total_bytes: u64,
+    pub scanned_lines: usize,
+    pub total_lines: usize,
+}
+
+#[derive(Clone, Serialize, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct DocSearchAllBatch {
+    pub search_id: u32,
+    pub hits: Vec<DocSearchHit>,
+    pub total_found: usize,
+    pub scanned_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Serialize, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct DocSearchAllOutcome {
+    pub search_id: u32,
+    pub hits: Vec<DocSearchHit>,
+    pub total_found: usize,
+    pub truncated: bool,
+    pub cancelled: bool,
+    pub pattern_error: Option<String>,
+    pub scanned_bytes: u64,
+    pub total_bytes: u64,
 }
 
 #[derive(Serialize, Clone, ts_rs::TS)]

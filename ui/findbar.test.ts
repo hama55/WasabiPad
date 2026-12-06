@@ -166,4 +166,54 @@ describe("Feature: FindBar", () => {
 
     expect(replaceNext).toHaveBeenCalledTimes(2);
   });
+
+  // Feature: 巨大ファイル向け FindBar 制御
+  // Scenario: isHuge 時は入力を 200ms デバウンスし、Enter は即実行、検索中の Esc/停止ボタンでキャンセルしバーを保持する
+  // Given: isHuge=true の FindBar と未解決の onFind モック
+  // When: 検索欄に "ab" と連続入力し、Enter で即検索開始後に Esc を押す
+  // Then: 連続入力はデバウンス中は発火せず、Enter で即実行され、検索中の Esc は onCancelFind を呼んでステータスを「検索を中止」にしバーを閉じない
+  it("Scenario: isHuge 時は入力デバウンス・Enter即実行・検索中Escキャンセルでバーを閉じない", async () => {
+    vi.useFakeTimers();
+    try {
+      const onFind = vi.fn().mockImplementation(() => new Promise<boolean>(() => {}));
+      const onDone = vi.fn();
+      const onCancelFind = vi.fn();
+      const host = document.createElement("div");
+      document.body.replaceChildren(host);
+      const bar = new FindBar(
+        host,
+        onFind,
+        async () => 0,
+        async () => 0,
+        async () => false,
+        onDone,
+        async () => {},
+        undefined,
+        undefined,
+        onCancelFind,
+      );
+      bar.setHuge(true);
+      bar.open("");
+      const input = host.querySelector<HTMLInputElement>(".ve-find-in")!;
+
+      input.value = "a";
+      input.dispatchEvent(new Event("input"));
+      input.value = "ab";
+      input.dispatchEvent(new Event("input"));
+      expect(onFind).not.toHaveBeenCalled();
+
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(onFind).toHaveBeenCalledTimes(1);
+      expect(host.querySelector<HTMLButtonElement>(".ve-find-stop")!.hidden).toBe(false);
+
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(onCancelFind).toHaveBeenCalledTimes(1);
+      expect(onDone).not.toHaveBeenCalled();
+      expect(host.querySelector<HTMLElement>(".ve-find")!.hidden).toBe(false);
+      expect(host.querySelector<HTMLElement>(".ve-find-status")!.textContent).toBe("検索を中止");
+      expect(host.querySelector<HTMLButtonElement>(".ve-find-stop")!.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -52,6 +52,8 @@ describe("Feature: 共有プロトコル定数", () => {
       workspaceSearchBatch: "workspace-search-batch",
       documentLoadProgress: "document-load-progress",
       documentIndexProgress: "document-index-progress",
+      docFindProgress: "doc-find-progress",
+      docSearchAllBatch: "doc-search-all-batch",
       viewerUpdate: "viewer-update",
       viewerFind: "viewer-find",
     });

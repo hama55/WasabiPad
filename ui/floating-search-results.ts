@@ -4,6 +4,7 @@ export interface FloatingSearchResultsOptions {
   classPrefix: string;
   ariaLabel: string;
   title?: string;
+  onStop?: () => void;
   onClose?: () => void;
   onScroll?: () => void;
   onKeyDown?: (event: KeyboardEvent) => void;
@@ -12,6 +13,7 @@ export interface FloatingSearchResultsOptions {
 export class FloatingSearchResultsPanel {
   readonly root = document.createElement("section");
   readonly status = document.createElement("span");
+  readonly stopButton = document.createElement("button");
   readonly list = document.createElement("div");
   readonly spacer = document.createElement("div");
   readonly rows = document.createElement("div");
@@ -31,6 +33,13 @@ export class FloatingSearchResultsPanel {
     title.textContent = options.title ?? "検索結果";
     this.status.className = `${p}-status`;
     this.status.setAttribute("role", "status");
+    this.stopButton.type = "button";
+    this.stopButton.className = `${p}-stop`;
+    this.stopButton.title = "検索を中止";
+    this.stopButton.setAttribute("aria-label", this.stopButton.title);
+    this.stopButton.textContent = "⏹";
+    this.stopButton.hidden = true;
+    this.stopButton.addEventListener("click", () => this.options.onStop?.());
     const close = document.createElement("button");
     close.type = "button";
     close.className = `${p}-close`;
@@ -38,7 +47,7 @@ export class FloatingSearchResultsPanel {
     close.setAttribute("aria-label", close.title);
     close.append(createMenuIcon(MENU_ICON.close));
     close.addEventListener("click", () => this.close());
-    header.append(title, this.status, close);
+    header.append(title, this.status, this.stopButton, close);
 
     this.list.className = `${p}-list`;
     this.list.tabIndex = 0;
@@ -99,6 +108,10 @@ export class FloatingSearchResultsPanel {
   }
 
   get showing() { return !this.root.hidden; }
+
+  setSearching(active: boolean) {
+    this.stopButton.hidden = !active;
+  }
 
   open(belowSearchBar = 0) {
     if (!this.root.isConnected) document.body.append(this.root);

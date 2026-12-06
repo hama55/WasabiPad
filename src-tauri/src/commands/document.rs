@@ -1,12 +1,19 @@
 use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use tauri::{AppHandle, Emitter, Manager};
 
 use wasabipad_core::{
-    Doc, DocInfo, EditManyItem, EditManyResult, EditResult, EncodingId, Eol, ExternalCheck,
-    ExternalMergePreview, FindCursor, FindOutcome, FindResult, FolderEntry, OpenAs, PosC,
-    ReplaceChunkResult, SaveOutcome,
+    find_all_in_range_snapshot, find_in_snapshot, search_all_in_snapshot, Doc, DocFindOutcome,
+    DocFindProgress, DocInfo, DocSearchAllOutcome, EditManyItem, EditManyResult, EditResult,
+    EncodingId, Eol, ExternalCheck, ExternalMergePreview, FindCursor, FindOutcome, FindResult,
+    FolderEntry, OpenAs, PosC, ReplaceChunkResult, SaveOutcome, EVENT_DOC_FIND_PROGRESS,
+    EVENT_DOC_SEARCH_ALL_BATCH,
 };
 
+use crate::commands::search::{DocFindCancel, DocSearchAllCancel};
 use crate::state::{with_doc, State};
 
 const EXTERNAL_MERGE_RETRY_CODE: &str = "external_merge_retry";
@@ -423,7 +430,23 @@ pub(crate) fn find(
     whole_word: bool,
     state: State,
 ) -> Result<Option<FindResult>, String> {
-    with_doc(&state, |doc| doc.find_with_options(&pat, from, forward, match_case, use_regex, whole_word))?
+    let snap = with_doc(&state, |doc| doc.search_snapshot())?;
+    let cancel = AtomicBool::new(false);
+    match find_in_snapshot(
+        &snap,
+        &pat,
+        from,
+        forward,
+        match_case,
+        use_regex,
+        whole_word,
+        true,
+        &cancel,
+        &|_, _, _, _| {},
+    )? {
+        DocFindOutcome::Found { start, end } => Ok(Some(FindResult { start, end })),
+        _ => Ok(None),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -437,9 +460,132 @@ pub(crate) fn find_all_in_range(
     max_matches: usize,
     state: State,
 ) -> Result<Vec<FindResult>, String> {
-    with_doc(&state, |doc| {
-        doc.find_all_in_range(&pat, first_line, last_line, match_case, use_regex, whole_word, max_matches)
-    })?
+    let snap = with_doc(&state, |doc| doc.search_snapshot())?;
+    let cancel = AtomicBool::new(false);
+    find_all_in_range_snapshot(
+        &snap,
+        &pat,
+        first_line,
+        last_line,
+        match_case,
+        use_regex,
+        whole_word,
+        max_matches,
+        &cancel,
+    )
+    .map(|matches| {
+        matches
+            .into_iter()
+            .map(|(start, end)| FindResult { start, end })
+            .collect()
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn doc_find(
+    pat: String,
+    from: PosC,
+    forward: bool,
+    match_case: bool,
+    use_regex: bool,
+    whole_word: bool,
+    wrap_around: bool,
+    search_id: u32,
+    app: AppHandle,
+    state: State<'_>,
+    cancel: tauri::State<'_, DocFindCancel>,
+) -> Result<DocFindOutcome, String> {
+    let snap = with_doc(&state, |doc| doc.search_snapshot())?;
+    let flag = cancel.0.take_over(search_id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let emit_flag = Arc::clone(&flag);
+        let on_progress = |scanned_bytes, total_bytes, scanned_lines, total_lines| {
+            if app
+                .emit(
+                    EVENT_DOC_FIND_PROGRESS,
+                    DocFindProgress {
+                        search_id,
+                        scanned_bytes,
+                        total_bytes,
+                        scanned_lines,
+                        total_lines,
+                    },
+                )
+                .is_err()
+            {
+                emit_flag.store(true, Ordering::Relaxed);
+            }
+        };
+        find_in_snapshot(
+            &snap,
+            &pat,
+            from,
+            forward,
+            match_case,
+            use_regex,
+            whole_word,
+            wrap_around,
+            &flag,
+            &on_progress,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    cancel.0.clear(search_id);
+    result
+}
+
+pub(crate) fn doc_find_cancel(
+    search_id: u32,
+    cancel: tauri::State<'_, DocFindCancel>,
+) -> Result<(), String> {
+    cancel.0.cancel(search_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn doc_search_all(
+    pat: String,
+    match_case: bool,
+    use_regex: bool,
+    whole_word: bool,
+    max_matches: usize,
+    search_id: u32,
+    app: AppHandle,
+    state: State<'_>,
+    cancel: tauri::State<'_, DocSearchAllCancel>,
+) -> Result<DocSearchAllOutcome, String> {
+    let snap = with_doc(&state, |doc| doc.search_snapshot())?;
+    let flag = cancel.0.take_over(search_id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let emit_flag = Arc::clone(&flag);
+        let on_batch = |batch| {
+            if app.emit(EVENT_DOC_SEARCH_ALL_BATCH, batch).is_err() {
+                emit_flag.store(true, Ordering::Relaxed);
+            }
+        };
+        search_all_in_snapshot(
+            &snap,
+            &pat,
+            match_case,
+            use_regex,
+            whole_word,
+            max_matches,
+            search_id,
+            &flag,
+            &on_batch,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string());
+    cancel.0.clear(search_id);
+    result
+}
+
+pub(crate) fn doc_search_all_cancel(
+    search_id: u32,
+    cancel: tauri::State<'_, DocSearchAllCancel>,
+) -> Result<(), String> {
+    cancel.0.cancel(search_id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -661,5 +807,32 @@ mod tests {
     #[test]
     fn select_entry_progress_and_cancel_spec() {
         // AppHandle 依存のためユニットテスト単体では実行不可。仕様をコメントで記録する。
+    }
+
+    // Feature: 文書ロック非ブロック検索
+    // Scenario: 検索用のスナップショット取得後は Mutex<DocState> を保持せず、検索中も他操作がロック取得できる
+    // Given: 複数行の文書を保持する Mutex<Doc>
+    // When: ロックから search_snapshot を取得してロックを解放し、別スレッドで検索中に再度ロックを取得する
+    // Then: 検索完了を待たずにロック取得と読み取りが成功し、検索も正確な結果を返す
+    #[test]
+    fn search_snapshot_does_not_hold_doc_mutex() {
+        let mut initial = Doc::empty();
+        let text = (0..20_000).map(|i| format!("line {i} needle\n")).collect::<String>();
+        let _ = initial.edit(PosC { line: 0, col: 0 }, PosC { line: 0, col: 0 }, PosC { line: 0, col: 0 }, &text, false);
+        let doc = std::sync::Arc::new(std::sync::Mutex::new(initial));
+        let snap = {
+            let guard = doc.lock().unwrap();
+            guard.search_snapshot()
+        };
+        let cancel = AtomicBool::new(false);
+        let handle = std::thread::spawn(move || {
+            search_all_in_snapshot(&snap, "needle", true, false, false, 100, 1, &cancel, &|_| {})
+        });
+        // 検索中でも即座にロック取得できる
+        let line_count = doc.lock().unwrap().line_count();
+        assert!(line_count >= 20_000);
+        let outcome = handle.join().unwrap();
+        assert_eq!(outcome.hits.len(), 100);
+        assert!(outcome.truncated);
     }
 }

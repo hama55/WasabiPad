@@ -26,27 +26,27 @@ const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 static NEXT_INDEX_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug)]
-struct ChunkEntry {
-    start_byte: u64,
-    end_byte: u64,
-    orig_lines: u32,
+pub(crate) struct ChunkEntry {
+    pub(crate) start_byte: u64,
+    pub(crate) end_byte: u64,
+    pub(crate) orig_lines: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum IndexStatus {
+pub(crate) enum IndexStatus {
     Building,
     Complete,
     Failed(String),
 }
 
-struct IndexShared {
-    entries: Vec<ChunkEntry>,
-    indexed_bytes: u64,
-    indexed_orig_lines: usize,
-    bom_len: u64,
-    file_len: u64,
-    status: IndexStatus,
-    edit_line_delta: AtomicIsize,
+pub(crate) struct IndexShared {
+    pub(crate) entries: Vec<ChunkEntry>,
+    pub(crate) indexed_bytes: u64,
+    pub(crate) indexed_orig_lines: usize,
+    pub(crate) bom_len: u64,
+    pub(crate) file_len: u64,
+    pub(crate) status: IndexStatus,
+    pub(crate) edit_line_delta: AtomicIsize,
 }
 
 impl IndexShared {
@@ -296,6 +296,21 @@ impl BackgroundIndexer {
 
 type CacheEntry = (usize, usize, Arc<Vec<String>>);
 
+#[derive(Clone)]
+pub struct HugeSearchSnapshot {
+    pub(crate) file: Option<Arc<File>>,
+    pub(crate) shared: Arc<(Mutex<IndexShared>, Condvar)>,
+    pub(crate) index_cancelled: Arc<AtomicBool>,
+    pub(crate) enc: Encoding,
+    pub(crate) binary: bool,
+    pub(crate) expected_len: u64,
+    pub(crate) initial_start_lines: Vec<usize>,
+    pub(crate) initial_counts: Vec<u32>,
+    pub(crate) initial_entries: Vec<ChunkEntry>,
+    pub(crate) initial_total_lines: usize,
+    pub(crate) overlay: BTreeMap<usize, Arc<Vec<String>>>,
+}
+
 pub struct HugeBuf {
     file: Option<Arc<File>>,
     index_id: u64,
@@ -307,8 +322,8 @@ pub struct HugeBuf {
     pub orig_eol: Eol,
     binary: bool,
     chunks: RefCell<ChunkTable>,
-    overlay: BTreeMap<usize, Vec<String>>, // 編集済み chunk のみ実体化
-    cache: RefCell<Vec<CacheEntry>>,       // 未編集 chunk のデコードキャッシュ (LRU)
+    overlay: BTreeMap<usize, Arc<Vec<String>>>, // 編集済み chunk のみ実体化 (COW)
+    cache: RefCell<Vec<CacheEntry>>,            // 未編集 chunk のデコードキャッシュ (LRU)
 }
 
 impl Drop for HugeBuf {
@@ -318,7 +333,7 @@ impl Drop for HugeBuf {
     }
 }
 
-fn read_exact_at_or_eof(file: &File, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read_exact_at_or_eof(file: &File, offset: u64, len: usize) -> io::Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
     let mut read = 0usize;
     while read < len {
@@ -332,13 +347,13 @@ fn read_exact_at_or_eof(file: &File, offset: u64, len: usize) -> io::Result<Vec<
     Ok(buf)
 }
 
-fn find_utf16le_newlines(buf: &[u8]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn find_utf16le_newlines(buf: &[u8]) -> impl Iterator<Item = usize> + '_ {
     let even_len = buf.len() & !1;
     memchr::memchr_iter(b'\n', &buf[..even_len])
         .filter(move |&p| (p & 1) == 0 && buf[p + 1] == 0x00)
 }
 
-fn decode_bytes(enc: Encoding, mut b: &[u8]) -> String {
+pub(crate) fn decode_bytes(enc: Encoding, mut b: &[u8]) -> String {
     match enc {
         Encoding::Utf16Le => {
             if b.len() >= 2 && b[b.len() - 2] == b'\r' && b[b.len() - 1] == 0x00 {
@@ -734,8 +749,55 @@ impl HugeBuf {
         Ok(())
     }
 
+    pub(crate) fn ensure_background_indexer_started(&self) {
+        if let Some(indexer) = self.take_background_indexer() {
+            let _ = std::thread::Builder::new()
+                .name(format!("huge-index-{}", self.index_id))
+                .spawn(move || indexer.run(|_| true));
+        }
+    }
+
+    pub(crate) fn search_snapshot(&self) -> HugeSearchSnapshot {
+        self.ensure_background_indexer_started();
+        self.sync_index();
+        let (initial_start_lines, initial_counts, initial_entries, initial_total_lines) = {
+            let mut chunks = self.chunks.borrow_mut();
+            chunks.ensure_prefix();
+            let start_lines = chunks
+                .prefix
+                .iter()
+                .take(chunks.counts.len())
+                .map(|&v| v as usize)
+                .collect();
+            (
+                start_lines,
+                chunks.counts.clone(),
+                chunks.entries.clone(),
+                chunks.synced_total_lines,
+            )
+        };
+        let overlay = self
+            .overlay
+            .iter()
+            .map(|(&k, v)| (k, Arc::clone(v)))
+            .collect();
+        HugeSearchSnapshot {
+            file: self.file.clone(),
+            shared: self.shared.clone(),
+            index_cancelled: self.cancelled.clone(),
+            enc: self.enc,
+            binary: self.binary,
+            expected_len: self.expected_len,
+            initial_start_lines,
+            initial_counts,
+            initial_entries,
+            initial_total_lines,
+            overlay,
+        }
+    }
+
     pub fn overlay_lines(&self, c: usize) -> Option<&Vec<String>> {
-        self.overlay.get(&c)
+        self.overlay.get(&c).map(Arc::as_ref)
     }
 
     pub fn decode_chunk(&self, c: usize) -> Arc<Vec<String>> {
@@ -826,8 +888,8 @@ impl HugeBuf {
 
     fn materialize(&mut self, c: usize) {
         if !self.overlay.contains_key(&c) {
-            let v: Vec<String> = (*self.decode_chunk(c)).clone();
-            self.overlay.insert(c, v);
+            let arc = self.decode_chunk(c);
+            self.overlay.insert(c, arc);
             self.cache.borrow_mut().retain(|(k, _, _)| *k != c);
         }
     }
@@ -841,7 +903,7 @@ impl HugeBuf {
         let line = pos.line.min(total - 1);
         let (c, j) = self.chunks.borrow_mut().locate(line);
         self.materialize(c);
-        let Some(lines) = self.overlay.get_mut(&c) else {
+        let Some(lines) = self.overlay.get_mut(&c).map(Arc::make_mut) else {
             return Pos { line, col: 0 };
         };
         if lines.is_empty() {
@@ -902,7 +964,7 @@ impl HugeBuf {
         let (c2, j2) = self.chunks.borrow_mut().locate(e_line);
         if c1 == c2 {
             self.materialize(c1);
-            let Some(lines) = self.overlay.get_mut(&c1) else {
+            let Some(lines) = self.overlay.get_mut(&c1).map(Arc::make_mut) else {
                 return String::new();
             };
             if lines.is_empty() {
@@ -984,7 +1046,7 @@ impl HugeBuf {
                 l2[j2][e_col..].to_string()
             };
             {
-                let Some(l1) = self.overlay.get_mut(&c1) else {
+                let Some(l1) = self.overlay.get_mut(&c1).map(Arc::make_mut) else {
                     return String::new();
                 };
                 if j1 >= l1.len() {
@@ -995,7 +1057,7 @@ impl HugeBuf {
                 l1[j1].push_str(&tail);
             }
             {
-                if let Some(l2) = self.overlay.get_mut(&c2) {
+                if let Some(l2) = self.overlay.get_mut(&c2).map(Arc::make_mut) {
                     let drain_end = j2.min(l2.len().saturating_sub(1));
                     l2.drain(..=drain_end);
                 }
@@ -1006,7 +1068,7 @@ impl HugeBuf {
                 chunks.counts[c1] = (j1 + 1) as u32;
                 chunks.counts[c2] = chunks.counts[c2].saturating_sub((j2 + 1) as u32);
                 for mid in c1 + 1..c2 {
-                    self.overlay.insert(mid, Vec::new());
+                    self.overlay.insert(mid, Arc::new(Vec::new()));
                     chunks.counts[mid] = 0;
                 }
                 chunks.synced_total_lines = chunks.synced_total_lines.saturating_sub(removed_lines);

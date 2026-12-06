@@ -110,7 +110,25 @@ pub(crate) fn find_all_in_range(
     Ok(matches)
 }
 
-fn line_equals(line: &str, seg: &str, match_case: bool) -> bool {
+pub(crate) fn byte_col_to_char_col(line: &str, byte_col: usize) -> usize {
+    if line.is_ascii() {
+        return byte_col.min(line.len());
+    }
+    let end = line.floor_char_boundary(byte_col.min(line.len()));
+    line[..end].chars().count()
+}
+
+pub(crate) fn char_col_to_byte_col(line: &str, char_col: usize) -> usize {
+    if line.is_ascii() {
+        return char_col.min(line.len());
+    }
+    line.char_indices()
+        .nth(char_col)
+        .map(|(i, _)| i)
+        .unwrap_or_else(|| line.len())
+}
+
+pub(crate) fn line_equals(line: &str, seg: &str, match_case: bool) -> bool {
     if match_case {
         line == seg
     } else if line.is_ascii() && seg.is_ascii() {
@@ -120,7 +138,7 @@ fn line_equals(line: &str, seg: &str, match_case: bool) -> bool {
     }
 }
 
-fn suffix_match_start(line: &str, seg: &str, match_case: bool) -> Option<usize> {
+pub(crate) fn suffix_match_start(line: &str, seg: &str, match_case: bool) -> Option<usize> {
     if seg.is_empty() {
         return Some(line.len());
     }
@@ -149,7 +167,7 @@ fn suffix_match_start(line: &str, seg: &str, match_case: bool) -> Option<usize> 
     None
 }
 
-fn prefix_match_end(line: &str, seg: &str, match_case: bool) -> Option<usize> {
+pub(crate) fn prefix_match_end(line: &str, seg: &str, match_case: bool) -> Option<usize> {
     if seg.is_empty() {
         return Some(0);
     }
@@ -199,6 +217,7 @@ fn multiline_match_at(buf: &TextBuffer, segs: &[&str], l: usize, match_case: boo
 }
 
 // ---- 後方検索 (前へ / Shift+Enter): 対話的な利用頻度が低いため従来通り単発フルスキャン ----
+#[cfg(test)]
 pub(crate) fn find_backward(
     buf: &TextBuffer,
     pat: &str,
@@ -244,6 +263,7 @@ pub(crate) fn find_backward(
     None
 }
 
+#[cfg(test)]
 fn multiline_backward(
     buf: &TextBuffer,
     segs: &[&str],

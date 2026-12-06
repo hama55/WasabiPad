@@ -7,6 +7,11 @@ import type { EditManyResult } from "./generated/EditManyResult";
 import type { EditResult } from "./generated/EditResult";
 import type { BmNode } from "./generated/BmNode";
 import type { DocInfo } from "./generated/DocInfo";
+import type { DocFindOutcome } from "./generated/DocFindOutcome";
+import type { DocFindProgress } from "./generated/DocFindProgress";
+import type { DocSearchAllBatch } from "./generated/DocSearchAllBatch";
+import type { DocSearchAllOutcome } from "./generated/DocSearchAllOutcome";
+import type { DocSearchHit } from "./generated/DocSearchHit";
 import type { DocumentIndexProgress } from "./generated/DocumentIndexProgress";
 import type { Encoding } from "./generated/Encoding";
 import type { Eol } from "./generated/Eol";
@@ -79,6 +84,11 @@ export type {
   EditResult,
   BmNode,
   DocInfo,
+  DocFindOutcome,
+  DocFindProgress,
+  DocSearchAllBatch,
+  DocSearchAllOutcome,
+  DocSearchHit,
   DocumentIndexProgress,
   Encoding,
   Eol,
@@ -203,6 +213,10 @@ export const onDocumentLoadProgress = (handler: (progress: DocumentLoadProgress)
   listen<DocumentLoadProgress>(EVENT_NAMES.documentLoadProgress, (event) => handler(event.payload));
 export const onDocumentIndexProgress = (handler: (progress: DocumentIndexProgress) => void) =>
   listen<DocumentIndexProgress>(EVENT_NAMES.documentIndexProgress, (event) => handler(event.payload));
+export const onDocFindProgress = (handler: (progress: DocFindProgress) => void) =>
+  listen<DocFindProgress>(EVENT_NAMES.docFindProgress, (event) => handler(event.payload));
+export const onDocSearchAllBatch = (handler: (batch: DocSearchAllBatch) => void) =>
+  listen<DocSearchAllBatch>(EVENT_NAMES.docSearchAllBatch, (event) => handler(event.payload));
 
 // 進行中の検索を打ち切る (無制限指定で走り出した検索から抜ける手段)
 export const workspaceSearchCancel = (searchId: number) =>
@@ -322,6 +336,48 @@ export const findStep = (
   wholeWord = false,
 ) => invoke<FindOutcome>(IPC_COMMANDS.findStep, { pat, from, matchCase, cursor: cursor ?? null, budget, useRegex, wholeWord });
 
+export const docFind = (
+  pat: string,
+  from: Pos,
+  forward: boolean,
+  matchCase: boolean,
+  useRegex = false,
+  wholeWord = false,
+  wrapAround = true,
+  searchId = 0,
+) => invoke<DocFindOutcome>(IPC_COMMANDS.docFind, {
+  pat,
+  from,
+  forward,
+  matchCase,
+  useRegex,
+  wholeWord,
+  wrapAround,
+  searchId,
+});
+
+export const docFindCancel = (searchId: number) =>
+  invoke<void>(IPC_COMMANDS.docFindCancel, { searchId });
+
+export const docSearchAll = (
+  pat: string,
+  matchCase: boolean,
+  useRegex = false,
+  wholeWord = false,
+  maxMatches = 10_000,
+  searchId = 0,
+) => invoke<DocSearchAllOutcome>(IPC_COMMANDS.docSearchAll, {
+  pat,
+  matchCase,
+  useRegex,
+  wholeWord,
+  maxMatches,
+  searchId,
+});
+
+export const docSearchAllCancel = (searchId: number) =>
+  invoke<void>(IPC_COMMANDS.docSearchAllCancel, { searchId });
+
 // 1回で最大 budget 件だけ置換する。done=false の間は呼び出し側でループする
 // (再開状態は backend の Doc が保持するため、追加の引数は不要)。
 export const replaceAllChunk = (pat: string, rep: string, matchCase: boolean, budget: number, useRegex = false, wholeWord = false) =>
@@ -376,6 +432,10 @@ export interface DocumentClient {
   find: typeof find;
   findAllInRange: typeof findAllInRange;
   findStep: typeof findStep;
+  docFind?: typeof docFind;
+  docFindCancel?: typeof docFindCancel;
+  docSearchAll?: typeof docSearchAll;
+  docSearchAllCancel?: typeof docSearchAllCancel;
   replaceAllChunk: typeof replaceAllChunk;
   replaceAllCancel: typeof replaceAllCancel;
 }
@@ -391,6 +451,10 @@ export const documentClient: DocumentClient = {
   find,
   findAllInRange,
   findStep,
+  docFind,
+  docFindCancel,
+  docSearchAll,
+  docSearchAllCancel,
   replaceAllChunk,
   replaceAllCancel,
 };

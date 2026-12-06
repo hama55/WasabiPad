@@ -26,10 +26,10 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use viewer::{FindShortcutGuard, ViewerStore};
 use wasabipad_core::{
-    self, read_sqlite_preview as read_sqlite_preview_core, BookmarkNode, Doc, DocInfo,
-    EditManyItem, EditManyResult, EditResult, EncodingId, Eol, ExternalCheck, ExternalMergePreview,
-    FindCursor, FindOutcome, FindResult, FolderEntry, MarkdownFenceState, OfficeExcelSheetChunk,
-    OfficePreview, OpenAs, PosC, PreviewCache,
+    self, read_sqlite_preview as read_sqlite_preview_core, BookmarkNode, Doc, DocFindOutcome,
+    DocInfo, DocSearchAllOutcome, EditManyItem, EditManyResult, EditResult, EncodingId, Eol,
+    ExternalCheck, ExternalMergePreview, FindCursor, FindOutcome, FindResult, FolderEntry,
+    MarkdownFenceState, OfficeExcelSheetChunk, OfficePreview, OpenAs, PosC, PreviewCache,
     ReplaceChunkResult, SaveOutcome, SearchOptions, SqlitePreview, WorkspaceSearchOutcome,
     EVENT_DOCUMENT_INDEX_PROGRESS, EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST,
     EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
@@ -133,6 +133,7 @@ async fn open_path(
     app: AppHandle,
 ) -> Result<DocInfo, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(&app);
     let generation = app.state::<DocumentOpenGeneration>().advance();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
@@ -162,6 +163,7 @@ fn new_doc(
     generation: tauri::State<'_, DocumentOpenGeneration>,
 ) -> Result<(), String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(window.app_handle());
     generation.advance();
     document::new_doc(state)
 }
@@ -173,6 +175,7 @@ fn close_doc(
     generation: tauri::State<'_, DocumentOpenGeneration>,
 ) -> Result<(), String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(window.app_handle());
     generation.advance();
     document::close_doc(state)
 }
@@ -229,6 +232,7 @@ async fn select_entry(
     app: AppHandle,
 ) -> Result<DocInfo, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(&app);
     let generation = app.state::<DocumentOpenGeneration>().advance();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
@@ -1162,6 +1166,7 @@ fn edit(
     state: State,
 ) -> Result<EditResult, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(window.app_handle());
     document::edit(start, end, caret_before, text, coalesce, state)
 }
 
@@ -1174,18 +1179,21 @@ fn edit_many(
     state: State,
 ) -> Result<EditManyResult, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(window.app_handle());
     document::edit_many(edits, caret_before, primary_index, state)
 }
 
 #[tauri::command]
 fn undo(window: tauri::WebviewWindow, state: State) -> Result<Option<EditResult>, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(window.app_handle());
     document::undo(state)
 }
 
 #[tauri::command]
 fn redo(window: tauri::WebviewWindow, state: State) -> Result<Option<EditResult>, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(window.app_handle());
     document::redo(state)
 }
 
@@ -1265,6 +1273,88 @@ async fn find_step(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
+async fn doc_find(
+    pat: String,
+    from: PosC,
+    forward: bool,
+    match_case: bool,
+    use_regex: bool,
+    whole_word: bool,
+    wrap_around: bool,
+    search_id: u32,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_>,
+    cancel: tauri::State<'_, search::DocFindCancel>,
+) -> Result<DocFindOutcome, String> {
+    access::require_main_window(&window)?;
+    document::doc_find(
+        pat,
+        from,
+        forward,
+        match_case,
+        use_regex,
+        whole_word,
+        wrap_around,
+        search_id,
+        app,
+        state,
+        cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+fn doc_find_cancel(
+    search_id: u32,
+    window: tauri::WebviewWindow,
+    cancel: tauri::State<'_, search::DocFindCancel>,
+) -> Result<(), String> {
+    access::require_main_window(&window)?;
+    document::doc_find_cancel(search_id, cancel)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn doc_search_all(
+    pat: String,
+    match_case: bool,
+    use_regex: bool,
+    whole_word: bool,
+    max_matches: usize,
+    search_id: u32,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_>,
+    cancel: tauri::State<'_, search::DocSearchAllCancel>,
+) -> Result<DocSearchAllOutcome, String> {
+    access::require_main_window(&window)?;
+    document::doc_search_all(
+        pat,
+        match_case,
+        use_regex,
+        whole_word,
+        max_matches,
+        search_id,
+        app,
+        state,
+        cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+fn doc_search_all_cancel(
+    search_id: u32,
+    window: tauri::WebviewWindow,
+    cancel: tauri::State<'_, search::DocSearchAllCancel>,
+) -> Result<(), String> {
+    access::require_main_window(&window)?;
+    document::doc_search_all_cancel(search_id, cancel)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn replace_all_chunk(
     pat: String,
     rep: String,
@@ -1276,6 +1366,7 @@ async fn replace_all_chunk(
     app: AppHandle,
 ) -> Result<ReplaceChunkResult, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
         document::replace_all_chunk(pat, rep, match_case, budget, use_regex, whole_word, state)
@@ -1332,6 +1423,7 @@ async fn poll_external(
 #[tauri::command]
 async fn reload_from_disk(window: tauri::WebviewWindow, app: AppHandle) -> Result<DocInfo, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
         document::reload_from_disk(state, &app)
@@ -1439,6 +1531,7 @@ async fn reload_with_encoding(
     app: AppHandle,
 ) -> Result<DocInfo, String> {
     access::require_main_window(&window)?;
+    search::cancel_active_doc_searches(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
         document::reload_with_encoding(enc, state, &app)
@@ -2173,7 +2266,9 @@ fn main() {
             });
         })
         .manage(FindShortcutGuard::default())
-        .manage(search::SearchCancel(Mutex::new(None)))
+        .manage(search::SearchCancel::default())
+        .manage(search::DocFindCancel::default())
+        .manage(search::DocSearchAllCancel::default())
         .manage(instance_server)
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -2263,6 +2358,10 @@ fn main() {
             find,
             find_all_in_range,
             find_step,
+            doc_find,
+            doc_find_cancel,
+            doc_search_all,
+            doc_search_all_cancel,
             replace_all_chunk,
             replace_all_cancel,
             save_file,

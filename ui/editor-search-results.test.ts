@@ -102,4 +102,69 @@ describe("Feature: エディタ検索結果パネル", () => {
     panel.close();
     expect(root.hidden).toBe(true);
   });
+
+  // Feature: 巨大ファイル全て検索パネルのストリーミング表示
+  // Scenario: バッチ途中経過の即時表示、完了時の確定反映、中止ボタン、および preview 付きヒットでの line() 呼び出し回避
+  // Given: searchAll と cancelSearch を持つ EditorSearchResults
+  // When: 検索実行中に DocSearchAllBatch を受信し、その後 DocSearchAllOutcome を完了させる
+  // Then: バッチ受信時点で即座に仮件数と preview を line() IPC なしで描画し、完了後は確定結果で上書きされる
+  it("Scenario: ストリーミングバッチ表示と preview 同期描画および中止ボタン動作", async () => {
+    let resolveSearch!: (outcome: {
+      search_id: number;
+      hits: Array<{ start: { line: number; col: number }; end: { line: number; col: number }; preview: string; highlight: [number, number] }>;
+      total_found: number;
+      truncated: boolean;
+      cancelled: boolean;
+      pattern_error: string | null;
+      scanned_bytes: number;
+      total_bytes: number;
+    }) => void;
+    const lineSpy = vi.fn().mockResolvedValue("should-not-be-called");
+    const cancelSpy = vi.fn();
+    const searchAll = vi.fn().mockImplementation(() => new Promise(resolve => { resolveSearch = resolve; }));
+    const panel = new EditorSearchResults({
+      search: async () => [],
+      searchAll,
+      cancelSearch: cancelSpy,
+      line: lineSpy,
+      select: vi.fn(),
+    });
+    panel.open(query);
+    await vi.waitFor(() => expect(searchAll).toHaveBeenCalledOnce());
+    const searchId = searchAll.mock.calls[0][1] as number;
+    const stopBtn = document.querySelector<HTMLButtonElement>(".editor-search-results-stop")!;
+    expect(stopBtn.hidden).toBe(false);
+
+    panel.acceptBatch({
+      search_id: searchId,
+      hits: [{ start: { line: 10, col: 4 }, end: { line: 10, col: 7 }, preview: "abc foo def", highlight: [4, 3] }],
+      total_found: 1,
+      scanned_bytes: 500,
+      total_bytes: 1000,
+    });
+    await vi.waitFor(() => expect(document.querySelector(".editor-search-results-status")!.textContent).toBe("検索中… 1件 (50%)"));
+    expect(document.querySelector(".editor-search-result mark")!.textContent).toBe("foo");
+    expect(lineSpy).not.toHaveBeenCalled();
+
+    stopBtn.click();
+    expect(cancelSpy).toHaveBeenCalledWith(searchId);
+
+    resolveSearch({
+      search_id: searchId,
+      hits: [
+        { start: { line: 10, col: 4 }, end: { line: 10, col: 7 }, preview: "abc foo def", highlight: [4, 3] },
+        { start: { line: 20, col: 0 }, end: { line: 20, col: 3 }, preview: "foo bar", highlight: [0, 3] },
+      ],
+      total_found: 2,
+      truncated: false,
+      cancelled: true,
+      pattern_error: null,
+      scanned_bytes: 500,
+      total_bytes: 1000,
+    });
+    await vi.waitFor(() => expect(document.querySelector(".editor-search-results-status")!.textContent).toBe("2件 (検索を中止)"));
+    expect(stopBtn.hidden).toBe(true);
+    expect(lineSpy).not.toHaveBeenCalled();
+    panel.close();
+  });
 });

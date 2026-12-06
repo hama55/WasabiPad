@@ -3302,6 +3302,10 @@ impl Doc {
     }
 
     // 後方検索(前へ)は単発フルスキャン。前方検索(次へ)はチャンク分割エンジンで
+    pub fn search_snapshot(&self) -> crate::buffer::TextSnapshot {
+        self.buf.search_snapshot()
+    }
+
     // 1回で完了させた結果を返す (テスト/小ファイル向けの簡易 API)。
     pub fn find(
         &self,
@@ -3317,12 +3321,25 @@ impl Doc {
         &self, pat: &str, from: PosC, forward: bool,
         match_case: bool, use_regex: bool, whole_word: bool,
     ) -> Result<Option<FindResult>, String> {
-        if use_regex || whole_word { crate::search::build_matcher(pat, match_case, use_regex, whole_word)?; }
-        let start = self.to_byte(from);
-        Ok(search_replace::find(&self.buf, pat, start, forward, match_case, use_regex, whole_word).map(|(s, e)| FindResult {
-            start: self.to_char(s),
-            end: self.to_char(e),
-        }))
+        let snap = self.buf.search_snapshot();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        match crate::huge_search::find_in_snapshot(
+            &snap,
+            pat,
+            from,
+            forward,
+            match_case,
+            use_regex,
+            whole_word,
+            true,
+            &cancel,
+            &|_, _, _, _| {},
+        )? {
+            crate::document_types::DocFindOutcome::Found { start, end } => {
+                Ok(Some(FindResult { start, end }))
+            }
+            _ => Ok(None),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3336,8 +3353,10 @@ impl Doc {
         whole_word: bool,
         max_matches: usize,
     ) -> Result<Vec<FindResult>, String> {
-        crate::search::find_all_in_range(
-            &self.buf,
+        let snap = self.buf.search_snapshot();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        crate::huge_search::find_all_in_range_snapshot(
+            &snap,
             pat,
             first_line,
             last_line,
@@ -3345,11 +3364,14 @@ impl Doc {
             use_regex,
             whole_word,
             max_matches,
+            &cancel,
         )
-            .map(|matches| matches.into_iter().map(|(start, end)| FindResult {
-                start: self.to_char(start),
-                end: self.to_char(end),
-            }).collect())
+        .map(|matches| {
+            matches
+                .into_iter()
+                .map(|(start, end)| FindResult { start, end })
+                .collect()
+        })
     }
 
     // チャンク分割前方検索: 1回の呼び出しで最大 budget 行だけ走査する。

@@ -200,6 +200,8 @@ const documentLoadListener = createAsyncUnlisten();
 const externalWindowListener = createAsyncUnlisten();
 const dragDropListener = createAsyncUnlisten();
 const viewerFindListener = createAsyncUnlisten();
+const docFindProgressListener = createAsyncUnlisten();
+const docSearchAllBatchListener = createAsyncUnlisten();
 let layoutRuntime: WindowLayoutRuntime | null = null;
 
 function setLoading(active: boolean, message = "読み込み中…") {
@@ -1576,6 +1578,18 @@ void api.onDocumentIndexProgress((progress) => {
 })
   .catch((error) => reportBackgroundError("インデックス進捗の受信を開始できませんでした", error));
 
+void api.onDocFindProgress((progress) => {
+  editor.acceptFindProgress(progress);
+})
+  .then((unlisten) => docFindProgressListener.set(unlisten))
+  .catch((error) => reportBackgroundError("検索進捗の受信を開始できませんでした", error));
+
+void api.onDocSearchAllBatch((batch) => {
+  editor.acceptSearchAllBatch(batch);
+})
+  .then((unlisten) => docSearchAllBatchListener.set(unlisten))
+  .catch((error) => reportBackgroundError("全て検索結果の受信を開始できませんでした", error));
+
 async function openInNewTab(relPath: string, goto?: api.Pos): Promise<boolean> {
   const root = doc.current.folderRoot;
   if (!root) return false;
@@ -1707,6 +1721,8 @@ window.addEventListener("beforeunload", () => {
   externalWindowListener.dispose();
   dragDropListener.dispose();
   viewerFindListener.dispose();
+  docFindProgressListener.dispose();
+  docSearchAllBatchListener.dispose();
   layoutRuntime?.dispose();
   layoutRuntime = null;
   windowChrome.dispose();

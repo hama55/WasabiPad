@@ -1,6 +1,8 @@
 use crate::buffer::{Pos, TextBuffer};
 use crate::document_types::FindCursor;
-use crate::search::{build_matcher, find_backward, find_chunk, find_chunk_with_matcher, ChunkStep};
+#[cfg(test)]
+use crate::search::find_backward;
+use crate::search::{build_matcher, find_chunk, find_chunk_with_matcher, ChunkStep};
 use crate::undo::{Edit, UndoEntry, UndoStack};
 use crate::document_assets::image_references_in_lines;
 use grep_regex::RegexMatcher;
@@ -57,6 +59,7 @@ impl ReplaceProgress {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn find(
     buf: &TextBuffer,
     pat: &str,

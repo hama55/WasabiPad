@@ -1,8 +1,9 @@
 // テキストバッファ: 通常は行単位 Vec<String>、巨大ファイルは seek_read ベース (hugebuf)。
 // 内部 UTF-8、\r は持たない。
-use crate::hugebuf::{BackgroundIndexer, HugeBuf};
+use crate::hugebuf::{BackgroundIndexer, HugeBuf, HugeSearchSnapshot};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub struct Pos {
@@ -10,8 +11,14 @@ pub struct Pos {
     pub col: usize, // 行内 UTF-8 バイトオフセット (char 境界)
 }
 
+#[derive(Clone)]
+pub enum TextSnapshot {
+    Small(Arc<Vec<String>>),
+    Huge(HugeSearchSnapshot),
+}
+
 pub enum Store {
-    Small(Vec<String>),
+    Small(Arc<Vec<String>>),
     Huge(Box<HugeBuf>),
 }
 
@@ -22,7 +29,7 @@ pub struct TextBuffer {
 
 impl TextBuffer {
     pub fn new() -> Self {
-        TextBuffer { store: Store::Small(vec![String::new()]), image_tag_lines: BTreeSet::new() }
+        TextBuffer { store: Store::Small(Arc::new(vec![String::new()])), image_tag_lines: BTreeSet::new() }
     }
 
     pub fn from_text(text: &str) -> Self {
@@ -34,7 +41,7 @@ impl TextBuffer {
             lines.push(String::new());
         }
         let image_tag_lines = lines.iter().enumerate().filter_map(|(i, line)| Self::has_image_tag(line).then_some(i)).collect();
-        TextBuffer { store: Store::Small(lines), image_tag_lines }
+        TextBuffer { store: Store::Small(Arc::new(lines)), image_tag_lines }
     }
 
     pub fn from_huge(h: HugeBuf) -> Self {
@@ -87,6 +94,13 @@ impl TextBuffer {
 
     pub fn is_huge(&self) -> bool {
         matches!(self.store, Store::Huge(_))
+    }
+
+    pub fn search_snapshot(&self) -> TextSnapshot {
+        match &self.store {
+            Store::Small(lines) => TextSnapshot::Small(Arc::clone(lines)),
+            Store::Huge(h) => TextSnapshot::Huge(h.search_snapshot()),
+        }
     }
 
     pub(crate) fn has_backing_file(&self) -> bool {
@@ -165,6 +179,7 @@ impl TextBuffer {
         }
     }
 
+    #[cfg(test)]
     pub fn line_len(&self, i: usize) -> usize {
         match &self.store {
             Store::Small(lines) => lines[i].len(),
@@ -176,7 +191,7 @@ impl TextBuffer {
     #[cfg(test)]
     pub fn small_lines(&self) -> Option<&Vec<String>> {
         match &self.store {
-            Store::Small(lines) => Some(lines),
+            Store::Small(lines) => Some(lines.as_ref()),
             Store::Huge(_) => None,
         }
     }
@@ -191,6 +206,7 @@ impl TextBuffer {
     fn insert_inner(&mut self, pos: Pos, text: &str) -> Pos {
         match &mut self.store {
             Store::Small(lines) => {
+                let lines = Arc::make_mut(lines);
                 if !text.contains('\n') {
                     lines[pos.line].insert_str(pos.col, text);
                     return Pos { line: pos.line, col: pos.col + text.len() };
@@ -222,6 +238,7 @@ impl TextBuffer {
     fn delete_inner(&mut self, start: Pos, end: Pos) -> String {
         match &mut self.store {
             Store::Small(lines) => {
+                let lines = Arc::make_mut(lines);
                 if start.line == end.line {
                     return lines[start.line].drain(start.col..end.col).collect();
                 }
