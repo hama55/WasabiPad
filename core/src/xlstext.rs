@@ -175,7 +175,7 @@ fn parse_cfb(data: &[u8]) -> Option<Cfb<'_>> {
             break;
         }
     }
-    for e in dir_bytes.chunks_exact(128) {
+    for e in dir_bytes.as_chunks::<128>().0 {
         let nlen = u16le(e, 64)? as usize;
         if !(2..=64).contains(&nlen) {
             cfb.dir.push((String::new(), 0, 0));

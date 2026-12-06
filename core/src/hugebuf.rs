@@ -1208,9 +1208,9 @@ impl HugeBuf {
                 let mut chunks = self.chunks.borrow_mut();
                 chunks.counts[c1] = (j1 + 1) as u32;
                 chunks.counts[c2] = chunks.counts[c2].saturating_sub((j2 + 1) as u32);
-                for mid in c1 + 1..c2 {
+                for (mid, count) in chunks.counts.iter_mut().enumerate().take(c2).skip(c1 + 1) {
                     self.overlay.insert(mid, Arc::new(Vec::new()));
-                    chunks.counts[mid] = 0;
+                    *count = 0;
                 }
                 chunks.synced_total_lines = chunks.synced_total_lines.saturating_sub(removed_lines);
                 chunks.prefix_valid = false;

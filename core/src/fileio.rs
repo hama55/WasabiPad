@@ -186,7 +186,7 @@ pub(crate) fn is_binary_for_encoding(bytes: &[u8], enc: Encoding) -> bool {
             if !body.len().is_multiple_of(2) {
                 return true;
             }
-            if body.chunks_exact(2).any(|unit| unit == [0x00, 0x00]) {
+            if body.as_chunks::<2>().0.contains(&[0x00, 0x00]) {
                 return true;
             }
             let (_, _, had_errors) = encoding_rs::UTF_16LE.decode(body);
@@ -258,7 +258,7 @@ pub(crate) fn is_binary_sample(sample: &[u8], file_len: u64, enc: Encoding) -> b
                 }
             }
             let check = &body[..even_len];
-            if check.chunks_exact(2).any(|unit| unit == [0x00, 0x00]) {
+            if check.as_chunks::<2>().0.contains(&[0x00, 0x00]) {
                 return true;
             }
             let (_, had_errors) = encoding_rs::UTF_16LE.decode_without_bom_handling(check);

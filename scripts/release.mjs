@@ -8,7 +8,12 @@ const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
 function defaultRun(command, args) {
   // Windowsの.cmdだけshellが必要。gitまでshellへ渡すと、空白を含むcommit/tag messageが分割される。
-  execFileSync(command, args, { cwd: root, stdio: "inherit", shell: command === npm });
+  execFileSync(command, args, {
+    cwd: root,
+    stdio: "inherit",
+    shell: command === npm,
+    env: { ...process.env, GIT_PAGER: "cat" },
+  });
 }
 
 function defaultOutput(command, args) {

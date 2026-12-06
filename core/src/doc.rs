@@ -720,7 +720,9 @@ fn detected_avif(bytes: &[u8]) -> bool {
     }
     let end = declared.min(bytes.len());
     bytes[8..end]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|brand| brand == b"avif" || brand == b"avis")
 }
 
