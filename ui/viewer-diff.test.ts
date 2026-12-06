@@ -1,0 +1,233 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextDiffResult } from "./api";
+import {
+  createDiffPreviewController,
+  pairSideBySideRows,
+  resetDiffPreviewViewState,
+  type DiffPreviewPorts,
+} from "./viewer-diff";
+
+function sampleResult(overrides: Partial<TextDiffResult> = {}): TextDiffResult {
+  return {
+    status: "ok",
+    message: null,
+    addedLines: 2,
+    removedLines: 1,
+    changeCount: 2,
+    fallback: false,
+    hunks: [
+      {
+        leftStart: 1,
+        leftCount: 3,
+        rightStart: 1,
+        rightCount: 4,
+        rows: [
+          { kind: "context", leftLine: 1, rightLine: 1, text: "alpha", changeGroup: null },
+          { kind: "removed", leftLine: 2, rightLine: null, text: "old-beta", changeGroup: 0 },
+          { kind: "added", leftLine: null, rightLine: 2, text: "new-beta", changeGroup: 0 },
+          { kind: "added", leftLine: null, rightLine: 3, text: "extra-line", changeGroup: 1 },
+          { kind: "context", leftLine: 3, rightLine: 4, text: "gamma", changeGroup: null },
+        ],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("viewer-diff", () => {
+  let contentEl: HTMLDivElement;
+  let summaryEl: HTMLSpanElement;
+
+  beforeEach(() => {
+    resetDiffPreviewViewState();
+    contentEl = document.createElement("div");
+    summaryEl = document.createElement("span");
+  });
+
+  // Feature: 差分プレビューの比較先選択と Unified / Side by Side 切替
+  // Scenario: 比較先ファイルを選ぶと既定の Unified 表示で差分が描画され、Side by Side に切り替えられる
+  // Given: 比較先ファイル未選択の差分プレビューが開いている
+  // When: ファイル選択ボタンで比較先を選び、その後 Side by Side ボタンをクリックする
+  // Then: Unified でサマリーと行番号が表示され、Side by Side へ切り替えると左右2列ペアで描画される
+  it("Scenario: 比較先選択後に Unified と Side by Side を切り替えられる", async () => {
+    const ports: DiffPreviewPorts = {
+      pickTargetFile: vi.fn().mockResolvedValue("C:\\work\\base.txt"),
+      computeDiff: vi.fn().mockResolvedValue(sampleResult()),
+    };
+    createDiffPreviewController(contentEl, summaryEl, ports, {
+      docText: "alpha\nnew-beta\nextra-line\ngamma\n",
+      docLabel: "current.txt",
+      defaultDir: "C:\\work",
+    });
+
+    expect(contentEl.textContent).toContain("比較先ファイルを選択してください");
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="pick"]')!.click();
+    await vi.waitFor(() => {
+      expect(contentEl.querySelector(".diff-table.is-unified")).not.toBeNull();
+    });
+
+    expect(ports.computeDiff).toHaveBeenCalledWith(
+      "alpha\nnew-beta\nextra-line\ngamma\n",
+      "C:\\work\\base.txt",
+      false,
+      false,
+    );
+    expect(summaryEl.textContent).toBe("+2 -1 (2箇所)");
+    expect(contentEl.querySelector(".diff-target-name")?.textContent).toBe("base.txt");
+    expect(contentEl.querySelector(".diff-columns-bar")?.textContent).toContain("左(-): base.txt");
+    expect(contentEl.querySelector(".diff-columns-bar")?.textContent).toContain("右(+): current.txt");
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="layout-sbs"]')!.click();
+    expect(contentEl.querySelector(".diff-table.is-sbs")).not.toBeNull();
+    expect(contentEl.querySelectorAll(".diff-sbs-row").length).toBe(4);
+  });
+
+  // Feature: 差分プレビューの編集追従・左右入替・全文切替・クリア
+  // Scenario: 本文更新・左右入替・全文切替で再比較され、クリアで未選択に戻る
+  // Given: 比較先ファイルが選択された差分プレビューがある
+  // When: updateText、左右入替、全文トグル、クリアを順に実行する
+  // Then: 各操作で適切なパラメータで computeDiff が呼ばれ、クリア後に未選択状態へ戻る
+  it("Scenario: 本文更新・左右入替・全文切替・クリアが仕様どおりに動作する", async () => {
+    const ports: DiffPreviewPorts = {
+      pickTargetFile: vi.fn().mockResolvedValue("C:\\work\\base.txt"),
+      computeDiff: vi.fn().mockResolvedValue(sampleResult()),
+    };
+    const controller = createDiffPreviewController(contentEl, summaryEl, ports, {
+      docText: "v1",
+      docLabel: "doc.txt",
+      defaultDir: null,
+    });
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="pick"]')!.click();
+    await vi.waitFor(() => expect(ports.computeDiff).toHaveBeenCalledTimes(1));
+
+    controller.updateText("v2");
+    await vi.waitFor(() => expect(ports.computeDiff).toHaveBeenCalledTimes(2));
+    expect(ports.computeDiff).toHaveBeenLastCalledWith("v2", "C:\\work\\base.txt", false, false);
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="swap"]')!.click();
+    await vi.waitFor(() => expect(ports.computeDiff).toHaveBeenCalledTimes(3));
+    expect(ports.computeDiff).toHaveBeenLastCalledWith("v2", "C:\\work\\base.txt", false, true);
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="toggle-context"]')!.click();
+    await vi.waitFor(() => expect(ports.computeDiff).toHaveBeenCalledTimes(4));
+    expect(ports.computeDiff).toHaveBeenLastCalledWith("v2", "C:\\work\\base.txt", true, true);
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="clear"]')!.click();
+    expect(contentEl.textContent).toContain("比較先ファイルを選択してください");
+    expect(summaryEl.textContent).toBe("");
+  });
+
+  // Feature: 差分プレビューの差分ジャンプとエラー・フォールバック表示
+  // Scenario: 次へ/前へボタンで変更ブロック間を循環移動し、非テキストやフォールバック時は案内を表示する
+  // Given: 2箇所の変更ブロックとフォールバックフラグを含む差分結果がある
+  // When: 次へ・前へボタンを押し、その後 NotText 結果へ更新する
+  // Then: アクティブ変更グループが循環し、フォールバック注記と非テキスト案内が表示される
+  it("Scenario: 差分ジャンプ循環・フォールバック注記・非テキスト案内が機能する", async () => {
+    const computeDiff = vi.fn()
+      .mockResolvedValueOnce(sampleResult({ fallback: true }))
+      .mockResolvedValueOnce({
+        status: "notText",
+        message: "比較先ファイルはテキストではないため比較できません。",
+        addedLines: 0,
+        removedLines: 0,
+        changeCount: 0,
+        fallback: false,
+        hunks: [],
+      } satisfies TextDiffResult);
+    const ports: DiffPreviewPorts = {
+      pickTargetFile: vi.fn().mockResolvedValue("C:\\work\\target.bin"),
+      computeDiff,
+    };
+    createDiffPreviewController(contentEl, summaryEl, ports, {
+      docText: "a",
+      docLabel: "doc.txt",
+      defaultDir: null,
+    });
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="pick"]')!.click();
+    await vi.waitFor(() => expect(contentEl.querySelector(".diff-notice.is-warning")).not.toBeNull());
+
+    const nextBtn = contentEl.querySelector<HTMLButtonElement>('[data-diff-action="next"]')!;
+    const prevBtn = contentEl.querySelector<HTMLButtonElement>('[data-diff-action="prev"]')!;
+    nextBtn.click();
+    expect(contentEl.querySelectorAll('.is-active-change[data-change-group="0"]').length).toBe(2);
+    nextBtn.click();
+    expect(contentEl.querySelectorAll('.is-active-change[data-change-group="1"]').length).toBe(1);
+    prevBtn.click();
+    expect(contentEl.querySelectorAll('.is-active-change[data-change-group="0"]').length).toBe(2);
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="reload"]')!.click();
+    await vi.waitFor(() => expect(contentEl.querySelector(".diff-notice.is-error")).not.toBeNull());
+    expect(contentEl.querySelector(".diff-notice.is-error")?.textContent).toContain("テキストではない");
+  });
+
+  // Feature: Side by Side 行ペアリング
+  // Scenario: 削除行と追加行の行数が異なるブロックは不足側を空セルとしてペアリングする
+  // Given: 1行削除に対して2行追加の連続変更がある
+  // When: pairSideBySideRows でペアリングする
+  // Then: 1行目は左右ペア、2行目は左 null・右追加行になる
+  it("Scenario: Side by Side ペアリングで非対称な削除・追加行が揃う", () => {
+    const pairs = pairSideBySideRows([
+      { kind: "removed", leftLine: 2, rightLine: null, text: "old", changeGroup: 0 },
+      { kind: "added", leftLine: null, rightLine: 2, text: "new1", changeGroup: 0 },
+      { kind: "added", leftLine: null, rightLine: 3, text: "new2", changeGroup: 0 },
+    ]);
+    expect(pairs).toHaveLength(2);
+    expect(pairs[0].left?.text).toBe("old");
+    expect(pairs[0].right?.text).toBe("new1");
+    expect(pairs[1].left).toBeNull();
+    expect(pairs[1].right?.text).toBe("new2");
+  });
+
+  // Feature: 差分プレビューの表示一時状態保持と一致時サマリー
+  // Scenario: レイアウト・全文切替は別文書で再生成しても引き継がれ、一致時はサマリーに「差分はありません」を表示する
+  // Given: 1つ目の差分プレビューで Side by Side と 全文 に切り替えた
+  // When: 破棄後に新しい差分プレビューを生成し、一致する比較先を選ぶ
+  // Then: Side by Side と 全文 が引き継がれ、サマリーに「差分はありません」が表示される
+  it("Scenario: 表示一時状態をコントローラ再生成後も保持し一致時にサマリーを表示する", async () => {
+    const identical: TextDiffResult = {
+      status: "ok",
+      message: null,
+      addedLines: 0,
+      removedLines: 0,
+      changeCount: 0,
+      fallback: false,
+      hunks: [
+        {
+          leftStart: 1,
+          leftCount: 1,
+          rightStart: 1,
+          rightCount: 1,
+          rows: [{ kind: "context", leftLine: 1, rightLine: 1, text: "same", changeGroup: null }],
+        },
+      ],
+    };
+    const ports: DiffPreviewPorts = {
+      pickTargetFile: vi.fn().mockResolvedValue("C:\\work\\same.txt"),
+      computeDiff: vi.fn().mockResolvedValue(identical),
+    };
+    const first = createDiffPreviewController(contentEl, summaryEl, ports, {
+      docText: "same",
+      docLabel: "a.txt",
+      defaultDir: null,
+    });
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="layout-sbs"]')!.click();
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="toggle-context"]')!.click();
+    first.dispose();
+
+    createDiffPreviewController(contentEl, summaryEl, ports, {
+      docText: "same",
+      docLabel: "b.txt",
+      defaultDir: null,
+    });
+    expect(contentEl.querySelector<HTMLButtonElement>('[data-diff-action="layout-sbs"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(contentEl.querySelector<HTMLButtonElement>('[data-diff-action="toggle-context"]')?.getAttribute("aria-pressed")).toBe("true");
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="pick"]')!.click();
+    await vi.waitFor(() => expect(summaryEl.textContent).toBe("差分はありません"));
+    expect(contentEl.querySelector(".diff-summary")?.textContent).toBe("差分はありません");
+    expect(contentEl.querySelector(".diff-table.is-sbs")).not.toBeNull();
+  });
+});

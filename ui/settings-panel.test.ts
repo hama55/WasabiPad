@@ -1035,7 +1035,7 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
 
     const previewSection = document.querySelector<HTMLElement>("[data-settings-section=プレビュー]")!;
     const checkboxes = previewSection.querySelectorAll<HTMLInputElement>('input[data-setting^="standard-preview-"]');
-    expect(checkboxes).toHaveLength(10);
+    expect(checkboxes).toHaveLength(11);
     expect([...checkboxes].every((c) => c.checked)).toBe(true);
 
     const extOption = document.querySelector<HTMLOptionElement>('[data-external-preview-selection="pdf"] select option[value=""]')!;

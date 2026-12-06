@@ -773,6 +773,190 @@ mark.binary-match {
   padding: 16px 0;
   color: var(--fg-dim);
 }
+.diff-preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-editor);
+  color: var(--fg);
+  font-size: 13px;
+}
+.diff-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-side);
+}
+.diff-toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.diff-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-editor);
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.diff-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.diff-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.diff-btn.is-active,
+.diff-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.diff-nav-btn {
+  min-width: 26px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+.diff-target-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+}
+.diff-target-name.is-empty {
+  color: var(--fg-dim);
+  font-weight: 400;
+}
+.diff-summary {
+  font-size: 12px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+.diff-columns-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-side);
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.diff-col-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: "Consolas", "Cascadia Mono", "BIZ UDゴシック", "MS Gothic", monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.diff-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 16px;
+  color: var(--fg-dim);
+  font-family: var(--font-ui, sans-serif);
+}
+.diff-notice {
+  margin: 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font-family: var(--font-ui, sans-serif);
+  font-size: 13px;
+}
+.diff-notice.is-error {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.12);
+}
+.diff-notice.is-warning {
+  border-color: rgba(250, 204, 21, 0.5);
+  background: rgba(250, 204, 21, 0.12);
+}
+.diff-table {
+  width: max-content;
+  min-width: 100%;
+}
+.diff-hunk-header {
+  padding: 3px 12px;
+  background: var(--bg-side);
+  color: var(--accent);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  font-size: 12px;
+}
+.diff-line {
+  display: grid;
+  grid-template-columns: 48px 48px 20px minmax(0, 1fr);
+  align-items: stretch;
+  padding-right: 12px;
+}
+.diff-sbs-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border-bottom: 1px solid transparent;
+}
+.diff-sbs-cell {
+  display: grid;
+  grid-template-columns: 48px 20px minmax(0, 1fr);
+  min-width: 0;
+  padding-right: 8px;
+}
+.diff-sbs-cell:first-child {
+  border-right: 1px solid var(--border);
+}
+.diff-ln {
+  padding: 0 8px 0 4px;
+  text-align: right;
+  color: var(--fg-dim);
+  user-select: none;
+}
+.diff-marker {
+  text-align: center;
+  user-select: none;
+  font-weight: 600;
+}
+.diff-text {
+  white-space: pre;
+  user-select: text;
+}
+.diff-line.is-added,
+.diff-sbs-cell.is-added {
+  background: rgba(34, 197, 94, 0.16);
+}
+.diff-line.is-removed,
+.diff-sbs-cell.is-removed {
+  background: rgba(239, 68, 68, 0.16);
+}
+.diff-sbs-cell.is-empty-cell {
+  background: rgba(128, 128, 128, 0.08);
+}
+.diff-line.is-active-change,
+.diff-sbs-row.is-active-change {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
 .office-search-results-resize { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; }
 .office-search-results-resize-top { position: absolute; top: 0; left: 0; right: 0; height: 4px; cursor: ns-resize; }
 .office-search-results-resize-bottom { position: absolute; bottom: 0; left: 0; right: 12px; height: 4px; cursor: ns-resize; }

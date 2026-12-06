@@ -185,6 +185,7 @@ describe("Feature: viewer formats", () => {
     expect(isViewerFormat("html")).toBe(true);
     expect(isViewerFormat("sqlite")).toBe(true);
     expect(isViewerFormat("office")).toBe(true);
+    expect(isViewerFormat("diff")).toBe(true);
     expect(isViewerFormat("unknown")).toBe(false);
     expect(isViewerFormat(null)).toBe(false);
   });
@@ -206,6 +207,7 @@ describe("Feature: viewer formats", () => {
       office: vi.fn(),
       git: vi.fn(),
       binary: vi.fn(),
+      diff: vi.fn(),
     });
 
     expect(handlers.csv.render).toBe(csvRenderer);
@@ -218,6 +220,25 @@ describe("Feature: viewer formats", () => {
     expect(handlers.markdown.title).toBe("Markdown");
     expect(handlers.git.title).toBe("Git History");
     expect(handlers.binary.title).toBe("Binary");
+    expect(handlers.diff.title).toBe("Diff");
+  });
+
+  // Feature: 差分プレビューの形式選択可否と自動プレビュー対象外
+  // Scenario: テキスト系文書でのみ手動選択でき、画像・PDF・SQLite・Office・Git履歴では選択不可かつ自動起動しない
+  // Given: 全標準プレビューが有効な設定と、diffだけOFFの設定
+  // When: canRenderViewerFormat と viewerFormatForAutomaticPreview を呼ぶ
+  // Then: テキスト系・未保存タブ・アーカイブ内テキストでdiffが許可され、非テキスト系やOFF設定では不可となる
+  it("Scenario: 差分プレビューはテキスト系文書でのみ手動選択できる", () => {
+    expect(canRenderViewerFormat("diff", "notes.txt", false, DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBe(true);
+    expect(canRenderViewerFormat("diff", null, false, DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBe(true);
+    expect(canRenderViewerFormat("diff", "archive.7z::readme.md", true, DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBe(true);
+    expect(canRenderViewerFormat("diff", "photo.png", false, DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBe(false);
+    expect(canRenderViewerFormat("diff", "doc.pdf", false, DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBe(false);
+    expect(canRenderViewerFormat("diff", "data.sqlite", false, DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBe(false);
+    expect(canRenderViewerFormat("diff", "book.xlsx", false, DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBe(false);
+    expect(canRenderViewerFormat("diff", "repo/.git", false, DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBe(false);
+    expect(canRenderViewerFormat("diff", "notes.txt", false, { ...DEFAULT_ENABLED_STANDARD_PREVIEWS, diff: false })).toBe(false);
+    expect(viewerFormatForAutomaticPreview("notes.txt", DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBeNull();
   });
 
   // Feature: 標準プレビューのON/OFFとバイナリ自動判定

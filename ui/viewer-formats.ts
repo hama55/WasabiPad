@@ -142,6 +142,11 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     iconClass: MENU_ICON.text, extensions: [],
     supportsDelimiter: false, supportsChart: false, supportsDefaultBrowser: false,
   },
+  diff: {
+    id: "diff", label: "差分ビュー", title: "Diff", settingsLabel: "差分", previewOrder: 10,
+    iconClass: MENU_ICON.text, extensions: [],
+    supportsDelimiter: false, supportsChart: false, supportsDefaultBrowser: false,
+  },
 };
 
 export type EnabledStandardPreviews = Readonly<Record<ViewerFormat, boolean>>;

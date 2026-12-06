@@ -39,6 +39,11 @@ import type { SqliteObject } from "./generated/SqliteObject";
 import type { SqlitePreview } from "./generated/SqlitePreview";
 import type { BinaryPreviewInfo } from "./generated/BinaryPreviewInfo";
 import type { BinaryPreviewSourceKind } from "./generated/BinaryPreviewSourceKind";
+import type { DiffHunk } from "./generated/DiffHunk";
+import type { DiffLineKind } from "./generated/DiffLineKind";
+import type { DiffPreviewStatus } from "./generated/DiffPreviewStatus";
+import type { DiffRow } from "./generated/DiffRow";
+import type { TextDiffResult } from "./generated/TextDiffResult";
 import type { ExcelCell } from "./generated/ExcelCell";
 import type { ExcelMergeRange } from "./generated/ExcelMergeRange";
 import type { ExcelRow } from "./generated/ExcelRow";
@@ -119,6 +124,11 @@ export type {
   SqlitePreview,
   BinaryPreviewInfo,
   BinaryPreviewSourceKind,
+  DiffHunk,
+  DiffLineKind,
+  DiffPreviewStatus,
+  DiffRow,
+  TextDiffResult,
   ExcelCell,
   ExcelMergeRange,
   ExcelRow,
@@ -590,6 +600,21 @@ export const searchBinaryPreview = (
   needle,
   fromOffset,
   forward,
+});
+
+export const pickDiffTargetFile = (defaultDir: string | null = null) =>
+  invoke<string | null>(IPC_COMMANDS.pickDiffTargetFile, { defaultDir });
+
+export const diffTextWithFile = (
+  docText: string,
+  targetPath: string,
+  fullContext: boolean,
+  swapSides: boolean,
+) => invoke<TextDiffResult>(IPC_COMMANDS.diffTextWithFile, {
+  docText,
+  targetPath,
+  fullContext,
+  swapSides,
 });
 
 export const searchOfficePreview = (sessionId: string, query: OfficeSearchQuery) =>

@@ -28,8 +28,8 @@ describe("Feature: プレビュー形式パネル", () => {
     expect(trigger.getAttribute("popovertarget")).toBe(panel.id);
     expect(panel.getAttribute("popover")).toBe("auto");
     const choices = [...panel.querySelectorAll<HTMLButtonElement>("[data-viewer-format]:not([hidden])")];
-    expect(choices.map(button => button.textContent)).toEqual(["Markdown", "CSV", "Image", "PDF", "HTML (Safe)", "SQLite", "Video", "Office", "Binary"]);
-    expect(choices.map(button => button.dataset.viewerFormat)).toEqual(["markdown", "csv", "image", "pdf", "html", "sqlite", "video", "office", "binary"]);
+    expect(choices.map(button => button.textContent)).toEqual(["Markdown", "CSV", "Image", "PDF", "HTML (Safe)", "SQLite", "Video", "Office", "Binary", "Diff"]);
+    expect(choices.map(button => button.dataset.viewerFormat)).toEqual(["markdown", "csv", "image", "pdf", "html", "sqlite", "video", "office", "binary", "diff"]);
     expect(trigger.textContent).toContain("Markdown");
     expect(choices[0].getAttribute("aria-pressed")).toBe("true");
     expect(choices[1].getAttribute("aria-pressed")).toBe("false");
@@ -116,6 +116,7 @@ describe("Feature: プレビュー形式パネル", () => {
       office: true,
       git: true,
       binary: false,
+      diff: true,
     };
     syncViewerFormatButtons(host, "markdown", "note.md", false, enabled);
     const csvBtn = host.querySelector<HTMLButtonElement>("[data-viewer-format='csv']")!;

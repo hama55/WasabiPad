@@ -7,6 +7,7 @@ mod atomic_file;
 mod binary_preview;
 mod bookmarks;
 mod buffer;
+mod diff_preview;
 mod doc;
 mod document_assets;
 mod document_source;
@@ -41,6 +42,10 @@ pub use binary_preview::{
     MAX_BINARY_CHUNK_BYTES, MAX_BINARY_SEARCH_NEEDLE_BYTES,
 };
 pub use bookmarks::{load as load_bookmarks, save as save_bookmarks, Node as BookmarkNode};
+pub use diff_preview::{
+    compute_text_diff, diff_document_with_file, DiffHunk, DiffLineKind, DiffPreviewStatus, DiffRow,
+    TextDiffResult, MAX_DIFF_FILE_BYTES,
+};
 pub use doc::{
     ArchiveAssetReadPlan, Doc, DocInfo, EditManyItem, EditManyResult, EditResult, ExternalCheck,
     ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview, FindCursor, FindOutcome,

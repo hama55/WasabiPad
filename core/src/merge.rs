@@ -3,10 +3,10 @@
 use crate::document_types::{ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Change {
-    start: usize,
-    end: usize,
-    replacement: Vec<String>,
+pub(crate) struct Change {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) replacement: Vec<String>,
 }
 
 pub(crate) struct MergeResult {
@@ -15,9 +15,13 @@ pub(crate) struct MergeResult {
 }
 
 const MAX_LCS_CELLS: usize = 2_000_000;
-const DIFF_CONTEXT_LINES: usize = 3;
+pub(crate) const DIFF_CONTEXT_LINES: usize = 3;
 
 fn diff_changes(base: &[String], variant: &[String]) -> Vec<Change> {
+    diff_changes_with_fallback(base, variant).0
+}
+
+pub(crate) fn diff_changes_with_fallback(base: &[String], variant: &[String]) -> (Vec<Change>, bool) {
     let mut prefix = 0;
     let min_len = base.len().min(variant.len());
     while prefix < min_len && base[prefix] == variant[prefix] {
@@ -30,38 +34,50 @@ fn diff_changes(base: &[String], variant: &[String]) -> Vec<Change> {
         variant_end -= 1;
     }
     if prefix == base_end && prefix == variant_end {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     if prefix == base_end {
-        return vec![Change {
-            start: prefix,
-            end: prefix,
-            replacement: variant[prefix..variant_end].to_vec(),
-        }];
+        return (
+            vec![Change {
+                start: prefix,
+                end: prefix,
+                replacement: variant[prefix..variant_end].to_vec(),
+            }],
+            false,
+        );
     }
     if prefix == variant_end {
-        return vec![Change {
-            start: prefix,
-            end: base_end,
-            replacement: Vec::new(),
-        }];
+        return (
+            vec![Change {
+                start: prefix,
+                end: base_end,
+                replacement: Vec::new(),
+            }],
+            false,
+        );
     }
 
     let base_mid = &base[prefix..base_end];
     let variant_mid = &variant[prefix..variant_end];
     let Some(cells) = (base_mid.len() + 1).checked_mul(variant_mid.len() + 1) else {
-        return vec![Change {
-            start: prefix,
-            end: base_end,
-            replacement: variant_mid.to_vec(),
-        }];
+        return (
+            vec![Change {
+                start: prefix,
+                end: base_end,
+                replacement: variant_mid.to_vec(),
+            }],
+            true,
+        );
     };
     if cells > MAX_LCS_CELLS {
-        return vec![Change {
-            start: prefix,
-            end: base_end,
-            replacement: variant_mid.to_vec(),
-        }];
+        return (
+            vec![Change {
+                start: prefix,
+                end: base_end,
+                replacement: variant_mid.to_vec(),
+            }],
+            true,
+        );
     }
 
     let mut lcs = vec![vec![0usize; variant_mid.len() + 1]; base_mid.len() + 1];
@@ -109,7 +125,7 @@ fn diff_changes(base: &[String], variant: &[String]) -> Vec<Change> {
     if let Some(change) = active {
         changes.push(change);
     }
-    changes
+    (changes, false)
 }
 
 fn changes_overlap(a: &Change, b: &Change) -> bool {

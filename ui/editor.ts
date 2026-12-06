@@ -1996,19 +1996,21 @@ export class VirtualEditor {
     const [selectionStart, selectionEnd] = cmp(anchor, caret) <= 0 ? [anchor, caret] : [caret, anchor];
     const selection = { start: selectionStart, end: selectionEnd };
     const previewRange = keepPreviewRange ? this.liveViewers.previewRange() : null;
-    const range = format === "image" || format === "binary" ? null : keepPreviewRange ? previewRange : (cmp(selectionStart, selectionEnd) !== 0
+    const range = format === "image" || format === "binary" || format === "diff" ? null : keepPreviewRange ? previewRange : (cmp(selectionStart, selectionEnd) !== 0
       ? { start: { ...selectionStart }, end: { ...selectionEnd } }
       : null);
     if (
       range === null
-      && (format === "csv" || format === "markdown" || format === "html" || format === "binary")
+      && (format === "csv" || format === "markdown" || format === "html" || format === "binary" || format === "diff")
       && (this.isHuge || this.docByteLen > MAX_TEXT_IN_RANGE_BYTES)
     ) {
       await this.onError(
         "プレビューを表示できませんでした",
         format === "binary"
           ? "未保存の文書が大きすぎるためバイナリプレビューを表示できません。保存してから表示してください"
-          : "ファイルサイズが大きすぎるため全文プレビューを表示できません。範囲を選択してからプレビューを開いてください",
+          : format === "diff"
+            ? "選択中文書が大きすぎるため差分プレビューを表示できません"
+            : "ファイルサイズが大きすぎるため全文プレビューを表示できません。範囲を選択してからプレビューを開いてください",
       );
       return null;
     }

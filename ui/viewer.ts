@@ -8,6 +8,8 @@ import {
   probeBinaryPreview,
   readBinaryChunk,
   searchBinaryPreview,
+  pickDiffTargetFile,
+  diffTextWithFile,
   readOfficeMedia,
   readOfficePreview,
   readOfficeSheetRange,
@@ -128,6 +130,10 @@ import {
   createMemoryBinarySource,
   type BinaryPreviewController,
 } from "./viewer-binary";
+import {
+  createDiffPreviewController,
+  type DiffPreviewController,
+} from "./viewer-diff";
 import { createAsyncUnlisten } from "./async-unlisten";
 import { comparePos } from "./editor-math";
 import {
@@ -262,6 +268,7 @@ let imageZoom = DEFAULT_IMAGE_ZOOM;
 let disposeImagePan: (() => void) | null = null;
 let disposeSqlitePreview: (() => void) | null = null;
 let binaryPreview: BinaryPreviewController | null = null;
+let diffPreview: DiffPreviewController | null = null;
 let enabledStandardPreviews: EnabledStandardPreviews = getSetting("enabledStandardPreviews");
 let disposeOfficePreview: (() => void) | null = null;
 let activeOfficeController: OfficePreviewController | null = null;
@@ -586,6 +593,8 @@ function disposeViewer() {
   disposeSqlitePreview = null;
   binaryPreview?.dispose();
   binaryPreview = null;
+  diffPreview?.dispose();
+  diffPreview = null;
   disposeOfficePreview?.();
   disposeOfficePreview = null;
   activeOfficeController = null;
@@ -1511,6 +1520,8 @@ async function renderSqlite(
   disposeSqlitePreview = null;
   binaryPreview?.dispose();
   binaryPreview = null;
+  diffPreview?.dispose();
+  diffPreview = null;
   disposeOfficePreview?.();
   disposeOfficePreview = null;
   activeOfficeController = null;
@@ -1611,6 +1622,8 @@ async function renderOffice(
   disposeSqlitePreview = null;
   binaryPreview?.dispose();
   binaryPreview = null;
+  diffPreview?.dispose();
+  diffPreview = null;
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];
@@ -1674,6 +1687,8 @@ async function renderBinary(text: string, state: ViewerRenderState): Promise<boo
   const generation = beginRender();
   binaryPreview?.dispose();
   binaryPreview = null;
+  diffPreview?.dispose();
+  diffPreview = null;
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];
@@ -1711,6 +1726,49 @@ async function renderBinary(text: string, state: ViewerRenderState): Promise<boo
   }
 }
 
+function renderDiff(text: string, state: ViewerRenderState): boolean {
+  const docLabel = state.archiveEntry
+    ? basename(state.archiveEntry)
+    : (state.sourcePath ? basename(state.sourcePath) : "無題");
+  if (diffPreview) {
+    diffPreview.updateText(text, docLabel);
+    return true;
+  }
+  const generation = beginRender();
+  binaryPreview?.dispose();
+  binaryPreview = null;
+  disposeSqlitePreview?.();
+  disposeSqlitePreview = null;
+  disposeOfficePreview?.();
+  disposeOfficePreview = null;
+  activeOfficeController = null;
+  disposeImagePan?.();
+  disposeImagePan = null;
+  currentRows = [];
+  chartController.clear();
+  replaceActiveScopedPreviews(null, null);
+  revokeArchiveAssetUrls();
+  try {
+    diffPreview = createDiffPreviewController(
+      content,
+      summary,
+      {
+        pickTargetFile: (defaultDir) => pickDiffTargetFile(defaultDir),
+        computeDiff: (docText, targetPath, fullContext, swapSides) =>
+          diffTextWithFile(docText, targetPath, fullContext, swapSides),
+      },
+      {
+        docText: text,
+        docLabel,
+        defaultDir: state.sourcePath,
+      },
+    );
+    return generation === renderGeneration;
+  } finally {
+    finishRender(generation);
+  }
+}
+
 const VIEWER_RENDERERS: Record<ViewerFormat, ViewerStateRenderer> = {
   csv: renderTable,
   markdown: renderMarkdown,
@@ -1722,6 +1780,7 @@ const VIEWER_RENDERERS: Record<ViewerFormat, ViewerStateRenderer> = {
   office: renderOffice,
   git: renderGit,
   binary: renderBinary,
+  diff: renderDiff,
 };
 
 async function renderViewerState(
@@ -1777,6 +1836,10 @@ async function renderPayload(
   if (nextState.format !== "binary" || sourceChanged) {
     binaryPreview?.dispose();
     binaryPreview = null;
+  }
+  if (nextState.format !== "diff" || sourceChanged) {
+    diffPreview?.dispose();
+    diffPreview = null;
   }
   const committed = await renderViewerState(nextState, nextImageZoom, requireLoadedOutput);
   if (viewerDisposed || !committed) {
@@ -2013,6 +2076,8 @@ async function start() {
           disposeSqlitePreview = null;
           binaryPreview?.dispose();
           binaryPreview = null;
+          diffPreview?.dispose();
+          diffPreview = null;
           videoPreview?.dispose();
           videoPreview = null;
           disposeImagePan?.();

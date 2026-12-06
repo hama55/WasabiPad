@@ -98,6 +98,8 @@ export const IPC_COMMANDS = {
   probeBinaryPreview: "probe_binary_preview",
   readBinaryChunk: "read_binary_chunk",
   searchBinaryPreview: "search_binary_preview",
+  pickDiffTargetFile: "pick_diff_target_file",
+  diffTextWithFile: "diff_text_with_file",
   probeSqlitePreview: "probe_sqlite_preview",
   readSqlitePreview: "read_sqlite_preview",
   readGitHistory: "read_git_history",
