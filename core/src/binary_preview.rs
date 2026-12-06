@@ -3,6 +3,8 @@ use std::path::Path;
 
 pub const MAX_BINARY_CHUNK_BYTES: u64 = 1024 * 1024;
 pub const MAX_BINARY_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_BINARY_SEARCH_NEEDLE_BYTES: usize = 4096;
+const BINARY_SEARCH_CHUNK_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +61,173 @@ pub fn slice_binary_chunk(bytes: &[u8], offset: u64, length: u64) -> Vec<u8> {
     bytes[start..end].to_vec()
 }
 
+pub fn search_bytes_binary(
+    bytes: &[u8],
+    needle: &[u8],
+    from_offset: u64,
+    forward: bool,
+) -> Option<u64> {
+    if needle.is_empty() || needle.len() > bytes.len() {
+        return None;
+    }
+    if forward {
+        let start = usize::try_from(from_offset).unwrap_or(bytes.len()).min(bytes.len());
+        if let Some(pos) = memchr::memmem::find(&bytes[start..], needle) {
+            return Some((start + pos) as u64);
+        }
+        let wrap_end = start
+            .saturating_add(needle.len().saturating_sub(1))
+            .min(bytes.len());
+        memchr::memmem::find(&bytes[..wrap_end], needle).map(|pos| pos as u64)
+    } else {
+        let end_bound = usize::try_from(from_offset.saturating_add(needle.len() as u64))
+            .unwrap_or(bytes.len())
+            .min(bytes.len());
+        if let Some(pos) = memchr::memmem::rfind(&bytes[..end_bound], needle) {
+            return Some(pos as u64);
+        }
+        memchr::memmem::rfind(bytes, needle).map(|pos| pos as u64)
+    }
+}
+
+fn scan_file_forward(
+    file: &mut std::fs::File,
+    needle: &[u8],
+    range_start: u64,
+    range_end: u64,
+    chunk_size: usize,
+) -> io::Result<Option<u64>> {
+    let needle_len = needle.len() as u64;
+    if range_end <= range_start || range_end - range_start < needle_len {
+        return Ok(None);
+    }
+    let finder = memchr::memmem::Finder::new(needle);
+    let overlap = needle.len().saturating_sub(1);
+    let step = chunk_size.max(needle.len());
+    let mut buf = vec![0u8; step + overlap];
+    let mut pos = range_start;
+    while pos < range_end {
+        let to_read = ((range_end - pos) as usize).min(buf.len());
+        file.seek(SeekFrom::Start(pos))?;
+        let mut filled = 0;
+        while filled < to_read {
+            let n = file.read(&mut buf[filled..to_read])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        if filled < needle.len() {
+            break;
+        }
+        if let Some(hit) = finder.find(&buf[..filled]) {
+            return Ok(Some(pos + hit as u64));
+        }
+        let advance = filled.saturating_sub(overlap);
+        if advance == 0 {
+            break;
+        }
+        pos = pos.saturating_add(advance as u64);
+    }
+    Ok(None)
+}
+
+fn scan_file_backward(
+    file: &mut std::fs::File,
+    needle: &[u8],
+    range_end: u64,
+    chunk_size: usize,
+) -> io::Result<Option<u64>> {
+    let needle_len = needle.len() as u64;
+    if range_end < needle_len {
+        return Ok(None);
+    }
+    let finder = memchr::memmem::FinderRev::new(needle);
+    let overlap = needle.len().saturating_sub(1);
+    let step = chunk_size.max(needle.len());
+    let mut buf = vec![0u8; step + overlap];
+    let mut end = range_end;
+    while end >= needle_len {
+        let start = end.saturating_sub(buf.len() as u64);
+        let to_read = (end - start) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        let mut filled = 0;
+        while filled < to_read {
+            let n = file.read(&mut buf[filled..to_read])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        if filled >= needle.len() {
+            if let Some(hit) = finder.rfind(&buf[..filled]) {
+                return Ok(Some(start + hit as u64));
+            }
+        }
+        if start == 0 {
+            break;
+        }
+        end = start.saturating_add(overlap as u64);
+    }
+    Ok(None)
+}
+
+fn search_file_binary_with_chunk_size(
+    path: &Path,
+    needle: &[u8],
+    from_offset: u64,
+    forward: bool,
+    chunk_size: usize,
+) -> io::Result<Option<u64>> {
+    if needle.is_empty() {
+        return Ok(None);
+    }
+    if needle.len() > MAX_BINARY_SEARCH_NEEDLE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "検索バイト列が長すぎます",
+        ));
+    }
+    let mut file = crate::fileio::open_shared(path)?;
+    let total = file.metadata()?.len();
+    if (needle.len() as u64) > total {
+        return Ok(None);
+    }
+    if forward {
+        let start = from_offset.min(total);
+        if let Some(hit) = scan_file_forward(&mut file, needle, start, total, chunk_size)? {
+            return Ok(Some(hit));
+        }
+        let wrap_end = start
+            .saturating_add(needle.len().saturating_sub(1) as u64)
+            .min(total);
+        scan_file_forward(&mut file, needle, 0, wrap_end, chunk_size)
+    } else {
+        let end_bound = from_offset
+            .saturating_add(needle.len() as u64)
+            .min(total);
+        if let Some(hit) = scan_file_backward(&mut file, needle, end_bound, chunk_size)? {
+            return Ok(Some(hit));
+        }
+        scan_file_backward(&mut file, needle, total, chunk_size)
+    }
+}
+
+pub fn search_file_binary(
+    path: &Path,
+    needle: &[u8],
+    from_offset: u64,
+    forward: bool,
+) -> io::Result<Option<u64>> {
+    search_file_binary_with_chunk_size(
+        path,
+        needle,
+        from_offset,
+        forward,
+        BINARY_SEARCH_CHUNK_BYTES,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +281,42 @@ mod tests {
         assert_eq!(slice_binary_chunk(&bytes, 4, 10), vec![0x7E, 0x7F]);
         assert!(slice_binary_chunk(&bytes, 6, 10).is_empty());
         assert!(slice_binary_chunk(&bytes, 0, 0).is_empty());
+    }
+
+    // Feature: バイナリプレビューのバイト列検索（前方・後方・ラップアラウンド・チャンク境界）
+    // Scenario: チャンク境界をまたぐバイト列を前方・後方・ラップアラウンドで漏れなく検出する
+    // Given: 64バイトの実ファイルにオフセット5と30と58へパターン [0xDE, 0xAD, 0xBE, 0xEF] を配置する
+    // When: チャンクサイズ16バイトで前方検索・後方検索・ラップアラウンド検索を実行する
+    // Then: 境界をまたぐ位置も含めて期待オフセットが返り、メモリ検索とも完全一致する
+    #[test]
+    fn search_file_and_bytes_across_chunk_boundaries() {
+        let mut data = vec![0x11u8; 64];
+        let pat = [0xDE, 0xAD, 0xBE, 0xEF];
+        data[5..9].copy_from_slice(&pat);
+        data[30..34].copy_from_slice(&pat); // 32バイトのチャンク境界をまたぐ
+        data[58..62].copy_from_slice(&pat);
+        let path = temp_file("search", &data);
+
+        for (from, forward, expected) in [
+            (0u64, true, Some(5u64)),
+            (6, true, Some(30)),
+            (31, true, Some(58)),
+            (59, true, Some(5)), // ラップアラウンド
+            (63, false, Some(58)),
+            (57, false, Some(30)),
+            (29, false, Some(5)),
+            (4, false, Some(58)), // 後方ラップアラウンド
+        ] {
+            let file_hit =
+                search_file_binary_with_chunk_size(&path, &pat, from, forward, 16).unwrap();
+            let mem_hit = search_bytes_binary(&data, &pat, from, forward);
+            assert_eq!(file_hit, expected, "file search from={from} forward={forward}");
+            assert_eq!(mem_hit, expected, "mem search from={from} forward={forward}");
+        }
+        assert_eq!(
+            search_file_binary_with_chunk_size(&path, &[0x99, 0x88], 0, true, 16).unwrap(),
+            None
+        );
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -2057,13 +2057,15 @@ bindPreviewResize(previewSplitter, {
   },
 });
 
-function isInlineOfficePreviewActive(): boolean {
-  return !!previewDocument && !previewDocument.externalAdapter && previewDocument.format === "office";
+function isInlineSearchablePreviewActive(): boolean {
+  return !!previewDocument
+    && !previewDocument.externalAdapter
+    && (previewDocument.format === "office" || previewDocument.format === "binary");
 }
 
 void listen(api.EVENT_NAMES.viewerFind, () => {
   if (document.querySelector(".pf-overlay")) return;
-  if (isInlineOfficePreviewActive()) inlinePreview.triggerFind();
+  if (isInlineSearchablePreviewActive()) inlinePreview.triggerFind();
 }).then((unlisten) => viewerFindListener.set(unlisten))
   .catch((error) => reportBackgroundError("プレビュー検索ショートカットを受信できませんでした", error));
 
@@ -2078,7 +2080,7 @@ window.addEventListener("keydown", (e) => {
         openEditorSearch: () => editor.openSearch(),
         focusWorkspaceSearch: () => sidebar.focusWorkspaceSearch(),
         openPreviewFind: () => {
-          if (isInlineOfficePreviewActive()) inlinePreview.triggerFind();
+          if (isInlineSearchablePreviewActive()) inlinePreview.triggerFind();
         },
       });
       return;

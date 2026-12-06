@@ -6,6 +6,8 @@ const DEFAULT_PAGE_BYTES = 64 * 1024;
 const MAX_CACHED_PAGES = 16;
 const OVERSCAN_LINES = 6;
 
+export type BinarySearchMode = "ascii" | "hex";
+
 export interface BinaryHexLine {
   offsetText: string;
   hexText: string;
@@ -16,17 +18,20 @@ export interface BinaryByteSource {
   readonly isMemory: boolean;
   probe(): Promise<{ totalBytes: number }>;
   read(offset: number, length: number): Promise<Uint8Array>;
+  search(needle: Uint8Array, fromOffset: number, forward: boolean): Promise<number | null>;
   updateText?(text: string): void;
 }
 
 export interface IpcBinarySourcePorts {
   probe: () => Promise<{ totalBytes: number }>;
   readChunk: (offset: number, length: number) => Promise<ArrayBuffer>;
+  search?: (needle: Uint8Array, fromOffset: number, forward: boolean) => Promise<number | null>;
 }
 
 export interface BinaryPreviewController {
   load(): Promise<void>;
   updateText(text: string): boolean;
+  focusSearch(): void;
   dispose(): void;
 }
 
@@ -67,6 +72,68 @@ export function formatBinaryHexLine(
   };
 }
 
+export function parseBinarySearchQuery(
+  query: string,
+  mode: BinarySearchMode,
+): { ok: true; bytes: Uint8Array } | { ok: false; error: string } {
+  if (mode === "ascii") {
+    if (query.length === 0) return { ok: false, error: "" };
+    return { ok: true, bytes: new TextEncoder().encode(query) };
+  }
+  const trimmed = query.trim();
+  if (trimmed.length === 0) return { ok: false, error: "" };
+  const cleaned = trimmed
+    .replace(/0x/gi, "")
+    .replace(/[\s\-:]/g, "");
+  if (cleaned.length === 0 || cleaned.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleaned)) {
+    return { ok: false, error: "16進バイト列は偶数桁の 0-9 / A-F で入力してください" };
+  }
+  const out = new Uint8Array(cleaned.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+  }
+  return { ok: true, bytes: out };
+}
+
+export function findBytesInBuffer(
+  haystack: Uint8Array,
+  needle: Uint8Array,
+  fromOffset: number,
+  forward: boolean,
+): number | null {
+  const nLen = needle.length;
+  const hLen = haystack.length;
+  if (nLen === 0 || nLen > hLen) return null;
+
+  const matchesAt = (pos: number): boolean => {
+    for (let j = 0; j < nLen; j += 1) {
+      if (haystack[pos + j] !== needle[j]) return false;
+    }
+    return true;
+  };
+
+  if (forward) {
+    const start = Math.max(0, Math.min(hLen, fromOffset));
+    for (let i = start; i <= hLen - nLen; i += 1) {
+      if (matchesAt(i)) return i;
+    }
+    const wrapLimit = Math.min(start, hLen - nLen + 1);
+    for (let i = 0; i < wrapLimit; i += 1) {
+      if (matchesAt(i)) return i;
+    }
+    return null;
+  }
+
+  const maxStart = Math.min(hLen - nLen, Math.max(-1, fromOffset));
+  for (let i = maxStart; i >= 0; i -= 1) {
+    if (matchesAt(i)) return i;
+  }
+  for (let i = hLen - nLen; i > maxStart; i -= 1) {
+    if (matchesAt(i)) return i;
+  }
+  return null;
+}
+
 export function createMemoryBinarySource(initialText: string): BinaryByteSource {
   const encoder = new TextEncoder();
   let bytes = encoder.encode(initialText);
@@ -79,6 +146,9 @@ export function createMemoryBinarySource(initialText: string): BinaryByteSource 
       if (offset >= bytes.length || length <= 0) return new Uint8Array(0);
       return bytes.subarray(offset, Math.min(bytes.length, offset + length));
     },
+    async search(needle: Uint8Array, fromOffset: number, forward: boolean) {
+      return findBytesInBuffer(bytes, needle, fromOffset, forward);
+    },
     updateText(text: string) {
       bytes = encoder.encode(text);
     },
@@ -89,7 +159,10 @@ export function createIpcBinarySource(
   ports: IpcBinarySourcePorts,
   pageBytes = DEFAULT_PAGE_BYTES,
 ): BinaryByteSource {
-  const alignedPage = Math.max(BINARY_BYTES_PER_LINE, Math.floor(pageBytes / BINARY_BYTES_PER_LINE) * BINARY_BYTES_PER_LINE);
+  const alignedPage = Math.max(
+    BINARY_BYTES_PER_LINE,
+    Math.floor(pageBytes / BINARY_BYTES_PER_LINE) * BINARY_BYTES_PER_LINE,
+  );
   const cache = new Map<number, Uint8Array>();
   const inflight = new Map<number, Promise<Uint8Array>>();
   let totalBytes = 0;
@@ -152,11 +225,39 @@ export function createIpcBinarySource(
       }
       return cursor === end ? result : result.subarray(0, cursor - offset);
     },
+    async search(needle: Uint8Array, fromOffset: number, forward: boolean) {
+      if (!ports.search) return null;
+      return ports.search(needle, fromOffset, forward);
+    },
   };
 }
 
 function formatByteCount(totalBytes: number): string {
   return `${totalBytes.toLocaleString("ja-JP")} バイト`;
+}
+
+function appendHighlightedSpan(
+  container: HTMLElement,
+  text: string,
+  highlightStart: number,
+  highlightEnd: number,
+) {
+  if (highlightStart >= highlightEnd || highlightEnd <= 0 || highlightStart >= text.length) {
+    container.textContent = text;
+    return;
+  }
+  const s = Math.max(0, highlightStart);
+  const e = Math.min(text.length, highlightEnd);
+  if (s > 0) container.append(document.createTextNode(text.slice(0, s)));
+  const mark = document.createElement("mark");
+  mark.className = "binary-match";
+  mark.textContent = text.slice(s, e);
+  container.append(mark);
+  if (e < text.length) container.append(document.createTextNode(text.slice(e)));
+}
+
+function hexCharStart(byteIndex: number): number {
+  return byteIndex * 3 + (byteIndex >= 8 ? 1 : 0);
 }
 
 export function createBinaryPreviewController(
@@ -166,31 +267,74 @@ export function createBinaryPreviewController(
 ): BinaryPreviewController {
   let disposed = false;
   let renderGeneration = 0;
+  let searchGeneration = 0;
   let totalBytes = 0;
   let totalLines = 0;
   let hexDigits = 8;
   let rowHeight = DEFAULT_ROW_HEIGHT;
   let lastRangeKey = "";
   let scrollRaf = 0;
+  let activeMatch: { start: number; end: number } | null = null;
 
   const root = document.createElement("div");
   root.className = "binary-preview";
-  const header = document.createElement("div");
-  header.className = "binary-header";
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "binary-toolbar";
+
+  const modeSelect = document.createElement("select");
+  modeSelect.className = "binary-search-mode";
+  modeSelect.setAttribute("aria-label", "検索モード");
+  for (const [value, label] of [["ascii", "ASCII"], ["hex", "Hex"]] as const) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = label;
+    modeSelect.append(opt);
+  }
+
+  const searchInput = document.createElement("input");
+  searchInput.type = "text";
+  searchInput.className = "binary-search-input";
+  searchInput.placeholder = "ASCII検索 (Enterで次へ)";
+  searchInput.setAttribute("aria-label", "バイナリ検索");
+  searchInput.spellcheck = false;
+
+  const prevBtn = document.createElement("button");
+  prevBtn.type = "button";
+  prevBtn.className = "binary-search-prev";
+  prevBtn.textContent = "▲";
+  prevBtn.title = "前へ (Shift+Enter)";
+
+  const nextBtn = document.createElement("button");
+  nextBtn.type = "button";
+  nextBtn.className = "binary-search-next";
+  nextBtn.textContent = "▼";
+  nextBtn.title = "次へ (Enter)";
+
+  const searchStatus = document.createElement("span");
+  searchStatus.className = "binary-search-status";
+  searchStatus.setAttribute("aria-live", "polite");
+
+  toolbar.append(modeSelect, searchInput, prevBtn, nextBtn, searchStatus);
+
   const viewport = document.createElement("div");
   viewport.className = "binary-viewport";
+  const header = document.createElement("div");
+  header.className = "binary-header";
   const spacer = document.createElement("div");
   spacer.className = "binary-spacer";
   const linesHost = document.createElement("div");
   linesHost.className = "binary-lines";
   spacer.append(linesHost);
-  viewport.append(spacer);
-  root.append(header, viewport);
+  viewport.append(header, spacer);
+  root.append(toolbar, viewport);
   host.replaceChildren(root);
 
   const metrics = new ViewportMetrics(
     () => {
-      const clientHeight = viewport.clientHeight > 0 ? viewport.clientHeight : rowHeight * 24;
+      const headerHeight = header.offsetHeight || 0;
+      const rawHeight = viewport.clientHeight > 0 ? viewport.clientHeight - headerHeight : rowHeight * 24;
+      const clientHeight = Math.max(rowHeight, rawHeight);
       const maxScroll = Math.max(0, metrics.scrollHeight - clientHeight);
       return { clientHeight, maxScroll };
     },
@@ -200,7 +344,8 @@ export function createBinaryPreviewController(
   const updateHeader = () => {
     const offsetLabel = "OFFSET".padEnd(hexDigits, " ");
     const hexHeader = "00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F";
-    header.textContent = `${offsetLabel}  ${hexHeader}  ASCII`;
+    const asciiLabel = "ASCII".padEnd(BINARY_BYTES_PER_LINE, " ");
+    header.textContent = `${offsetLabel}  ${hexHeader}  ${asciiLabel}`;
   };
 
   const renderError = (error: unknown) => {
@@ -238,7 +383,8 @@ export function createBinaryPreviewController(
     const visibleCount = metrics.visibleRows();
     const startLine = Math.max(0, firstVisible - OVERSCAN_LINES);
     const endLine = Math.min(totalLines, firstVisible + visibleCount + OVERSCAN_LINES);
-    const rangeKey = `${totalBytes}:${startLine}:${endLine}`;
+    const matchKey = activeMatch ? `${activeMatch.start}-${activeMatch.end}` : "";
+    const rangeKey = `${totalBytes}:${startLine}:${endLine}:${matchKey}`;
     if (!force && rangeKey === lastRangeKey) return;
 
     const generation = ++renderGeneration;
@@ -259,7 +405,9 @@ export function createBinaryPreviewController(
         const localStart = (lineIndex - startLine) * BINARY_BYTES_PER_LINE;
         const slice = chunk.subarray(localStart, Math.min(chunk.length, localStart + BINARY_BYTES_PER_LINE));
         if (slice.length === 0) break;
-        const formatted = formatBinaryHexLine(slice, lineIndex * BINARY_BYTES_PER_LINE, hexDigits);
+        const lineByteStart = lineIndex * BINARY_BYTES_PER_LINE;
+        const lineByteEnd = lineByteStart + slice.length;
+        const formatted = formatBinaryHexLine(slice, lineByteStart, hexDigits);
         const row = document.createElement("div");
         row.className = "binary-line";
         row.style.height = `${rowHeight}px`;
@@ -273,13 +421,23 @@ export function createBinaryPreviewController(
 
         const hexSpan = document.createElement("span");
         hexSpan.className = "binary-hex";
-        hexSpan.textContent = formatted.hexText;
 
         const sep2 = document.createTextNode("  ");
 
         const asciiSpan = document.createElement("span");
         asciiSpan.className = "binary-ascii";
-        asciiSpan.textContent = formatted.asciiText;
+
+        if (activeMatch && activeMatch.start < lineByteEnd && activeMatch.end > lineByteStart) {
+          const overlapStart = Math.max(0, activeMatch.start - lineByteStart);
+          const overlapEnd = Math.min(slice.length, activeMatch.end - lineByteStart);
+          const hexStart = hexCharStart(overlapStart);
+          const hexEnd = hexCharStart(overlapEnd - 1) + 2;
+          appendHighlightedSpan(hexSpan, formatted.hexText, hexStart, hexEnd);
+          appendHighlightedSpan(asciiSpan, formatted.asciiText, overlapStart, overlapEnd);
+        } else {
+          hexSpan.textContent = formatted.hexText;
+          asciiSpan.textContent = formatted.asciiText;
+        }
 
         row.append(offsetSpan, sep1, hexSpan, sep2, asciiSpan);
         fragment.append(row);
@@ -295,6 +453,85 @@ export function createBinaryPreviewController(
       renderError(error);
     }
   };
+
+  const runSearch = async (forward: boolean) => {
+    if (disposed) return;
+    const mode = modeSelect.value as BinarySearchMode;
+    const parsed = parseBinarySearchQuery(searchInput.value, mode);
+    if (!parsed.ok) {
+      activeMatch = null;
+      searchStatus.textContent = parsed.error;
+      searchStatus.classList.toggle("error", parsed.error.length > 0);
+      await renderVisibleRange(true);
+      return;
+    }
+    searchStatus.classList.remove("error");
+    searchStatus.textContent = "検索中...";
+    const generation = ++searchGeneration;
+
+    let fromOffset: number;
+    if (activeMatch) {
+      if (forward) {
+        fromOffset = activeMatch.start + 1;
+      } else {
+        fromOffset = activeMatch.start > 0 ? activeMatch.start - 1 : Math.max(0, totalBytes - 1);
+      }
+    } else {
+      const currentLine = metrics.pxToLine(viewport.scrollTop);
+      fromOffset = forward
+        ? currentLine * BINARY_BYTES_PER_LINE
+        : Math.max(0, totalBytes - 1);
+    }
+
+    try {
+      const found = await source.search(parsed.bytes, fromOffset, forward);
+      if (disposed || generation !== searchGeneration) return;
+      if (found === null) {
+        activeMatch = null;
+        searchStatus.textContent = "見つかりません";
+        await renderVisibleRange(true);
+        return;
+      }
+      activeMatch = { start: found, end: found + parsed.bytes.length };
+      const offsetHex = found.toString(16).toUpperCase().padStart(hexDigits, "0");
+      searchStatus.textContent = `一致: 0x${offsetHex}`;
+      const targetLine = Math.floor(found / BINARY_BYTES_PER_LINE);
+      const contextLine = Math.max(0, targetLine - Math.floor(metrics.visibleRows() / 3));
+      viewport.scrollTop = metrics.lineToPx(contextLine);
+      await renderVisibleRange(true);
+    } catch (error) {
+      if (disposed || generation !== searchGeneration) return;
+      const message = error instanceof Error ? error.message : String(error);
+      searchStatus.textContent = `検索エラー: ${message}`;
+      searchStatus.classList.add("error");
+    }
+  };
+
+  modeSelect.addEventListener("change", () => {
+    searchInput.placeholder = modeSelect.value === "hex"
+      ? "Hex検索 例: FF D8 FF (Enterで次へ)"
+      : "ASCII検索 (Enterで次へ)";
+    activeMatch = null;
+    searchStatus.textContent = "";
+    searchStatus.classList.remove("error");
+    void renderVisibleRange(true);
+  });
+
+  searchInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void runSearch(!event.shiftKey);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      activeMatch = null;
+      searchStatus.textContent = "";
+      searchStatus.classList.remove("error");
+      void renderVisibleRange(true);
+    }
+  });
+
+  prevBtn.addEventListener("click", () => { void runSearch(false); });
+  nextBtn.addEventListener("click", () => { void runSearch(true); });
 
   const onScroll = () => {
     if (disposed) return;
@@ -335,13 +572,21 @@ export function createBinaryPreviewController(
   const updateText = (text: string): boolean => {
     if (disposed || !source.isMemory || !source.updateText) return false;
     source.updateText(text);
+    activeMatch = null;
     void load();
     return true;
+  };
+
+  const focusSearch = () => {
+    if (disposed) return;
+    searchInput.focus();
+    searchInput.select();
   };
 
   const dispose = () => {
     disposed = true;
     renderGeneration++;
+    searchGeneration++;
     if (scrollRaf) {
       window.cancelAnimationFrame(scrollRaf);
       scrollRaf = 0;
@@ -350,5 +595,5 @@ export function createBinaryPreviewController(
     resizeObserver?.disconnect();
   };
 
-  return { load, updateText, dispose };
+  return { load, updateText, focusSearch, dispose };
 }

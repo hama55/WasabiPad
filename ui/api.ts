@@ -576,6 +576,22 @@ export const readBinaryChunk = (
   length,
 });
 
+export const searchBinaryPreview = (
+  path: string | null,
+  archivePath: string | null,
+  archiveEntry: string | null,
+  needle: number[],
+  fromOffset: number,
+  forward: boolean,
+) => invoke<number | null>(IPC_COMMANDS.searchBinaryPreview, {
+  path,
+  archivePath,
+  archiveEntry,
+  needle,
+  fromOffset,
+  forward,
+});
+
 export const searchOfficePreview = (sessionId: string, query: OfficeSearchQuery) =>
   invoke<OfficeSearchOutcome>(IPC_COMMANDS.searchOfficePreview, { sessionId, query });
 

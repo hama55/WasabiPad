@@ -2191,6 +2191,44 @@ async fn read_binary_chunk(
 }
 
 #[tauri::command]
+async fn search_binary_preview(
+    path: Option<String>,
+    archive_path: Option<String>,
+    archive_entry: Option<String>,
+    needle: Vec<u8>,
+    from_offset: u64,
+    forward: bool,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<u64>, String> {
+    access::require_viewer_or_main(&window)?;
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let (Some(archive), Some(entry)) = (archive_path, archive_entry) {
+            let full = load_authorized_archive_binary(&app, &label, &archive, &entry)?;
+            return Ok(wasabipad_core::search_bytes_binary(
+                &full,
+                &needle,
+                from_offset,
+                forward,
+            ));
+        }
+        let raw_path = path.ok_or_else(|| "バイナリプレビューの対象パスがありません".to_owned())?;
+        let authorized = resolve_authorized_source_path(
+            &app,
+            &label,
+            &raw_path,
+            false,
+            "バイナリプレビューのパスが表示中の文書と一致しません",
+        )?;
+        wasabipad_core::search_file_binary(&authorized, &needle, from_offset, forward)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn probe_sqlite_preview(
     path: String,
     window: tauri::WebviewWindow,
@@ -2528,6 +2566,7 @@ fn main() {
             close_viewer,
             probe_binary_preview,
             read_binary_chunk,
+            search_binary_preview,
             probe_sqlite_preview,
             read_sqlite_preview,
             read_office_preview,

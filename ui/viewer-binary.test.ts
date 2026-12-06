@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   BINARY_BYTES_PER_LINE,
@@ -6,9 +8,13 @@ import {
   createBinaryPreviewController,
   createIpcBinarySource,
   createMemoryBinarySource,
+  findBytesInBuffer,
   formatBinaryHexLine,
   offsetHexDigits,
+  parseBinarySearchQuery,
 } from "./viewer-binary";
+
+const viewerCss = readFileSync(resolve(process.cwd(), "ui/viewer.css"), "utf8");
 
 describe("Feature: バイナリプレビューの16進・ASCII整形", () => {
   // Scenario: 16バイト行をオフセット・16進バイト列・印字可能ASCII文字列へ整形する
@@ -156,6 +162,83 @@ describe("Feature: バイナリプレビューの仮想スクロール表示", (
       expect(match).not.toBeNull();
       expect(Number(match![1])).toBe(100_000 - 6 * 20);
     });
+    controller.dispose();
+  });
+});
+
+describe("Feature: バイナリプレビューの検索と縦揃えレイアウト", () => {
+  // Scenario: ASCIIおよび16進バイト列クエリを正しくパースし不正形式を拒否する
+  // Given: ASCII文字列、区切り文字付き16進文字列、奇数桁・非16進の不正文字列
+  // When: parseBinarySearchQueryを呼ぶ
+  // Then: 有効入力は期待バイト列、不正16進はエラーメッセージを返す
+  it("Scenario: ASCII/Hexクエリのパースと不正入力検証を行う", () => {
+    const ascii = parseBinarySearchQuery("Hi!", "ascii");
+    expect(ascii.ok && Array.from(ascii.bytes)).toEqual([0x48, 0x69, 0x21]);
+
+    const hex = parseBinarySearchQuery("0xFF d8-FF:00", "hex");
+    expect(hex.ok && Array.from(hex.bytes)).toEqual([0xff, 0xd8, 0xff, 0x00]);
+
+    const odd = parseBinarySearchQuery("FFF", "hex");
+    expect(odd.ok).toBe(false);
+    if (!odd.ok) expect(odd.error.length).toBeGreaterThan(0);
+
+    const invalid = parseBinarySearchQuery("ZZ", "hex");
+    expect(invalid.ok).toBe(false);
+  });
+
+  // Scenario: メモリバッファ検索が前方・後方・ラップアラウンドで一致位置を返す
+  // Given: 同一パターンが複数回現れるバイト列
+  // When: findBytesInBufferを前方・後方・末尾超過で呼ぶ
+  // Then: 各方向とラップアラウンドで正しい開始オフセットを返す
+  it("Scenario: メモリバッファを前方・後方・ラップアラウンド検索する", () => {
+    const hay = new TextEncoder().encode("ab--ab--ab");
+    const needle = new TextEncoder().encode("ab");
+    expect(findBytesInBuffer(hay, needle, 0, true)).toBe(0);
+    expect(findBytesInBuffer(hay, needle, 1, true)).toBe(4);
+    expect(findBytesInBuffer(hay, needle, 9, true)).toBe(0);
+    expect(findBytesInBuffer(hay, needle, 9, false)).toBe(8);
+    expect(findBytesInBuffer(hay, needle, 7, false)).toBe(4);
+    expect(findBytesInBuffer(hay, needle, 0, false)).toBe(0);
+  });
+
+  // Scenario: 検索UIからASCII/Hex検索すると一致バイトがハイライトされ、ヘッダーはviewport内に配置される
+  // Given: "Hello World Hello" を持つバイナリプレビュー
+  // When: "World" をASCII検索し、次に "48 65" をHex検索する
+  // Then: 16進欄とASCII欄に mark.binary-match が描画され、ステータスに一致オフセットが出る
+  it("Scenario: 検索UIで一致バイトをハイライトし縦揃え構造を維持する", async () => {
+    const host = document.createElement("div");
+    document.body.replaceChildren(host);
+    const summary = document.createElement("span");
+    const controller = createBinaryPreviewController(host, summary, createMemoryBinarySource("Hello World Hello"));
+    await controller.load();
+
+    // ヘッダーがスクロールコンテナ内にあること＋等幅フォント固定スタイル
+    expect(host.querySelector(".binary-viewport > .binary-header")).not.toBeNull();
+    expect(viewerCss).toContain("Consolas");
+    expect(viewerCss).toContain("tabular-nums");
+
+    const mode = host.querySelector<HTMLSelectElement>(".binary-search-mode")!;
+    const input = host.querySelector<HTMLInputElement>(".binary-search-input")!;
+    const nextBtn = host.querySelector<HTMLButtonElement>(".binary-search-next")!;
+    const status = host.querySelector<HTMLElement>(".binary-search-status")!;
+
+    controller.focusSearch();
+    expect(document.activeElement).toBe(input);
+
+    input.value = "World";
+    nextBtn.click();
+    await vi.waitFor(() => expect(status.textContent).toBe("一致: 0x00000006"));
+    const marks = host.querySelectorAll("mark.binary-match");
+    expect(marks.length).toBeGreaterThanOrEqual(2);
+    expect([...marks].some((m) => m.textContent === "World")).toBe(true);
+
+    mode.value = "hex";
+    mode.dispatchEvent(new Event("change"));
+    input.value = "48 65";
+    nextBtn.click();
+    await vi.waitFor(() => expect(status.textContent).toBe("一致: 0x00000000"));
+    expect([...host.querySelectorAll("mark.binary-match")].some((m) => m.textContent === "48 65")).toBe(true);
+
     controller.dispose();
   });
 });

@@ -7,6 +7,7 @@ import {
   openInDefaultBrowser,
   probeBinaryPreview,
   readBinaryChunk,
+  searchBinaryPreview,
   readOfficeMedia,
   readOfficePreview,
   readOfficeSheetRange,
@@ -744,6 +745,9 @@ function bindViewerControls() {
       if (activeOfficeController) {
         event.stopPropagation();
         activeOfficeController.openFind();
+      } else if (binaryPreview) {
+        event.stopPropagation();
+        binaryPreview.focusSearch();
       }
     }
   }, { capture: true, signal: viewerDomListeners.signal });
@@ -1684,6 +1688,15 @@ async function renderBinary(text: string, state: ViewerRenderState): Promise<boo
         probe: () => probeBinaryPreview(state.sourcePath, state.archivePath, state.archiveEntry),
         readChunk: (offset, length) =>
           readBinaryChunk(state.sourcePath, state.archivePath, state.archiveEntry, offset, length),
+        search: (needle, fromOffset, forward) =>
+          searchBinaryPreview(
+            state.sourcePath,
+            state.archivePath,
+            state.archiveEntry,
+            Array.from(needle),
+            fromOffset,
+            forward,
+          ),
       });
     controller = createBinaryPreviewController(content, summary, source);
     binaryPreview = controller;
@@ -2129,6 +2142,7 @@ async function start() {
         }
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.FIND_MESSAGE) {
           activeOfficeController?.openFind();
+          binaryPreview?.focusSearch();
           return;
         }
       }, { signal: viewerDomListeners.signal });
@@ -2139,6 +2153,7 @@ async function start() {
       }));
       viewerFindListener.set(await listen(EVENT_NAMES.viewerFind, () => {
         activeOfficeController?.openFind();
+        binaryPreview?.focusSearch();
       }));
       await renderPayload(await takeViewerPayload(win!.label));
     }

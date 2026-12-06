@@ -36,8 +36,9 @@ mod ziptext;
 
 pub use atomic_file::atomic_write;
 pub use binary_preview::{
-    probe_file_binary, read_file_binary_chunk, slice_binary_chunk, BinaryPreviewInfo,
-    BinaryPreviewSourceKind, MAX_BINARY_ARCHIVE_BYTES, MAX_BINARY_CHUNK_BYTES,
+    probe_file_binary, read_file_binary_chunk, search_bytes_binary, search_file_binary,
+    slice_binary_chunk, BinaryPreviewInfo, BinaryPreviewSourceKind, MAX_BINARY_ARCHIVE_BYTES,
+    MAX_BINARY_CHUNK_BYTES, MAX_BINARY_SEARCH_NEEDLE_BYTES,
 };
 pub use bookmarks::{load as load_bookmarks, save as save_bookmarks, Node as BookmarkNode};
 pub use doc::{
