@@ -577,6 +577,12 @@ export class DocumentController {
       && this.session.savePath === path;
     let outcome: api.SaveOutcome;
     let savedRevision = this.editRevision;
+    let saveOverlayShown = false;
+    const saveOverlayTimer = globalThis.setTimeout(() => {
+      if (!this.isSameDocument(request, targetSession)) return;
+      saveOverlayShown = true;
+      this.view.setLoading(true, "保存中…");
+    }, 200);
     try {
       // 7z エントリの書き戻し中にパスワードが要求されたら入力させて再試行する
       outcome = await this.services.withArchivePassword(archiveRelOf(this.session.selectedRelPath), () => {
@@ -588,6 +594,11 @@ export class DocumentController {
         await this.reportError("保存できませんでした", e);
       }
       return false;
+    } finally {
+      globalThis.clearTimeout(saveOverlayTimer);
+      if (saveOverlayShown && this.isSameDocument(request, targetSession)) {
+        this.view.setLoading(false);
+      }
     }
     if (!this.isSameDocument(request, targetSession)) return false;
     if (outcome.kind === "conflict") {

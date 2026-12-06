@@ -17,7 +17,8 @@ pub const CHUNK: usize = 4096; // 1チャンクの最大行数
 pub const CHUNK_MAX_BYTES: usize = 8 * 1024 * 1024; // 1チャンクの最大バイト数 (8 MiB)
 const HEAD_SAMPLE_BYTES: usize = 1024 * 1024; // エンコーディング/バイナリ判定用先頭サンプル (1 MiB)
 const INITIAL_INDEX_BYTES: usize = 4 * 1024 * 1024; // 初回同期インデックス上限 (4 MiB)
-const SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024; // バックグラウンド走査・保存読込単位 (4 MiB)
+const SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024; // バックグラウンド走査読込単位 (4 MiB)
+const SAVE_COPY_BYTES: usize = 8 * 1024 * 1024; // 保存時の未編集連続チャンク一括コピー単位 (8 MiB)
 const INDEX_PROGRESS_INTERVAL_MS: u64 = 100; // UI進捗通知間隔
 const MAX_DECODE_CHUNK_BYTES: usize = 16 * 1024 * 1024; // 1チャンクデコード上限 (16 MiB)
 const CACHE_MAX_CHUNKS: usize = 4;
@@ -686,20 +687,57 @@ impl HugeBuf {
         Ok(())
     }
 
-    // 保存用: 未編集チャンクの生バイトをストリーミング書き出し (末尾チャンク以外は終端改行を除去)
-    pub fn write_raw_chunk_trimmed<W: Write>(&self, c: usize, w: &mut W) -> io::Result<()> {
+    pub fn expected_byte_len(&self) -> u64 {
+        self.expected_len
+    }
+
+    // c_start から始まる連続した未編集チャンク範囲 [c_start..end) の終端を返す。
+    pub fn contiguous_unedited_run_end(&self, c_start: usize) -> usize {
+        self.sync_index();
+        let chunks = self.chunks.borrow();
+        let n = chunks.entries.len();
+        if c_start >= n || self.overlay.contains_key(&c_start) {
+            return c_start;
+        }
+        let mut end = c_start + 1;
+        while end < n
+            && !self.overlay.contains_key(&end)
+            && chunks.entries[end].start_byte == chunks.entries[end - 1].end_byte
+        {
+            end += 1;
+        }
+        end
+    }
+
+    // 保存用: 連続する未編集チャンク範囲 [c_start..c_end_exclusive) の生バイトを一括ストリーミング書き出し
+    // (ファイル末尾チャンクを含まない範囲は終端改行を除去し、呼び出し側の改行付与と整合させる)
+    pub fn write_raw_chunk_range_trimmed<W: Write, F: FnMut(u64)>(
+        &self,
+        c_start: usize,
+        c_end_exclusive: usize,
+        w: &mut W,
+        copy_buf: &mut Vec<u8>,
+        on_written: &mut F,
+    ) -> io::Result<()> {
+        if c_start >= c_end_exclusive {
+            return Ok(());
+        }
         let Some(file) = self.file.as_ref() else {
             return Err(io::Error::other(
                 "元ファイルのハンドルが失われたため保存できません",
             ));
         };
         self.sync_index();
-        let (entry, is_last) = {
+        let (start, mut end, is_last) = {
             let chunks = self.chunks.borrow();
-            (chunks.entries[c], c + 1 >= chunks.entries.len())
+            let first = chunks.entries[c_start];
+            let last = chunks.entries[c_end_exclusive - 1];
+            (
+                first.start_byte,
+                last.end_byte,
+                c_end_exclusive >= chunks.entries.len(),
+            )
         };
-        let start = entry.start_byte;
-        let mut end = entry.end_byte;
         if !is_last && end > start {
             let max_probe = if self.enc == Encoding::Utf16Le { 4 } else { 2 };
             let probe_len = (end - start).min(max_probe) as usize;
@@ -732,19 +770,27 @@ impl HugeBuf {
             }
             end -= trim as u64;
         }
+        let remaining = end.saturating_sub(start);
+        if remaining == 0 {
+            return Ok(());
+        }
+        let want_buf = (remaining.min(SAVE_COPY_BYTES as u64) as usize).max(1);
+        if copy_buf.len() < want_buf {
+            copy_buf.resize(want_buf, 0);
+        }
         let mut pos = start;
-        let mut buf = vec![0u8; SCAN_CHUNK_BYTES.min((end - start) as usize).max(1)];
         while pos < end {
-            let want = ((end - pos) as usize).min(buf.len());
-            let n = file.seek_read(&mut buf[..want], pos)?;
+            let want = ((end - pos) as usize).min(copy_buf.len());
+            let n = file.seek_read(&mut copy_buf[..want], pos)?;
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "保存中に元ファイルが縮小または変更されました",
                 ));
             }
-            w.write_all(&buf[..n])?;
+            w.write_all(&copy_buf[..n])?;
             pos += n as u64;
+            on_written(n as u64);
         }
         Ok(())
     }

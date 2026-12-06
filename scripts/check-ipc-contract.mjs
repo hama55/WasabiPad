@@ -260,6 +260,7 @@ export function checkIpcContract() {
   // 古い生成物を残したままでも通るため、追加・改名・削除の取りこぼしをここで止める。
   const wireStructs = [
     [documentTypes, "DocInfo", "DocInfo"],
+    [documentTypes, "DocumentSaveProgress", "DocumentSaveProgress"],
     [documentTypes, "PosC", "Pos"],
     [documentTypes, "EditResult", "EditResult"],
     [documentTypes, "EditManyItem", "EditManyItem"],

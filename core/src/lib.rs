@@ -44,7 +44,7 @@ pub use doc::{
 pub use buffer::TextSnapshot;
 pub use document_types::{
     DocFindOutcome, DocFindProgress, DocSearchAllBatch, DocSearchAllOutcome, DocSearchHit,
-    DocumentIndexProgress,
+    DocumentIndexProgress, DocumentSaveProgress, SaveProgressPhase,
 };
 pub use huge_search::{find_all_in_range_snapshot, find_in_snapshot, search_all_in_snapshot};
 pub use hugebuf::BackgroundIndexer;
@@ -64,9 +64,9 @@ pub use office_preview::{
 };
 pub use preview_cache::PreviewCache;
 pub use protocol::{
-    EVENT_DOCUMENT_INDEX_PROGRESS, EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_DOC_FIND_PROGRESS,
-    EVENT_DOC_SEARCH_ALL_BATCH, EVENT_EXTERNAL_WINDOW_REQUEST, EVENT_VIEWER_FIND,
-    EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
+    EVENT_DOCUMENT_INDEX_PROGRESS, EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_DOCUMENT_SAVE_PROGRESS,
+    EVENT_DOC_FIND_PROGRESS, EVENT_DOC_SEARCH_ALL_BATCH, EVENT_EXTERNAL_WINDOW_REQUEST,
+    EVENT_VIEWER_FIND, EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
 };
 pub use settings::{app_data_root, load as load_settings, update as update_setting};
 pub use sqlite_preview::{

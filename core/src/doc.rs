@@ -3474,10 +3474,29 @@ impl Doc {
     // 保存。tempへ全量書出し後、排他とmmapを短時間だけ解放して差し替え、即座に再取得する。
     // 保存先が外部で変更されていた場合は本体を上書きせず、退避ファイルへ保存して知らせる。
     pub fn save(&mut self, path: &Path, enc: Encoding, eol: Eol) -> io::Result<SaveOutcome> {
-        self.save_with_reloader(path, enc, eol, |target, classified, encoding| {
-            fileio::open_buffer_as_with_classification(target, classified, encoding, None)
-                .or_else(|_| fileio::open_buffer_with_classification(target, classified, None))
-        })
+        self.save_with_progress(path, enc, eol, |_| {})
+    }
+
+    pub fn save_with_progress<F>(
+        &mut self,
+        path: &Path,
+        enc: Encoding,
+        eol: Eol,
+        mut on_progress: F,
+    ) -> io::Result<SaveOutcome>
+    where
+        F: FnMut(crate::document_types::DocumentSaveProgress),
+    {
+        self.save_with_reloader(
+            path,
+            enc,
+            eol,
+            &mut on_progress,
+            |target, classified, encoding| {
+                fileio::open_buffer_as_with_classification(target, classified, encoding, None)
+                    .or_else(|_| fileio::open_buffer_with_classification(target, classified, None))
+            },
+        )
     }
 
     fn save_with_reloader<F>(
@@ -3485,6 +3504,7 @@ impl Doc {
         path: &Path,
         enc: Encoding,
         eol: Eol,
+        on_progress: &mut dyn FnMut(crate::document_types::DocumentSaveProgress),
         reload: F,
     ) -> io::Result<SaveOutcome>
     where
@@ -3519,7 +3539,8 @@ impl Doc {
                 match fileio::stamp(path) {
                     Ok(current) if current != stored => {
                         let conflict = fileio::conflict_path(path);
-                        let transaction = fileio::begin_save(&conflict, &self.buf, enc, eol)?;
+                        let transaction =
+                            fileio::begin_save_with_progress(&conflict, &self.buf, enc, eol, on_progress)?;
                         transaction
                             .commit(&conflict)
                             .map_err(fileio::SaveCommitError::into_error)?;
@@ -3536,7 +3557,8 @@ impl Doc {
         if !self.buf.is_index_complete() {
             self.buf.wait_for_index()?;
         }
-        let transaction = fileio::begin_save(path, &self.buf, enc, eol)?;
+        let transaction =
+            fileio::begin_save_with_progress(path, &self.buf, enc, eol, on_progress)?;
         let workspace_root = self.source.folder_root().map(Path::to_path_buf);
         // 差し替え中だけ旧mmap/ハンドルを解放する。失敗時は編集中の内容と監視状態を戻す。
         let mut old_buf = std::mem::replace(&mut self.buf, TextBuffer::new());
@@ -7724,9 +7746,13 @@ mod tests {
             d.edit(pos(0, 0), pos(0, 5), pos(0, 0), replacement, false)
                 .unwrap();
             let outcome = d
-                .save_with_reloader(&path, Encoding::Utf8 { bom: false }, Eol::Lf, |_, _, _| {
-                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
-                })
+                .save_with_reloader(
+                    &path,
+                    Encoding::Utf8 { bom: false },
+                    Eol::Lf,
+                    &mut |_| {},
+                    |_, _, _| Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+                )
                 .unwrap();
 
             assert!(matches!(outcome, SaveOutcome::SavedWithWarning { .. }));

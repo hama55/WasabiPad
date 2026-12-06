@@ -3,6 +3,7 @@
 // それ未満は RAM に読み込んでハンドルを即解放し、他アプリからの編集を許す
 // (外部変更は FileStamp の比較で検知する)。保存はストリーム書き。
 use crate::buffer::{Store, TextBuffer};
+use crate::document_types::{DocumentSaveProgress, SaveProgressPhase};
 use crate::hugebuf::HugeBuf;
 use crate::protocol;
 use encoding_rs::SHIFT_JIS;
@@ -13,6 +14,7 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
@@ -800,12 +802,87 @@ pub(crate) fn conflict_path(path: &Path) -> PathBuf {
     unreachable!()
 }
 
+const SAVE_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const SAVE_SYNC_PROGRESS_THRESHOLD: u64 = 16 * 1024 * 1024;
+const HUGE_SAVE_WRITER_CAPACITY: usize = 8 * 1024 * 1024;
+const SMALL_SAVE_WRITER_CAPACITY: usize = 1024 * 1024;
+
+struct SaveProgressTracker<'a> {
+    written: u64,
+    total: u64,
+    last_emit: Instant,
+    emitted_any: bool,
+    on_progress: &'a mut dyn FnMut(DocumentSaveProgress),
+}
+
+impl<'a> SaveProgressTracker<'a> {
+    fn new(total: u64, on_progress: &'a mut dyn FnMut(DocumentSaveProgress)) -> Self {
+        Self {
+            written: 0,
+            total: total.max(1),
+            last_emit: Instant::now(),
+            emitted_any: false,
+            on_progress,
+        }
+    }
+
+    fn on_bytes(&mut self, delta: u64) {
+        self.written = self.written.saturating_add(delta);
+        if self.last_emit.elapsed() >= SAVE_PROGRESS_INTERVAL {
+            self.last_emit = Instant::now();
+            self.emitted_any = true;
+            let percent = ((self.written.min(self.total) * 99) / self.total) as u8;
+            (self.on_progress)(DocumentSaveProgress {
+                written: self.written,
+                total: self.total,
+                percent,
+                phase: SaveProgressPhase::Writing,
+            });
+        }
+    }
+
+    fn emit_syncing(&mut self) {
+        if self.emitted_any || self.total >= SAVE_SYNC_PROGRESS_THRESHOLD {
+            self.emitted_any = true;
+            (self.on_progress)(DocumentSaveProgress {
+                written: self.written.max(self.total),
+                total: self.total,
+                percent: 99,
+                phase: SaveProgressPhase::Syncing,
+            });
+        }
+    }
+}
+
+fn estimate_save_total_bytes(buf: &TextBuffer, eol: Eol) -> u64 {
+    match &buf.store {
+        Store::Huge(h) => h.expected_byte_len().max(1),
+        Store::Small(lines) => {
+            let sep_len = eol.as_str().len() as u64;
+            let body: u64 = lines.iter().map(|l| l.len() as u64).sum();
+            let seps = (lines.len().saturating_sub(1) as u64).saturating_mul(sep_len);
+            body.saturating_add(seps).max(1)
+        }
+    }
+}
+
 // 排他ハンドルとmmapを呼び出し側で解放してからcommitできるよう、tempだけを先に作る。
+#[cfg(test)]
 pub fn begin_save(
     path: &Path,
     buf: &TextBuffer,
     enc: Encoding,
     eol: Eol,
+) -> io::Result<SaveTransaction> {
+    begin_save_with_progress(path, buf, enc, eol, &mut |_| {})
+}
+
+pub fn begin_save_with_progress(
+    path: &Path,
+    buf: &TextBuffer,
+    enc: Encoding,
+    eol: Eol,
+    on_progress: &mut dyn FnMut(DocumentSaveProgress),
 ) -> io::Result<SaveTransaction> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(
@@ -814,11 +891,19 @@ pub fn begin_save(
         TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let tmp = PathBuf::from(tmp);
+    let total = estimate_save_total_bytes(buf, eol);
+    let writer_cap = if buf.is_huge() {
+        HUGE_SAVE_WRITER_CAPACITY
+    } else {
+        SMALL_SAVE_WRITER_CAPACITY
+    };
     let write_result = (|| -> io::Result<()> {
         let f = std::fs::File::create(&tmp)?;
-        let mut w = BufWriter::with_capacity(1 << 20, f);
-        write_stream(&mut w, buf, enc, eol)?;
+        let mut w = BufWriter::with_capacity(writer_cap, f);
+        let mut tracker = SaveProgressTracker::new(total, on_progress);
+        write_stream_with_progress(&mut w, buf, enc, eol, &mut tracker)?;
         w.flush()?;
+        tracker.emit_syncing();
         w.get_ref().sync_all()?;
         Ok(())
     })();
@@ -835,14 +920,35 @@ pub fn encode_buffer_to_bytes(
     eol: Eol,
 ) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_stream(&mut out, buf, enc, eol)?;
+    let mut noop = |_| {};
+    let mut tracker = SaveProgressTracker::new(1, &mut noop);
+    write_stream_with_progress(&mut out, buf, enc, eol, &mut tracker)?;
     Ok(out)
 }
 
+#[cfg(test)]
 fn write_stream<W: Write>(w: &mut W, buf: &TextBuffer, enc: Encoding, eol: Eol) -> io::Result<()> {
+    let mut noop = |_| {};
+    let mut tracker = SaveProgressTracker::new(1, &mut noop);
+    write_stream_with_progress(w, buf, enc, eol, &mut tracker)
+}
+
+fn write_stream_with_progress<W: Write>(
+    w: &mut W,
+    buf: &TextBuffer,
+    enc: Encoding,
+    eol: Eol,
+    tracker: &mut SaveProgressTracker<'_>,
+) -> io::Result<()> {
     match enc {
-        Encoding::Utf8 { bom: true } => w.write_all(&[0xEF, 0xBB, 0xBF])?,
-        Encoding::Utf16Le => w.write_all(&[0xFF, 0xFE])?,
+        Encoding::Utf8 { bom: true } => {
+            w.write_all(&[0xEF, 0xBB, 0xBF])?;
+            tracker.on_bytes(3);
+        }
+        Encoding::Utf16Le => {
+            w.write_all(&[0xFF, 0xFE])?;
+            tracker.on_bytes(2);
+        }
         _ => {}
     }
     let sep = encode_str(enc, eol.as_str())?;
@@ -851,41 +957,60 @@ fn write_stream<W: Write>(w: &mut W, buf: &TextBuffer, enc: Encoding, eol: Eol) 
             for (i, l) in lines.iter().enumerate() {
                 if i > 0 {
                     w.write_all(&sep)?;
+                    tracker.on_bytes(sep.len() as u64);
                 }
-                w.write_all(&encode_str(enc, l)?)?;
+                let encoded = encode_str(enc, l)?;
+                w.write_all(&encoded)?;
+                tracker.on_bytes(encoded.len() as u64);
             }
         }
         Store::Huge(h) => {
             let same = h.matches_format(enc, eol);
             let mut first = true;
-            for c in 0..h.nchunks() {
+            let nchunks = h.nchunks();
+            let mut copy_buf = Vec::new();
+            let mut c = 0usize;
+            while c < nchunks {
                 if let Some(lines) = h.overlay_lines(c) {
                     for l in lines {
                         if !first {
                             w.write_all(&sep)?;
+                            tracker.on_bytes(sep.len() as u64);
                         }
-                        w.write_all(&encode_str(enc, l)?)?;
+                        let encoded = encode_str(enc, l)?;
+                        w.write_all(&encoded)?;
+                        tracker.on_bytes(encoded.len() as u64);
                         first = false;
                     }
+                    c += 1;
                 } else if !h.has_backing_file() {
                     return Err(io::Error::other(
                         "元ファイルのハンドルが失われたため保存できません",
                     ));
                 } else if same {
-                    // 未編集チャンク: 生バイトをそのままストリーミングコピー (最速パス)
+                    // 連続する未編集チャンクを1つのバイト範囲として一括ストリーミングコピー (最速パス)
+                    let run_end = h.contiguous_unedited_run_end(c).max(c + 1);
                     if !first {
                         w.write_all(&sep)?;
+                        tracker.on_bytes(sep.len() as u64);
                     }
-                    h.write_raw_chunk_trimmed(c, w)?;
+                    h.write_raw_chunk_range_trimmed(c, run_end, w, &mut copy_buf, &mut |n| {
+                        tracker.on_bytes(n);
+                    })?;
                     first = false;
+                    c = run_end;
                 } else {
                     for l in h.decode_chunk(c).iter() {
                         if !first {
                             w.write_all(&sep)?;
+                            tracker.on_bytes(sep.len() as u64);
                         }
-                        w.write_all(&encode_str(enc, l)?)?;
+                        let encoded = encode_str(enc, l)?;
+                        w.write_all(&encoded)?;
+                        tracker.on_bytes(encoded.len() as u64);
                         first = false;
                     }
+                    c += 1;
                 }
             }
         }
@@ -1374,5 +1499,67 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
 
         assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    // Feature: 巨大ファイル保存の連続未編集チャンク一括コピー
+    // Scenario: 先頭と中間のみ編集した複数チャンク HugeBuf を元形式で保存してもバイト列が完全に一致する
+    // Given: 4チャンク以上からなる CRLF UTF-8 ファイルを HugeBuf で開き、チャンク0とチャンク2を編集（チャンク1と3..末尾は連続未編集）する
+    // When: begin_save_with_progress で別ファイルへ保存する
+    // Then: 出力バイト列が全行を愚直に結合した期待値と1バイト単位で一致する
+    #[test]
+    fn huge_save_coalesces_contiguous_unedited_chunks_losslessly() {
+        let src = unique_temp_path("coalesce_src");
+        let dst = unique_temp_path("coalesce_dst");
+        let total_lines = crate::hugebuf::CHUNK * 4 + 25;
+        let mut expected: Vec<String> = (0..total_lines)
+            .map(|i| format!("row-{i:06}-payload"))
+            .collect();
+        let raw = expected.join("\r\n");
+        std::fs::write(&src, raw.as_bytes()).unwrap();
+
+        let (huge, enc, eol) = HugeBuf::open(File::open(&src).unwrap()).unwrap();
+        huge.wait_for_index().unwrap();
+        assert!(huge.nchunks() >= 4);
+        let mut buf = TextBuffer::from_huge(huge);
+
+        // 先頭チャンク(0)を編集（バイト長変更）
+        buf.insert(crate::buffer::Pos { line: 0, col: 0 }, "HEAD:");
+        expected[0].insert_str(0, "HEAD:");
+        // チャンク2の先頭行を編集（チャンク1とチャンク3..末尾が未編集ラン）
+        let mid_line = crate::hugebuf::CHUNK * 2;
+        buf.insert(crate::buffer::Pos { line: mid_line, col: 0 }, "MID:");
+        expected[mid_line].insert_str(0, "MID:");
+
+        let mut events = Vec::new();
+        let tx = begin_save_with_progress(&dst, &buf, enc, eol, &mut |p| events.push(p)).unwrap();
+        tx.commit(&dst)
+            .map_err(SaveCommitError::into_error)
+            .unwrap();
+
+        let saved = std::fs::read_to_string(&dst).unwrap();
+        drop(buf);
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&dst);
+
+        assert_eq!(saved, expected.join("\r\n"));
+    }
+
+    // Feature: 巨大ファイル保存の進捗通知
+    // Scenario: SaveProgressTracker が書き出し進捗とディスク同期フェーズを順に通知する
+    // Given: total が同期進捗閾値以上の SaveProgressTracker
+    // When: 書き出し後に emit_syncing を呼ぶ
+    // Then: SaveProgressPhase::Syncing と percent=99 が通知される
+    #[test]
+    fn save_progress_tracker_emits_syncing_phase_for_large_saves() {
+        let mut events = Vec::new();
+        {
+            let mut emit = |p: DocumentSaveProgress| events.push(p);
+            let mut tracker = SaveProgressTracker::new(SAVE_SYNC_PROGRESS_THRESHOLD, &mut emit);
+            tracker.on_bytes(SAVE_SYNC_PROGRESS_THRESHOLD);
+            tracker.emit_syncing();
+        }
+        assert!(events
+            .last()
+            .is_some_and(|p| p.phase == SaveProgressPhase::Syncing && p.percent == 99));
     }
 }

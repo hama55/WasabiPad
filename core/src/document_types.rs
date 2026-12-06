@@ -106,6 +106,23 @@ pub struct DocumentIndexProgress {
     pub error: Option<String>,
 }
 
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum SaveProgressPhase {
+    Writing,
+    Syncing,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
+#[ts(export)]
+pub struct DocumentSaveProgress {
+    pub written: u64,
+    pub total: u64,
+    pub percent: u8,
+    pub phase: SaveProgressPhase,
+}
+
 #[derive(Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
 #[ts(export, rename = "Pos")]
 pub struct PosC {

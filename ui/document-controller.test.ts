@@ -1087,6 +1087,36 @@ describe("Feature: DocumentController", () => {
     expect(await saving).toBe(true);
     expect(controller.current.dirty).toBe(true);
   });
+
+  // Feature: 長時間保存時の遅延オーバーレイ表示
+  // Scenario: 保存が200msを超えたときだけ保存中オーバーレイを表示し完了時に閉じる
+  // Given: 編集済みの文書で saveFile が未解決の Promise を返す
+  // When: save() 開始後 200ms 経過してから saved で解決する
+  // Then: 200ms 経過で setLoading(true, "保存中…") が呼ばれ、完了時に setLoading(false) で閉じる
+  it("Scenario: 長時間保存時に遅延して保存中オーバーレイを出し完了で閉じる", async () => {
+    vi.useFakeTimers();
+    try {
+      const { view, controller } = fakeView();
+      controller.applyDocInfo(info());
+      controller.onEdit(10);
+      let resolveSave!: (outcome: api.SaveOutcome) => void;
+      vi.spyOn(api, "saveFile").mockReturnValueOnce(new Promise<api.SaveOutcome>((resolve) => {
+        resolveSave = resolve;
+      }));
+
+      const saving = controller.save();
+      expect(view.setLoading).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(view.setLoading).toHaveBeenCalledWith(true, "保存中…");
+
+      resolveSave({ kind: "saved", modified_at: 1730000000000 });
+      expect(await saving).toBe(true);
+      expect(view.setLoading).toHaveBeenLastCalledWith(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("Feature: fileNameOf", () => {

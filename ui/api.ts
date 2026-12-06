@@ -13,6 +13,8 @@ import type { DocSearchAllBatch } from "./generated/DocSearchAllBatch";
 import type { DocSearchAllOutcome } from "./generated/DocSearchAllOutcome";
 import type { DocSearchHit } from "./generated/DocSearchHit";
 import type { DocumentIndexProgress } from "./generated/DocumentIndexProgress";
+import type { DocumentSaveProgress } from "./generated/DocumentSaveProgress";
+import type { SaveProgressPhase } from "./generated/SaveProgressPhase";
 import type { Encoding } from "./generated/Encoding";
 import type { Eol } from "./generated/Eol";
 import type { ExternalCheck } from "./generated/ExternalCheck";
@@ -90,6 +92,8 @@ export type {
   DocSearchAllOutcome,
   DocSearchHit,
   DocumentIndexProgress,
+  DocumentSaveProgress,
+  SaveProgressPhase,
   Encoding,
   Eol,
   ExternalCheck,
@@ -213,6 +217,8 @@ export const onDocumentLoadProgress = (handler: (progress: DocumentLoadProgress)
   listen<DocumentLoadProgress>(EVENT_NAMES.documentLoadProgress, (event) => handler(event.payload));
 export const onDocumentIndexProgress = (handler: (progress: DocumentIndexProgress) => void) =>
   listen<DocumentIndexProgress>(EVENT_NAMES.documentIndexProgress, (event) => handler(event.payload));
+export const onDocumentSaveProgress = (handler: (progress: DocumentSaveProgress) => void) =>
+  listen<DocumentSaveProgress>(EVENT_NAMES.documentSaveProgress, (event) => handler(event.payload));
 export const onDocFindProgress = (handler: (progress: DocFindProgress) => void) =>
   listen<DocFindProgress>(EVENT_NAMES.docFindProgress, (event) => handler(event.payload));
 export const onDocSearchAllBatch = (handler: (batch: DocSearchAllBatch) => void) =>

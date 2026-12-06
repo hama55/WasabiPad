@@ -8,7 +8,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import * as api from "./api";
 import type { GitPreviewTarget } from "./viewer-git";
-import { applyDocumentLoadProgress } from "./document-load-progress";
+import { applyDocumentLoadProgress, applyDocumentSaveProgress } from "./document-load-progress";
 import type { EditorPorts } from "./editor";
 import { createDiagramAssetReader, diagramAssetPrefix } from "./diagram-asset-reader";
 import { EditingSurfaceHost } from "./editing-surface-host";
@@ -197,6 +197,7 @@ let imageCleanupTimer: number | undefined;
 let externalRequestChain = Promise.resolve();
 const workspaceSearchListener = createAsyncUnlisten();
 const documentLoadListener = createAsyncUnlisten();
+const documentSaveListener = createAsyncUnlisten();
 const externalWindowListener = createAsyncUnlisten();
 const dragDropListener = createAsyncUnlisten();
 const viewerFindListener = createAsyncUnlisten();
@@ -1578,6 +1579,12 @@ void api.onDocumentIndexProgress((progress) => {
 })
   .catch((error) => reportBackgroundError("インデックス進捗の受信を開始できませんでした", error));
 
+void api.onDocumentSaveProgress((progress) => {
+  applyDocumentSaveProgress(loading, loadingMessage, progress);
+})
+  .then((unlisten) => documentSaveListener.set(unlisten))
+  .catch((error) => reportBackgroundError("保存進捗の受信を開始できませんでした", error));
+
 void api.onDocFindProgress((progress) => {
   editor.acceptFindProgress(progress);
 })
@@ -1718,6 +1725,7 @@ window.addEventListener("beforeunload", () => {
   });
   workspaceSearchListener.dispose();
   documentLoadListener.dispose();
+  documentSaveListener.dispose();
   externalWindowListener.dispose();
   dragDropListener.dispose();
   viewerFindListener.dispose();

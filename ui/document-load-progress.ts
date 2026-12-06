@@ -1,3 +1,5 @@
+import type { DocumentSaveProgress } from "./generated/DocumentSaveProgress";
+
 export interface DocumentLoadProgress {
   loaded: number;
   total: number;
@@ -16,5 +18,25 @@ export function applyDocumentLoadProgress(
 ): boolean {
   if (loading.hidden) return false;
   message.textContent = documentLoadProgressMessage(progress);
+  return true;
+}
+
+export function documentSaveProgressMessage(
+  progress: Pick<DocumentSaveProgress, "percent" | "phase">,
+): string {
+  if (progress.phase === "syncing") {
+    return "保存中… 99%（ディスク反映中…）";
+  }
+  const percent = Math.max(0, Math.min(99, Math.round(progress.percent)));
+  return `保存中… ${percent}%`;
+}
+
+export function applyDocumentSaveProgress(
+  loading: HTMLElement,
+  message: HTMLElement,
+  progress: Pick<DocumentSaveProgress, "percent" | "phase">,
+): boolean {
+  if (loading.hidden) return false;
+  message.textContent = documentSaveProgressMessage(progress);
   return true;
 }

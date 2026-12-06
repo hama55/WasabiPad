@@ -9,8 +9,8 @@ use wasabipad_core::{
     find_all_in_range_snapshot, find_in_snapshot, search_all_in_snapshot, Doc, DocFindOutcome,
     DocFindProgress, DocInfo, DocSearchAllOutcome, EditManyItem, EditManyResult, EditResult,
     EncodingId, Eol, ExternalCheck, ExternalMergePreview, FindCursor, FindOutcome, FindResult,
-    FolderEntry, OpenAs, PosC, ReplaceChunkResult, SaveOutcome, EVENT_DOC_FIND_PROGRESS,
-    EVENT_DOC_SEARCH_ALL_BATCH,
+    FolderEntry, OpenAs, PosC, ReplaceChunkResult, SaveOutcome, EVENT_DOCUMENT_SAVE_PROGRESS,
+    EVENT_DOC_FIND_PROGRESS, EVENT_DOC_SEARCH_ALL_BATCH,
 };
 
 use crate::commands::search::{DocFindCancel, DocSearchAllCancel};
@@ -630,7 +630,9 @@ pub(crate) fn save_file(
     app: &AppHandle,
 ) -> Result<SaveOutcome, String> {
     let (outcome, indexer) = with_doc(&state, |doc| {
-        let outcome = doc.save(&PathBuf::from(path), enc.into(), eol)?;
+        let outcome = doc.save_with_progress(&PathBuf::from(path), enc.into(), eol, |progress| {
+            let _ = app.emit(EVENT_DOCUMENT_SAVE_PROGRESS, progress);
+        })?;
         Ok::<_, std::io::Error>((outcome, doc.take_background_indexer()))
     })?
     .map_err(|e| e.to_string())?;
