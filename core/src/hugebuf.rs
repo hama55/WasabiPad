@@ -10,8 +10,29 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::windows::fs::FileExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+pub(crate) fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn wait_unpoison<'a, T>(
+    cvar: &Condvar,
+    guard: MutexGuard<'a, T>,
+) -> MutexGuard<'a, T> {
+    cvar.wait(guard)
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn wait_timeout_unpoison<'a, T>(
+    cvar: &Condvar,
+    guard: MutexGuard<'a, T>,
+    timeout: Duration,
+) -> (MutexGuard<'a, T>, std::sync::WaitTimeoutResult) {
+    cvar.wait_timeout(guard, timeout)
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 pub const CHUNK: usize = 4096; // 1チャンクの最大行数
 pub const CHUNK_MAX_BYTES: usize = 8 * 1024 * 1024; // 1チャンクの最大バイト数 (8 MiB)
@@ -48,6 +69,7 @@ pub(crate) struct IndexShared {
     pub(crate) file_len: u64,
     pub(crate) status: IndexStatus,
     pub(crate) edit_line_delta: AtomicIsize,
+    pub(crate) worker_active: bool,
 }
 
 impl IndexShared {
@@ -147,13 +169,29 @@ impl ChunkTable {
     }
 }
 
+struct WorkerActiveGuard {
+    shared: Arc<(Mutex<IndexShared>, Condvar)>,
+}
+
+impl Drop for WorkerActiveGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock_unpoison(lock);
+        guard.worker_active = false;
+        cvar.notify_all();
+    }
+}
+
 pub struct BackgroundIndexer {
+    // 重要: file を active_guard より先に宣言し、Drop 時にファイルハンドルが必ず先に閉じてから
+    // worker_active = false を通知する (Windows での rename/削除競合防止)。
     file: Arc<File>,
     index_id: u64,
     shared: Arc<(Mutex<IndexShared>, Condvar)>,
     cancelled: Arc<AtomicBool>,
     enc: Encoding,
     start_offset: u64,
+    _active_guard: WorkerActiveGuard,
 }
 
 impl BackgroundIndexer {
@@ -178,7 +216,7 @@ impl BackgroundIndexer {
                 Ok(n) => n,
                 Err(error) => {
                     let snapshot = {
-                        let mut guard = lock.lock().unwrap();
+                        let mut guard = lock_unpoison(lock);
                         guard.status = IndexStatus::Failed(error.to_string());
                         cvar.notify_all();
                         guard.progress_snapshot(self.index_id)
@@ -237,9 +275,9 @@ impl BackgroundIndexer {
             }
 
             if !newly_completed.is_empty() {
-                let last_end = newly_completed.last().unwrap().end_byte;
+                let last_end = newly_completed.last().map(|e| e.end_byte).unwrap_or(offset);
                 let maybe_snapshot = {
-                    let mut guard = lock.lock().unwrap();
+                    let mut guard = lock_unpoison(lock);
                     guard.entries.extend(newly_completed);
                     guard.indexed_bytes = last_end;
                     guard.indexed_orig_lines += new_lines;
@@ -261,7 +299,7 @@ impl BackgroundIndexer {
             } else if last_emit.elapsed() >= Duration::from_millis(INDEX_PROGRESS_INTERVAL_MS) {
                 last_emit = Instant::now();
                 let snapshot = {
-                    let guard = lock.lock().unwrap();
+                    let guard = lock_unpoison(lock);
                     guard.progress_snapshot(self.index_id)
                 };
                 if !on_progress(snapshot) {
@@ -278,7 +316,7 @@ impl BackgroundIndexer {
         }
         let tail_lines = chunk_lines + 1;
         let snapshot = {
-            let mut guard = lock.lock().unwrap();
+            let mut guard = lock_unpoison(lock);
             guard.entries.push(ChunkEntry {
                 start_byte: chunk_start,
                 end_byte: offset,
@@ -549,6 +587,7 @@ impl HugeBuf {
                 file_len: final_file_len,
                 status,
                 edit_line_delta: AtomicIsize::new(0),
+                worker_active: false,
             }),
             Condvar::new(),
         ));
@@ -574,7 +613,7 @@ impl HugeBuf {
     }
 
     fn sync_index(&self) {
-        let guard = self.shared.0.lock().unwrap();
+        let guard = lock_unpoison(&self.shared.0);
         let mut chunks = self.chunks.borrow_mut();
         chunks.sync_from(&guard);
     }
@@ -584,22 +623,23 @@ impl HugeBuf {
     }
 
     pub fn is_index_complete(&self) -> bool {
-        let guard = self.shared.0.lock().unwrap();
+        let guard = lock_unpoison(&self.shared.0);
         !matches!(guard.status, IndexStatus::Building)
     }
 
     pub fn take_background_indexer(&self) -> Option<BackgroundIndexer> {
         let file = self.file.as_ref()?.clone();
         let start_offset = {
-            let guard = self.shared.0.lock().unwrap();
+            let mut guard = lock_unpoison(&self.shared.0);
             if !matches!(guard.status, IndexStatus::Building) {
                 return None;
             }
+            if self.worker_started.swap(true, Ordering::AcqRel) {
+                return None;
+            }
+            guard.worker_active = true;
             guard.indexed_bytes
         };
-        if self.worker_started.swap(true, Ordering::AcqRel) {
-            return None;
-        }
         Some(BackgroundIndexer {
             file,
             index_id: self.index_id,
@@ -607,6 +647,9 @@ impl HugeBuf {
             cancelled: self.cancelled.clone(),
             enc: self.enc,
             start_offset,
+            _active_guard: WorkerActiveGuard {
+                shared: self.shared.clone(),
+            },
         })
     }
 
@@ -615,11 +658,11 @@ impl HugeBuf {
             indexer.run(|_| true);
         }
         let (lock, cvar) = &*self.shared;
-        let mut guard = lock.lock().unwrap();
+        let mut guard = lock_unpoison(lock);
         while matches!(guard.status, IndexStatus::Building)
             && !self.cancelled.load(Ordering::Relaxed)
         {
-            guard = cvar.wait(guard).unwrap();
+            guard = wait_unpoison(cvar, guard);
         }
         let result = match &guard.status {
             IndexStatus::Complete => Ok(()),
@@ -633,15 +676,15 @@ impl HugeBuf {
 
     pub fn wait_for_index_progress(&self, timeout: Duration) {
         let (lock, cvar) = &*self.shared;
-        let guard = lock.lock().unwrap();
+        let guard = lock_unpoison(lock);
         if matches!(guard.status, IndexStatus::Building) {
-            let _ = cvar.wait_timeout(guard, timeout).unwrap();
+            let _ = wait_timeout_unpoison(cvar, guard, timeout);
         }
         self.sync_index();
     }
 
     pub fn line_count(&self) -> usize {
-        let guard = self.shared.0.lock().unwrap();
+        let guard = lock_unpoison(&self.shared.0);
         guard.apply_delta(guard.estimated_orig_lines())
     }
 
@@ -668,8 +711,14 @@ impl HugeBuf {
     }
 
     pub(crate) fn release_backing_file(&mut self) -> bool {
-        self.cancelled.store(true, Ordering::Relaxed);
-        self.shared.1.notify_all();
+        self.cancelled.store(true, Ordering::Release);
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock_unpoison(lock);
+        cvar.notify_all();
+        while guard.worker_active {
+            guard = wait_unpoison(cvar, guard);
+        }
+        drop(guard);
         self.file.take().is_some()
     }
 
@@ -683,6 +732,11 @@ impl HugeBuf {
                 ));
             }
             self.file = Some(Arc::new(file));
+            self.cancelled.store(false, Ordering::Release);
+            self.worker_started.store(false, Ordering::Release);
+            if !self.is_index_complete() {
+                self.ensure_background_indexer_started();
+            }
         }
         Ok(())
     }
@@ -846,34 +900,11 @@ impl HugeBuf {
         self.overlay.get(&c).map(Arc::as_ref)
     }
 
-    pub fn decode_chunk(&self, c: usize) -> Arc<Vec<String>> {
-        {
-            let mut cache = self.cache.borrow_mut();
-            if let Some(i) = cache.iter().position(|(k, _, _)| *k == c) {
-                let e = cache.remove(i);
-                let arc = e.2.clone();
-                cache.insert(0, e);
-                return arc;
-            }
-        }
-        self.sync_index();
-        let entry = self.chunks.borrow().entries[c];
-        let want = entry.orig_lines as usize;
-        let Some(file) = self.file.as_ref() else {
-            return Arc::new(vec![String::new(); want]);
-        };
-        let raw_len = entry
-            .end_byte
-            .saturating_sub(entry.start_byte)
-            .min(MAX_DECODE_CHUNK_BYTES as u64) as usize;
-        let raw = match read_exact_at_or_eof(file, entry.start_byte, raw_len) {
-            Ok(bytes) => bytes,
-            Err(_) => return Arc::new(vec![String::new(); want]),
-        };
+    fn decode_raw_lines(&self, raw: &[u8], want: usize) -> Vec<String> {
         let mut lines = Vec::with_capacity(want);
         let mut start = 0usize;
         if self.enc == Encoding::Utf16Le {
-            for p in find_utf16le_newlines(&raw) {
+            for p in find_utf16le_newlines(raw) {
                 lines.push(decode_bytes(self.enc, &raw[start..p]));
                 start = p + 2;
                 if lines.len() == want {
@@ -881,7 +912,7 @@ impl HugeBuf {
                 }
             }
         } else {
-            for p in memchr::memchr_iter(b'\n', &raw) {
+            for p in memchr::memchr_iter(b'\n', raw) {
                 lines.push(decode_bytes(self.enc, &raw[start..p]));
                 start = p + 1;
                 if lines.len() == want {
@@ -901,8 +932,11 @@ impl HugeBuf {
                 .map(crate::fileio::sanitize_binary_text)
                 .collect();
         }
-        let approx_bytes: usize = lines.iter().map(|s| s.len() + 24).sum();
-        let arc = Arc::new(lines);
+        lines
+    }
+
+    fn insert_cache(&self, c: usize, arc: &Arc<Vec<String>>) {
+        let approx_bytes: usize = arc.iter().map(|s| s.len() + 24).sum();
         let mut cache = self.cache.borrow_mut();
         cache.insert(0, (c, approx_bytes, arc.clone()));
         while cache.len() > CACHE_MAX_CHUNKS {
@@ -913,7 +947,65 @@ impl HugeBuf {
         {
             cache.pop();
         }
-        arc
+    }
+
+    pub fn try_decode_chunk(&self, c: usize) -> io::Result<Arc<Vec<String>>> {
+        {
+            let mut cache = self.cache.borrow_mut();
+            if let Some(i) = cache.iter().position(|(k, _, _)| *k == c) {
+                let e = cache.remove(i);
+                let arc = e.2.clone();
+                cache.insert(0, e);
+                return Ok(arc);
+            }
+        }
+        self.sync_index();
+        let entry = self.chunks.borrow().entries[c];
+        let want = entry.orig_lines as usize;
+        let full_len = entry.end_byte.saturating_sub(entry.start_byte);
+        if full_len > MAX_DECODE_CHUNK_BYTES as u64 {
+            return Err(io::Error::other(
+                "1チャンクの上限(16 MiB)を超える長い行が含まれるため形式変換保存または編集できません",
+            ));
+        }
+        let Some(file) = self.file.as_ref() else {
+            return Err(io::Error::other(
+                "元ファイルのハンドルが失われたため読み込めません",
+            ));
+        };
+        let raw_len = full_len as usize;
+        let raw = read_exact_at_or_eof(file, entry.start_byte, raw_len)?;
+        if raw.len() < raw_len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "保存または読込中に元ファイルが縮小または変更されました",
+            ));
+        }
+        let arc = Arc::new(self.decode_raw_lines(&raw, want));
+        self.insert_cache(c, &arc);
+        Ok(arc)
+    }
+
+    pub fn decode_chunk(&self, c: usize) -> Arc<Vec<String>> {
+        if let Ok(arc) = self.try_decode_chunk(c) {
+            return arc;
+        }
+        self.sync_index();
+        let entry = self.chunks.borrow().entries[c];
+        let want = entry.orig_lines as usize;
+        let Some(file) = self.file.as_ref() else {
+            return Arc::new(vec![String::new(); want]);
+        };
+        let raw_len = entry
+            .end_byte
+            .saturating_sub(entry.start_byte)
+            .min(MAX_DECODE_CHUNK_BYTES as u64) as usize;
+        let raw = match read_exact_at_or_eof(file, entry.start_byte, raw_len) {
+            Ok(bytes) => bytes,
+            Err(_) => return Arc::new(vec![String::new(); want]),
+        };
+        // 切り捨てまたは縮小したチャンクはキャッシュに入れず表示専用として返す
+        Arc::new(self.decode_raw_lines(&raw, want))
     }
 
     pub fn line(&self, i: usize) -> String {
@@ -932,12 +1024,16 @@ impl HugeBuf {
         }
     }
 
-    fn materialize(&mut self, c: usize) {
-        if !self.overlay.contains_key(&c) {
-            let arc = self.decode_chunk(c);
-            self.overlay.insert(c, arc);
-            self.cache.borrow_mut().retain(|(k, _, _)| *k != c);
+    fn materialize(&mut self, c: usize) -> bool {
+        if self.overlay.contains_key(&c) {
+            return true;
         }
+        let Ok(arc) = self.try_decode_chunk(c) else {
+            return false;
+        };
+        self.overlay.insert(c, arc);
+        self.cache.borrow_mut().retain(|(k, _, _)| *k != c);
+        true
     }
 
     pub fn insert(&mut self, pos: Pos, text: &str) -> Pos {
@@ -948,7 +1044,9 @@ impl HugeBuf {
         }
         let line = pos.line.min(total - 1);
         let (c, j) = self.chunks.borrow_mut().locate(line);
-        self.materialize(c);
+        if !self.materialize(c) {
+            return Pos { line, col: 0 };
+        }
         let Some(lines) = self.overlay.get_mut(&c).map(Arc::make_mut) else {
             return Pos { line, col: 0 };
         };
@@ -983,10 +1081,7 @@ impl HugeBuf {
             chunks.synced_total_lines += added;
             chunks.prefix_valid = false;
         }
-        self.shared
-            .0
-            .lock()
-            .unwrap()
+        lock_unpoison(&self.shared.0)
             .edit_line_delta
             .fetch_add(added as isize, Ordering::Relaxed);
         Pos {
@@ -1009,7 +1104,9 @@ impl HugeBuf {
         let (c1, j1) = self.chunks.borrow_mut().locate(s_line);
         let (c2, j2) = self.chunks.borrow_mut().locate(e_line);
         if c1 == c2 {
-            self.materialize(c1);
+            if !self.materialize(c1) {
+                return String::new();
+            }
             let Some(lines) = self.overlay.get_mut(&c1).map(Arc::make_mut) else {
                 return String::new();
             };
@@ -1050,16 +1147,14 @@ impl HugeBuf {
                 chunks.synced_total_lines -= n;
                 chunks.prefix_valid = false;
             }
-            self.shared
-                .0
-                .lock()
-                .unwrap()
+            lock_unpoison(&self.shared.0)
                 .edit_line_delta
                 .fetch_sub(n as isize, Ordering::Relaxed);
             removed
         } else {
-            self.materialize(c1);
-            self.materialize(c2);
+            if !self.materialize(c1) || !self.materialize(c2) {
+                return String::new();
+            }
             let s_col = self
                 .overlay
                 .get(&c1)
@@ -1120,10 +1215,7 @@ impl HugeBuf {
                 chunks.synced_total_lines = chunks.synced_total_lines.saturating_sub(removed_lines);
                 chunks.prefix_valid = false;
             }
-            self.shared
-                .0
-                .lock()
-                .unwrap()
+            lock_unpoison(&self.shared.0)
                 .edit_line_delta
                 .fetch_sub(removed_lines as isize, Ordering::Relaxed);
             removed
@@ -1480,5 +1572,134 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: 巨大チャンクと外部縮小に対する再エンコード保存の破損防止
+    // Scenario: 16 MiB超の単一行チャンクを改行コード変更保存しようとするとサイレント切り捨てせずエラーで拒否する
+    // Given: MAX_DECODE_CHUNK_BYTES (16 MiB) を超える1行ファイルを開いた HugeBuf
+    // When: 改行コードを変更して encode_buffer_to_bytes() で書き出す（same == false 経路）
+    // Then: サイレントに切り捨て保存されずエラーが返る
+    #[test]
+    fn reencode_save_rejects_oversized_chunk_instead_of_truncating() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_oversized_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oversized.txt");
+        let content = vec![b'a'; MAX_DECODE_CHUNK_BYTES + 1024];
+        std::fs::write(&path, &content).unwrap();
+
+        let file = crate::fileio::open_shared(&path).unwrap();
+        let (huge, enc, orig_eol) = HugeBuf::open(file).unwrap();
+        huge.wait_for_index().unwrap();
+
+        let other_eol = if orig_eol == Eol::Lf {
+            Eol::Crlf
+        } else {
+            Eol::Lf
+        };
+        let buf = crate::buffer::TextBuffer::from_huge(huge);
+        let err = crate::fileio::encode_buffer_to_bytes(&buf, enc, other_eol).unwrap_err();
+        assert!(
+            err.to_string().contains("16 MiB"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: 巨大チャンクと外部縮小に対する再エンコード保存の破損防止
+    // Scenario: 外部から縮小されたファイルを改行コード変更保存しようとすると UnexpectedEof で拒否する
+    // Given: 複数行ファイルを非ロック共有モードで開いた HugeBuf
+    // When: 外部からファイルを縮小した後に改行コードを変えて encode_buffer_to_bytes() を呼ぶ
+    // Then: 空行で上書きされず UnexpectedEof エラーで中断する
+    #[test]
+    fn reencode_save_rejects_externally_truncated_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_reencode_trunc_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shrink_reencode.txt");
+        let original = (0..50)
+            .map(|i| format!("line-{i:04}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, &original).unwrap();
+
+        let file = crate::fileio::open_shared(&path).unwrap();
+        let (huge, enc, _eol) = HugeBuf::open(file).unwrap();
+        std::fs::write(&path, "abc").unwrap();
+
+        let buf = crate::buffer::TextBuffer::from_huge(huge);
+        let err = crate::fileio::encode_buffer_to_bytes(&buf, enc, Eol::Crlf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: HugeBuf バックグラウンド索引とファイルハンドル解放・復元の同期
+    // Scenario: 索引稼働中に backing file を解放して復元すると、索引が再開して全行完了する
+    // Given: 初回同期上限 (4 MiB) を超えバックグラウンド索引が必要なファイルを開いた HugeBuf
+    // When: 索引スレッド起動後に release_backing_file() で解放し、restore_backing_file() で復元する
+    // Then: 解放時にファイルハンドルが確実に解放され、復元後に wait_for_index() が全行を完了する
+    #[test]
+    fn release_and_restore_backing_file_resumes_background_indexing() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_release_restore_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.txt");
+        let line_payload = "x".repeat(90);
+        let total_lines = 60_000usize; // > 5 MiB (> INITIAL_INDEX_BYTES)
+        let mut raw = String::with_capacity(total_lines * 100);
+        for i in 0..total_lines {
+            if i > 0 {
+                raw.push('\n');
+            }
+            raw.push_str(&format!("{i:06}:{line_payload}"));
+        }
+        std::fs::write(&path, &raw).unwrap();
+
+        let file = crate::fileio::open_shared(&path).unwrap();
+        let (mut huge, _enc, _eol) = HugeBuf::open(file).unwrap();
+        assert!(!huge.is_index_complete(), "初回は部分索引のはず");
+
+        huge.ensure_background_indexer_started();
+        assert!(huge.release_backing_file());
+        assert!(!huge.has_backing_file());
+
+        // 復元後は索引が再開して全行完了できること
+        let reopened = crate::fileio::open_shared(&path).unwrap();
+        huge.restore_backing_file(reopened).unwrap();
+        huge.wait_for_index().unwrap();
+        assert!(huge.is_index_complete());
+        assert_eq!(huge.line_count(), total_lines);
+        assert_eq!(huge.line(total_lines - 1), format!("{:06}:{line_payload}", total_lines - 1));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: Mutex ポイズン時の連鎖クラッシュ防止
+    // Scenario: パニックでポイズンされた Mutex でも lock_unpoison が安全にロックを取得できる
+    // Given: 別スレッドのパニックによりポイズンされた Mutex<usize>
+    // When: lock_unpoison() を呼び出す
+    // Then: パニックせず内部値へアクセスできる
+    #[test]
+    fn lock_unpoison_recovers_from_poisoned_mutex() {
+        let m = Arc::new(Mutex::new(42usize));
+        let m2 = Arc::clone(&m);
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        assert_eq!(*lock_unpoison(&m), 42);
     }
 }

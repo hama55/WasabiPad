@@ -125,7 +125,7 @@ impl ExternalHtmlPreviews {
                 }
                 buf
             };
-            let mime = external_asset_type(&path);
+            let mime = external_asset_type(&path)?;
             #[cfg(target_os = "windows")]
             let local = format!("http://wasabi-ext.localhost/{id}/");
             #[cfg(not(target_os = "windows"))]
@@ -167,6 +167,9 @@ fn scoped_asset(root: &Path, relative: &str) -> Option<PathBuf> {
     for component in relative_path.components() {
         match component {
             Component::Normal(segment) => {
+                if segment.to_str().is_some_and(|s| s.starts_with('.')) {
+                    return None;
+                }
                 has_component = true;
                 current.push(segment);
                 let meta = std::fs::symlink_metadata(&current).ok()?;
@@ -184,43 +187,43 @@ fn scoped_asset(root: &Path, relative: &str) -> Option<PathBuf> {
     (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
-fn external_asset_type(path: &Path) -> &'static str {
+fn external_asset_type(path: &Path) -> Option<&'static str> {
     match path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .as_deref()
     {
-        Some("html" | "htm") => "text/html; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json" | "map") => "application/json; charset=utf-8",
-        Some("wasm") => "application/wasm",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("avif") => "image/avif",
-        Some("ico") => "image/x-icon",
-        Some("bmp") => "image/bmp",
-        Some("woff") => "font/woff",
-        Some("woff2") => "font/woff2",
-        Some("ttf") => "font/ttf",
-        Some("otf") => "font/otf",
-        Some("mp3") => "audio/mpeg",
-        Some("wav") => "audio/wav",
-        Some("ogg") => "audio/ogg",
-        Some("flac") => "audio/flac",
-        Some("m4a") => "audio/mp4",
-        Some("aac") => "audio/aac",
-        Some("mid" | "midi") => "audio/midi",
-        Some("mp4") => "video/mp4",
-        Some("webm") => "video/webm",
-        Some("vtt") => "text/vtt; charset=utf-8",
-        Some("xml" | "musicxml" | "mei") => "application/xml; charset=utf-8",
-        Some("txt" | "csv") => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
+        Some("html" | "htm") => Some("text/html; charset=utf-8"),
+        Some("js" | "mjs") => Some("text/javascript; charset=utf-8"),
+        Some("css") => Some("text/css; charset=utf-8"),
+        Some("json" | "map") => Some("application/json; charset=utf-8"),
+        Some("wasm") => Some("application/wasm"),
+        Some("svg") => Some("image/svg+xml"),
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("avif") => Some("image/avif"),
+        Some("ico") => Some("image/x-icon"),
+        Some("bmp") => Some("image/bmp"),
+        Some("woff") => Some("font/woff"),
+        Some("woff2") => Some("font/woff2"),
+        Some("ttf") => Some("font/ttf"),
+        Some("otf") => Some("font/otf"),
+        Some("mp3") => Some("audio/mpeg"),
+        Some("wav") => Some("audio/wav"),
+        Some("ogg") => Some("audio/ogg"),
+        Some("flac") => Some("audio/flac"),
+        Some("m4a") => Some("audio/mp4"),
+        Some("aac") => Some("audio/aac"),
+        Some("mid" | "midi") => Some("audio/midi"),
+        Some("mp4") => Some("video/mp4"),
+        Some("webm") => Some("video/webm"),
+        Some("vtt") => Some("text/vtt; charset=utf-8"),
+        Some("xml" | "musicxml" | "mei") => Some("application/xml; charset=utf-8"),
+        Some("txt" | "csv") => Some("text/plain; charset=utf-8"),
+        _ => None,
     }
 }
 
@@ -469,6 +472,38 @@ mod tests {
         assert_eq!(previews.serve(req()).status(), 200);
         previews.remove("viewer-1", id).unwrap();
         assert_eq!(previews.serve(req()).status(), 404);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Feature: 外部 HTML プレビューの許可拡張子ホワイトリストとドットファイル遮断
+    // Scenario: 親フォルダに同居する .env や未許可拡張子ファイルを 404 で拒否し許可アセットのみ配信する
+    // Given: index.html と同じフォルダに .env・secret.key・app.js がある
+    // When: index.html・app.js・.env・secret.key を serve で要求する
+    // Then: index.html と app.js は 200 を返し、.env と secret.key は 404 で拒否される
+    #[test]
+    fn rejects_dotfiles_and_non_allowlisted_extensions() {
+        let dir = unique_dir("allowlist");
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("index.html");
+        std::fs::write(&entry, "<!doctype html><p>ok</p>").unwrap();
+        std::fs::write(dir.join("app.js"), "console.log('ok')").unwrap();
+        std::fs::write(dir.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(dir.join("secret.key"), "PRIVATE KEY").unwrap();
+
+        let previews = ExternalHtmlPreviews::default();
+        let id = "835b41d8-d3a4-40af-979c-e9feb50e9ee6";
+        previews.register(id.into(), entry, "main".into()).unwrap();
+
+        let req = |path: &str| {
+            Request::builder()
+                .uri(format!("/{id}/{path}"))
+                .body(Vec::new())
+                .unwrap()
+        };
+        assert_eq!(previews.serve(req("index.html")).status(), 200);
+        assert_eq!(previews.serve(req("app.js")).status(), 200);
+        assert_eq!(previews.serve(req(".env")).status(), 404);
+        assert_eq!(previews.serve(req("secret.key")).status(), 404);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

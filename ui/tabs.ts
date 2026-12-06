@@ -650,7 +650,12 @@ export class TabManager {
       if (!succeeded) {
         if (wasInterrupted) {
           this.interruptedTabId = null;
-          await this.doc.newFile(false, null, null);
+          const active = this.active();
+          if (active?.kind === "folder" && active.path) {
+            this.showMissingDocument(active.path);
+          } else {
+            await this.doc.newFile(false, null, null);
+          }
         }
         return { succeeded: false, current: null };
       }

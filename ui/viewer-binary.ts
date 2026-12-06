@@ -548,14 +548,17 @@ export function createBinaryPreviewController(
     : null;
   resizeObserver?.observe(viewport);
 
+  let loadGeneration = 0;
+
   const load = async () => {
     if (disposed) return;
+    const myLoadGen = ++loadGeneration;
     host.replaceChildren(root);
     summary.classList.remove("warning");
     summary.textContent = "読み込み中...";
     try {
       const info = await source.probe();
-      if (disposed) return;
+      if (disposed || myLoadGen !== loadGeneration) return;
       totalBytes = Math.max(0, info.totalBytes);
       totalLines = binaryLineCount(totalBytes);
       hexDigits = offsetHexDigits(totalBytes);
@@ -564,7 +567,7 @@ export function createBinaryPreviewController(
       updateHeader();
       await renderVisibleRange(true);
     } catch (error) {
-      if (disposed) return;
+      if (disposed || myLoadGen !== loadGeneration) return;
       renderError(error);
     }
   };
@@ -585,6 +588,7 @@ export function createBinaryPreviewController(
 
   const dispose = () => {
     disposed = true;
+    loadGeneration++;
     renderGeneration++;
     searchGeneration++;
     if (scrollRaf) {

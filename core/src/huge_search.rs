@@ -7,8 +7,8 @@ use crate::document_types::{
 };
 use crate::fileio::{sanitize_binary_text, Encoding};
 use crate::hugebuf::{
-    decode_bytes, find_utf16le_newlines, read_exact_at_or_eof, ChunkEntry, HugeSearchSnapshot,
-    IndexStatus,
+    decode_bytes, find_utf16le_newlines, lock_unpoison, read_exact_at_or_eof,
+    wait_timeout_unpoison, ChunkEntry, HugeSearchSnapshot, IndexStatus,
 };
 use crate::search::{
     build_matcher, byte_col_to_char_col, char_col_to_byte_col, line_equals, prefix_match_end,
@@ -232,7 +232,7 @@ impl<'a> HugeIndexView<'a> {
     }
 
     fn refresh(&mut self) -> Result<(), String> {
-        let guard = self.snap.shared.0.lock().unwrap();
+        let guard = lock_unpoison(&self.snap.shared.0);
         if self.entries.len() < guard.entries.len() {
             for &entry in &guard.entries[self.entries.len()..] {
                 self.start_lines.push(self.total_lines);
@@ -284,13 +284,13 @@ impl<'a> HugeIndexView<'a> {
                 return Ok(None);
             }
             let (lock, cvar) = &*self.snap.shared;
-            let guard = lock.lock().unwrap();
+            let guard = lock_unpoison(lock);
             if matches!(guard.status, IndexStatus::Building)
                 && guard.entries.len() <= c
                 && !cancel.load(Ordering::Relaxed)
                 && !self.snap.index_cancelled.load(Ordering::Relaxed)
             {
-                let _ = cvar.wait_timeout(guard, INDEX_WAIT_TIMEOUT).unwrap();
+                let _ = wait_timeout_unpoison(cvar, guard, INDEX_WAIT_TIMEOUT);
             }
         }
     }
@@ -305,14 +305,14 @@ impl<'a> HugeIndexView<'a> {
                 return Ok(true);
             }
             let (lock, cvar) = &*self.snap.shared;
-            let guard = lock.lock().unwrap();
+            let guard = lock_unpoison(lock);
             let prev_len = guard.entries.len();
             if matches!(guard.status, IndexStatus::Building)
                 && prev_len <= self.entries.len()
                 && !cancel.load(Ordering::Relaxed)
                 && !self.snap.index_cancelled.load(Ordering::Relaxed)
             {
-                let _ = cvar.wait_timeout(guard, INDEX_WAIT_TIMEOUT).unwrap();
+                let _ = wait_timeout_unpoison(cvar, guard, INDEX_WAIT_TIMEOUT);
             }
         }
     }
@@ -327,12 +327,12 @@ impl<'a> HugeIndexView<'a> {
                 return Ok(true);
             }
             let (lock, cvar) = &*self.snap.shared;
-            let guard = lock.lock().unwrap();
+            let guard = lock_unpoison(lock);
             if matches!(guard.status, IndexStatus::Building)
                 && !cancel.load(Ordering::Relaxed)
                 && !self.snap.index_cancelled.load(Ordering::Relaxed)
             {
-                let _ = cvar.wait_timeout(guard, INDEX_WAIT_TIMEOUT).unwrap();
+                let _ = wait_timeout_unpoison(cvar, guard, INDEX_WAIT_TIMEOUT);
             }
         }
     }
@@ -2404,7 +2404,7 @@ fn scan_window_find_first(
                         &mut scratch,
                     ) {
                         best_pos.fetch_min(idx, Ordering::Relaxed);
-                        let mut guard = best_hit.lock().unwrap();
+                        let mut guard = lock_unpoison(&best_hit);
                         if guard.as_ref().is_none_or(|(prev, _, _)| idx < *prev) {
                             *guard = Some((idx, s, e));
                         }
@@ -2414,7 +2414,10 @@ fn scan_window_find_first(
         }
     });
 
-    best_hit.into_inner().unwrap().map(|(_, s, e)| (s, e))
+    best_hit
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .map(|(_, s, e)| (s, e))
 }
 
 /// 後方ウィンドウ並列: descs はチャンク降順。最小 idx (= 最大チャンク番号) の最後ヒットを採用。
@@ -2482,7 +2485,7 @@ fn scan_window_find_last(
                         &mut scratch,
                     ) {
                         best_pos.fetch_min(idx, Ordering::Relaxed);
-                        let mut guard = best_hit.lock().unwrap();
+                        let mut guard = lock_unpoison(&best_hit);
                         if guard.as_ref().is_none_or(|(prev, _, _)| idx < *prev) {
                             *guard = Some((idx, s, e));
                         }
@@ -2492,7 +2495,10 @@ fn scan_window_find_last(
         }
     });
 
-    best_hit.into_inner().unwrap().map(|(_, s, e)| (s, e))
+    best_hit
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .map(|(_, s, e)| (s, e))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3058,7 +3064,7 @@ fn search_all_single_small(
                         &mut raw_hits,
                     );
                     let batch = {
-                        let mut guard = collector.lock().unwrap();
+                        let mut guard = lock_unpoison(&collector);
                         guard.push_chunk(
                             c,
                             raw_hits,
@@ -3078,7 +3084,7 @@ fn search_all_single_small(
         w_start = w_end;
     }
 
-    let col = collector.into_inner().unwrap();
+    let col = collector.into_inner().unwrap_or_else(|e| e.into_inner());
     let total_found = col.hits.len();
     DocSearchAllOutcome {
         search_id,
@@ -3117,7 +3123,7 @@ fn search_all_single_huge(
             Ok(Some(_)) => {}
             Ok(None) => break,
             Err(err) => {
-                let col = collector.into_inner().unwrap();
+                let col = collector.into_inner().unwrap_or_else(|e| e.into_inner());
                 let total_found = col.hits.len();
                 return DocSearchAllOutcome {
                     search_id,
@@ -3171,7 +3177,7 @@ fn search_all_single_huge(
                             &mut raw_hits,
                         );
                         let batch = {
-                            let mut guard = collector.lock().unwrap();
+                            let mut guard = lock_unpoison(&collector);
                             guard.push_chunk(
                                 desc.index,
                                 raw_hits,
@@ -3192,7 +3198,7 @@ fn search_all_single_huge(
         w_start = w_end;
     }
 
-    let col = collector.into_inner().unwrap();
+    let col = collector.into_inner().unwrap_or_else(|e| e.into_inner());
     let total_found = col.hits.len();
     DocSearchAllOutcome {
         search_id,

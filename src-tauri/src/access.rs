@@ -183,6 +183,27 @@ pub(crate) fn authorize_viewer_archive_asset(
     Ok(())
 }
 
+pub(crate) fn asset_scope_needs_parent_dir(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("md" | "markdown" | "mkd" | "mdown" | "html" | "htm" | "svg" | "txt")
+    )
+}
+
+pub(crate) fn allow_asset_scope_for_file(app: &tauri::AppHandle, path: &Path) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    let scope = app.asset_protocol_scope();
+    let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if target.is_file() {
+        let _ = scope.allow_file(&target);
+    }
+}
+
 pub(crate) fn allow_asset_scope_for_path(app: &tauri::AppHandle, path: &Path) {
     if path.as_os_str().is_empty() {
         return;
@@ -193,8 +214,10 @@ pub(crate) fn allow_asset_scope_for_path(app: &tauri::AppHandle, path: &Path) {
         let _ = scope.allow_directory(&target, true);
     } else {
         let _ = scope.allow_file(&target);
-        if let Some(parent) = target.parent() {
-            let _ = scope.allow_directory(parent, true);
+        if asset_scope_needs_parent_dir(&target) {
+            if let Some(parent) = target.parent() {
+                let _ = scope.allow_directory(parent, true);
+            }
         }
     }
 }
@@ -694,9 +717,28 @@ mod tests {
 
     // Feature: assetProtocol の動的スコープ許可
     // Scenario: 開いた文書・ビューア対象・外部プレビュー出力のファイルと親ディレクトリのみ assetProtocol へ許可する
+    // Feature: assetProtocol スコープの最小権限化
+    // Scenario: 相対アセット参照を持つマークアップ文書のみ親ディレクトリ許可対象とし、メディア・バイナリ等はファイル単体許可に限定する
+    // Given: Markdown/HTML 文書と、動画・画像・PDF・SQLite・アーカイブのファイルパス
+    // When: asset_scope_needs_parent_dir を判定する
+    // Then: Markdown/HTML/SVG/TXT のみ true、動画・画像・PDF・SQLite・7z 等は false を返す
+    #[test]
+    fn asset_scope_limits_parent_directory_grant_to_markup_documents() {
+        assert!(asset_scope_needs_parent_dir(Path::new("notes.md")));
+        assert!(asset_scope_needs_parent_dir(Path::new("index.HTML")));
+        assert!(asset_scope_needs_parent_dir(Path::new("diagram.svg")));
+        assert!(!asset_scope_needs_parent_dir(Path::new("video.mp4")));
+        assert!(!asset_scope_needs_parent_dir(Path::new("photo.png")));
+        assert!(!asset_scope_needs_parent_dir(Path::new("manual.pdf")));
+        assert!(!asset_scope_needs_parent_dir(Path::new("data.sqlite")));
+        assert!(!asset_scope_needs_parent_dir(Path::new("archive.7z")));
+    }
+
+    // Feature: assetProtocol スコープの最小権限化
+    // Scenario: allow_asset_scope_for_path / allow_asset_scope_for_file は AppHandle 経由で最小権限のスコープを付与する
     // Given: assetProtocol.scope が空配列で起動した Tauri AppHandle
-    // When: allow_asset_scope_for_path に実在ファイルまたはディレクトリパスを渡す
-    // Then: ディレクトリなら再帰許可、ファイルなら当該ファイルと親ディレクトリのみ再帰許可する（AppHandle 実体が必要なため仕様記述のみ）
+    // When: allow_asset_scope_for_path / allow_asset_scope_for_file に実在パスを渡す
+    // Then: マークアップ文書以外はファイル単体のみ許可する（AppHandle 実体が必要なため仕様記述のみ）
     #[test]
     fn allow_asset_scope_for_path_spec() {}
 

@@ -1017,20 +1017,29 @@ async function waitForImageLayout(image: HTMLImageElement): Promise<boolean> {
   return loaded;
 }
 
-function waitForFrameLayout(frame: HTMLIFrameElement): Promise<boolean> {
+function waitForFrameLayout(frame: HTMLIFrameElement, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
     let timeout: number | undefined;
     const finish = (ready: boolean) => {
       window.clearTimeout(timeout);
       frame.removeEventListener("load", onLoad);
       frame.removeEventListener("error", onError);
+      signal?.removeEventListener("abort", onAbort);
       resolve(ready);
     };
     const onLoad = () => finish(true);
     const onError = () => finish(false);
+    const onAbort = () => finish(false);
     frame.addEventListener("load", onLoad, { once: true });
     frame.addEventListener("error", onError, { once: true });
-    timeout = window.setTimeout(() => finish(false), 2000);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    // 大型動的 HTML/PDF は 2 秒で load が完了しない場合があるため、
+    // タイムアウト時はエラー置換せずフレーム表示とプロトコル登録を維持する。
+    timeout = window.setTimeout(() => finish(true), 2000);
   });
 }
 
@@ -1236,7 +1245,7 @@ async function renderPdf(
     return {
       wrapper,
       setSource: (url) => { frame.src = url; },
-      waitForReady: () => waitForFrameLayout(frame),
+      waitForReady: () => waitForFrameLayout(frame, renderAbortController.signal),
       markFailure: () => {
         markPdfLoadFailure(frame, name);
         replaceWithViewerError(wrapper, name);
@@ -1310,7 +1319,7 @@ async function renderHtml(
     const frame = wrapper.querySelector<HTMLIFrameElement>(".viewer-html");
     wrapper.classList.add("viewer-pending");
     content.appendChild(wrapper);
-    const ready = frame ? await waitForFrameLayout(frame) : true;
+    const ready = frame ? await waitForFrameLayout(frame, signal) : true;
     if (!ready) replaceWithViewerError(wrapper, name);
     if (generation !== renderGeneration) {
       wrapper.remove();
@@ -1511,20 +1520,26 @@ async function renderMarkdown(
   }
 }
 
+function disposeFormatControllers() {
+  disposeSqlitePreview?.();
+  disposeSqlitePreview = null;
+  gitPreview?.dispose();
+  gitPreview = null;
+  disposeOfficePreview?.();
+  disposeOfficePreview = null;
+  activeOfficeController = null;
+  binaryPreview?.dispose();
+  binaryPreview = null;
+  diffPreview?.dispose();
+  diffPreview = null;
+}
+
 async function renderSqlite(
   _text: string,
   state: ViewerRenderState,
 ): Promise<boolean> {
   const generation = beginRender();
-  disposeSqlitePreview?.();
-  disposeSqlitePreview = null;
-  binaryPreview?.dispose();
-  binaryPreview = null;
-  diffPreview?.dispose();
-  diffPreview = null;
-  disposeOfficePreview?.();
-  disposeOfficePreview = null;
-  activeOfficeController = null;
+  disposeFormatControllers();
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];
@@ -1543,10 +1558,15 @@ async function renderSqlite(
       read: readSqlitePreview,
       getRowLimit: () => getSetting("sqlitePreviewRows"),
     });
-    disposeSqlitePreview = controller.dispose;
-    return await controller.load();
+    const dispose = controller.dispose;
+    disposeSqlitePreview = dispose;
+    const loaded = await controller.load();
+    return loaded && generation === renderGeneration;
   } finally {
-    if (generation !== renderGeneration) controller?.dispose();
+    if (generation !== renderGeneration && controller) {
+      controller.dispose();
+      if (disposeSqlitePreview === controller.dispose) disposeSqlitePreview = null;
+    }
     finishRender(generation);
   }
 }
@@ -1579,7 +1599,7 @@ function renderVideo(_text: string, state: ViewerRenderState): boolean {
 
 async function renderGit(text: string, state: ViewerRenderState): Promise<boolean> {
   const generation = beginRender();
-  gitPreview?.dispose();
+  disposeFormatControllers();
   disposeImagePan?.();
   disposeImagePan = null;
   chartController.clear();
@@ -1600,12 +1620,16 @@ async function renderGit(text: string, state: ViewerRenderState): Promise<boolea
     gitPreview = controller;
     summary.classList.remove("warning");
     summary.textContent = "Git履歴";
-    return await controller.load();
+    const loaded = await controller.load();
+    return loaded && generation === renderGeneration;
   } catch (error) {
     if (generation === renderGeneration) replaceWithViewerError(content, String(error));
     return generation === renderGeneration;
   } finally {
-    if (generation !== renderGeneration) controller?.dispose();
+    if (generation !== renderGeneration && controller) {
+      controller.dispose();
+      if (gitPreview === controller) gitPreview = null;
+    }
     finishRender(generation);
   }
 }
@@ -1615,15 +1639,7 @@ async function renderOffice(
   state: ViewerRenderState,
 ): Promise<boolean> {
   const generation = beginRender();
-  disposeOfficePreview?.();
-  disposeOfficePreview = null;
-  activeOfficeController = null;
-  disposeSqlitePreview?.();
-  disposeSqlitePreview = null;
-  binaryPreview?.dispose();
-  binaryPreview = null;
-  diffPreview?.dispose();
-  diffPreview = null;
+  disposeFormatControllers();
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];
@@ -1631,6 +1647,7 @@ async function renderOffice(
   replaceActiveScopedPreviews(null, null);
   revokeArchiveAssetUrls();
   let controller: OfficePreviewController | null = null;
+  let ownDispose: (() => void) | null = null;
   try {
     const hasArchiveTarget = state.archivePath !== null && state.archiveEntry !== null;
     if (!state.sourcePath && !hasArchiveTarget) {
@@ -1659,15 +1676,18 @@ async function renderOffice(
       },
     );
     activeOfficeController = controller;
-    disposeOfficePreview = () => {
+    ownDispose = () => {
       controller?.dispose();
       if (activeOfficeController === controller) activeOfficeController = null;
     };
-    return await controller.load();
+    disposeOfficePreview = ownDispose;
+    const loaded = await controller.load();
+    return loaded && generation === renderGeneration;
   } finally {
-    if (generation !== renderGeneration) {
-      controller?.dispose();
+    if (generation !== renderGeneration && controller) {
+      controller.dispose();
       if (activeOfficeController === controller) activeOfficeController = null;
+      if (disposeOfficePreview === ownDispose) disposeOfficePreview = null;
     }
     finishRender(generation);
   }
@@ -1685,10 +1705,7 @@ async function renderBinary(text: string, state: ViewerRenderState): Promise<boo
     return true;
   }
   const generation = beginRender();
-  binaryPreview?.dispose();
-  binaryPreview = null;
-  diffPreview?.dispose();
-  diffPreview = null;
+  disposeFormatControllers();
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];
@@ -1718,8 +1735,8 @@ async function renderBinary(text: string, state: ViewerRenderState): Promise<boo
     await controller.load();
     return generation === renderGeneration;
   } finally {
-    if (generation !== renderGeneration) {
-      controller?.dispose();
+    if (generation !== renderGeneration && controller) {
+      controller.dispose();
       if (binaryPreview === controller) binaryPreview = null;
     }
     finishRender(generation);
@@ -1735,13 +1752,7 @@ function renderDiff(text: string, state: ViewerRenderState): boolean {
     return true;
   }
   const generation = beginRender();
-  binaryPreview?.dispose();
-  binaryPreview = null;
-  disposeSqlitePreview?.();
-  disposeSqlitePreview = null;
-  disposeOfficePreview?.();
-  disposeOfficePreview = null;
-  activeOfficeController = null;
+  disposeFormatControllers();
   disposeImagePan?.();
   disposeImagePan = null;
   currentRows = [];

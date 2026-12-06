@@ -473,9 +473,18 @@ export class DocumentController {
   showMissingDocument(path: string) {
     this.view.hideExternalBanner();
     this.session.readOnly = true;
+    this.session.dirty = false;
+    this.session.savePath = null;
+    this.session.displayPath = path;
+    this.session.lineCount = 1;
+    this.session.indexedLineCount = 1;
+    this.session.indexId = 0;
+    this.session.lineCountEstimated = false;
     this.view.statusbar.setFormat(this.session);
+    this.view.statusbar.setLineCount(1);
     this.view.addressbar.render(path, null);
     this.view.editor.open(1, true);
+    this.updateTitle();
   }
 
   async reloadWithEncoding(encoding: api.ReadEncoding): Promise<boolean> {
@@ -599,6 +608,9 @@ export class DocumentController {
       && this.session.savePath === path;
     let outcome: api.SaveOutcome;
     let savedRevision = this.editRevision;
+    let eolAtSaveStart = this.session.eol;
+    const savedFormatEncoding = format.encoding;
+    const savedFormatEol = format.eol;
     let saveOverlayShown = false;
     const saveOverlayTimer = globalThis.setTimeout(() => {
       if (!this.isSameDocument(request, targetSession)) return;
@@ -609,7 +621,8 @@ export class DocumentController {
       // 7z エントリの書き戻し中にパスワードが要求されたら入力させて再試行する
       outcome = await this.services.withArchivePassword(archiveRelOf(this.session.selectedRelPath), () => {
         savedRevision = this.editRevision;
-        return this.services.api.saveFile(path, format.encoding, format.eol);
+        eolAtSaveStart = this.session.eol;
+        return this.services.api.saveFile(path, savedFormatEncoding, savedFormatEol);
       });
     } catch (e) {
       if (this.isSameDocument(request, targetSession) && !this.services.isPasswordCancelled(e)) {
@@ -632,13 +645,15 @@ export class DocumentController {
       return false;
     }
     const saveWarning = outcome.kind === "savedwithwarning" ? outcome.warning : null;
-    this.session.encoding = format.encoding;
-    this.session.eol = format.eol;
+    this.session.encoding = savedFormatEncoding;
+    if (this.session.eol === eolAtSaveStart) {
+      this.session.eol = savedFormatEol;
+    }
     this.session.savePath = path;
     delete this.session.draftSavePath;
     this.session.displayPath = path;
-    this.session.sourceEncoding = this.session.encoding;
-    this.session.sourceEol = this.session.eol;
+    this.session.sourceEncoding = savedFormatEncoding;
+    this.session.sourceEol = savedFormatEol;
     this.savedEditRevision = savedRevision;
     this.session.dirty = this.hasUnsavedChanges();
     if (!folderDraftRoot && !savingSelectedEntryInPlace) {

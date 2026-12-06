@@ -961,7 +961,7 @@ async fn external_preview_resolve(
         )?;
         if request.output_format == external_preview_runner::ExternalPreviewFormat::Svg {
             if let Some(ref resolved) = resolved {
-                access::allow_asset_scope_for_path(
+                access::allow_asset_scope_for_file(
                     &app,
                     std::path::Path::new(&resolved.output_path),
                 );
@@ -1034,7 +1034,7 @@ async fn external_preview_generate(
             displayed_output_path.as_deref().map(std::path::Path::new),
         )?;
         if request.output_format == external_preview_runner::ExternalPreviewFormat::Svg {
-            access::allow_asset_scope_for_path(&app, &result.output_path);
+            access::allow_asset_scope_for_file(&app, &result.output_path);
         }
         Ok(access::strip_windows_verbatim_prefix(&result.output_path))
     })
@@ -1072,7 +1072,7 @@ async fn external_preview_save(
             if let external_preview_runner::ExternalPreviewSaveOutcome::Saved { ref output_path } =
                 outcome
             {
-                access::allow_asset_scope_for_path(&app, std::path::Path::new(output_path));
+                access::allow_asset_scope_for_file(&app, std::path::Path::new(output_path));
             }
         }
         Ok(outcome)
@@ -2549,9 +2549,8 @@ fn main() {
                 app.state::<AllowedDiffTargets>().remove_for_owner(label);
                 if access::is_main_window_label(label) {
                     app.state::<BinaryArchiveCache>().clear();
-                    let _ = app
-                        .state::<external_preview_runner::ExternalPreviewOperations>()
-                        .cleanup_all();
+                    // 外部プレビューの一時生成物・子プロセス回収は RunEvent::Exit 側で実施し、
+                    // イベントループの同期ブロックと viewer-* 表示中生成物の先行削除を防ぐ。
                 }
             }
         })

@@ -241,4 +241,43 @@ describe("Feature: バイナリプレビューの検索と縦揃えレイアウ�
 
     controller.dispose();
   });
+
+  // Feature: バイナリプレビューの連続 load() 競合防止
+  // Scenario: 先行する load() の probe() が後続の load() より遅く完了しても古い結果で上書きされない
+  // Given: probe() の完了順を制御できるカスタム BinarySource
+  // When: 1回目の load() を開始し、完了前に2回目の load() を完了させてから1回目を解決する
+  // Then: 2回目の totalBytes と表示内容が維持され、1回目の古いサイズで上書きされない
+  it("Scenario: 連続 load() で古い probe() 応答が新しい表示を上書きしない", async () => {
+    const host = document.createElement("div");
+    const summary = document.createElement("span");
+    let resolveFirst!: (info: { totalBytes: number }) => void;
+    let probeCall = 0;
+    const latestBytes = new TextEncoder().encode("NEW!!");
+    const controller = createBinaryPreviewController(host, summary, {
+      isMemory: true,
+      probe: () => {
+        probeCall += 1;
+        if (probeCall === 1) {
+          return new Promise((resolve) => { resolveFirst = resolve; });
+        }
+        return Promise.resolve({ totalBytes: latestBytes.length });
+      },
+      read: async (offset, length) => latestBytes.slice(offset, offset + length),
+      search: async () => null,
+      updateText: () => {},
+    });
+
+    const first = controller.load();
+    controller.updateText("NEW!!");
+    await vi.waitFor(() => {
+      expect(summary.textContent).toContain("5");
+    });
+
+    resolveFirst({ totalBytes: 9999 });
+    await first;
+
+    expect(summary.textContent).toContain("5");
+    expect(summary.textContent).not.toContain("9,999");
+    controller.dispose();
+  });
 });

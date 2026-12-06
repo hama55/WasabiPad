@@ -245,4 +245,49 @@ describe("viewer-diff", () => {
     expect(css).toMatch(/\.diff-sbs-cell\s+\.diff-text\s*\{[^}]*white-space:\s*pre-wrap/);
     expect(css).toMatch(/\.diff-columns-bar\.is-sbs\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*1fr\)/);
   });
+
+  // Feature: 巨大差分の段階描画による UI フリーズ防止
+  // Scenario: 1,200行の差分を描画すると初回は上限500行のみDOM生成し、さらに表示で後続行を展開できる
+  // Given: 1,200行のコンテキスト行と末尾に差分行を持つ TextDiffResult
+  // When: 比較先を選択して描画し、「さらに表示」ボタンをクリックする
+  // Then: 初回は500行のみ描画されて「さらに表示」が表示され、押下後に後続行が追加描画される
+  it("Scenario: 巨大差分で初回DOM生成を500行に制限し段階的に追加描画する", async () => {
+    const rows = Array.from({ length: 1200 }, (_, i) => ({
+      kind: (i === 1199 ? "added" : "context") as "added" | "context",
+      leftLine: i === 1199 ? null : i + 1,
+      rightLine: i + 1,
+      text: `line-${i + 1}`,
+      changeGroup: i === 1199 ? 0 : null,
+    }));
+    const ports: DiffPreviewPorts = {
+      pickTargetFile: vi.fn().mockResolvedValue("C:\\work\\huge.txt"),
+      computeDiff: vi.fn().mockResolvedValue(sampleResult({
+        addedLines: 1,
+        removedLines: 0,
+        changeCount: 1,
+        hunks: [{ leftStart: 1, leftCount: 1199, rightStart: 1, rightCount: 1200, rows }],
+      })),
+    };
+    const controller = createDiffPreviewController(contentEl, summaryEl, ports, {
+      docText: "huge",
+      docLabel: "huge.txt",
+      defaultDir: null,
+    });
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="pick"]')!.click();
+    await vi.waitFor(() => {
+      expect(contentEl.querySelectorAll(".diff-line").length).toBe(500);
+    });
+    const loadMore = contentEl.querySelector<HTMLButtonElement>('[data-diff-action="load-more"]');
+    expect(loadMore).not.toBeNull();
+
+    loadMore!.click();
+    expect(contentEl.querySelectorAll(".diff-line").length).toBe(1000);
+
+    // 末尾の変更箇所へジャンプすると残りの行まで自動展開される
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="next"]')!.click();
+    expect(contentEl.querySelectorAll(".diff-line").length).toBe(1200);
+    expect(contentEl.querySelector('[data-diff-action="load-more"]')).toBeNull();
+    controller.dispose();
+  });
 });

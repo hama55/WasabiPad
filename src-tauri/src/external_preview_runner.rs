@@ -891,8 +891,7 @@ impl ExternalPreviewOperations {
         };
         jobs.completed.values().any(|completed| {
             completed.output_path == output_path
-                || fs::canonicalize(&completed.output_path)
-                    .is_ok_and(|canonical| canonical == canonical_target)
+                || completed.canonical_output_path == canonical_target
         })
     }
 

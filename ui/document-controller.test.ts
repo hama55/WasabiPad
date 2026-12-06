@@ -1193,6 +1193,68 @@ describe("Feature: DocumentController", () => {
       dirty: false,
     });
   });
+
+  // Feature: 欠損文書表示時のセッション状態整合性
+  // Scenario: 編集中に外部削除された文書の showMissingDocument で未保存フラグと旧保存先をクリアする
+  // Given: dirty=true・savePath設定済みの通常ファイルを開いている DocumentController
+  // When: showMissingDocument("C:\\gone.txt") を呼ぶ
+  // Then: readOnly=true・dirty=false・savePath=null・displayPath="C:\\gone.txt" となりタイトル更新される
+  it("Scenario: showMissingDocument で dirty と savePath をリセットしタイトル更新する", async () => {
+    const { view, controller } = fakeView();
+    vi.spyOn(api, "openPath").mockResolvedValueOnce(info({
+      path: "C:\\gone.txt",
+      line_count: 10,
+    }));
+    expect(await controller.openPath("C:\\gone.txt")).toBe(true);
+    controller.onEdit(10);
+    expect(controller.current.dirty).toBe(true);
+    expect(controller.current.savePath).toBe("C:\\gone.txt");
+
+    view.setTitle.mockClear();
+    controller.showMissingDocument("C:\\gone.txt");
+
+    expect(controller.current).toMatchObject({
+      readOnly: true,
+      dirty: false,
+      savePath: null,
+      displayPath: "C:\\gone.txt",
+      lineCount: 1,
+      indexId: 0,
+      lineCountEstimated: false,
+    });
+    expect(view.setTitle).toHaveBeenCalled();
+  });
+
+  // Feature: 非同期保存中の改行コード変更保護
+  // Scenario: saveFile 実行中にステータスバーから改行コードを変更しても保存完了時に上書き消失しない
+  // Given: CRLF のファイルを開き、非同期 saveFile が完了待ちの状態
+  // When: 保存完了前に setEol("lf") を呼び、その後に saveFile を解決する
+  // Then: session.eol は "lf" のまま保持され、sourceEol は保存済みの "crlf"、dirty は true を維持する
+  it("Scenario: 非同期保存中の改行コード変更が保存完了時の上書きで消えない", async () => {
+    const { view } = fakeView();
+    let resolveSave!: (outcome: api.SaveOutcome) => void;
+    const saveFile = vi.fn(() => new Promise<api.SaveOutcome>((resolve) => { resolveSave = resolve; }));
+    const controller = new DocumentController(view, {
+      ...services(),
+      api: {
+        ...api,
+        openPath: vi.fn(async () => info({ path: "C:\\notes\\eol.txt", enc: "utf8", eol: "crlf" })),
+        saveFile,
+      },
+    });
+    expect(await controller.openPath("C:\\notes\\eol.txt")).toBe(true);
+    controller.onEdit(10);
+
+    const saving = controller.save();
+    controller.setEol("lf");
+    resolveSave({ kind: "saved", modified_at: 1234 });
+    expect(await saving).toBe(true);
+
+    expect(saveFile).toHaveBeenCalledWith("C:\\notes\\eol.txt", "utf8", "crlf");
+    expect(controller.current.eol).toBe("lf");
+    expect(controller.current.sourceEol).toBe("crlf");
+    expect(controller.current.dirty).toBe(true);
+  });
 });
 
 describe("Feature: fileNameOf", () => {

@@ -1262,20 +1262,55 @@ impl Doc {
         rel_path: &str,
         open_as: Option<OpenAs>,
     ) -> Option<Self> {
-        let root = self.workspace_root()?;
-        let resolved = crate::link::resolve_workspace_target(&root, rel_path).ok();
-        if crate::folder::split_archive_entry_path(rel_path).is_some()
-            || (resolved
+        if let Some(root) = self.workspace_root() {
+            if let Some((archive_rel, _)) = crate::folder::split_archive_entry_path(rel_path) {
+                let mut selection = Self::empty_with_archive_port(Arc::clone(&self.archive_port));
+                selection.source.root = Some(root.clone());
+                selection.sevenz_passwords = self.sevenz_passwords.clone();
+                if let Ok(archive_real) = crate::link::resolve_workspace_target(&root, archive_rel) {
+                    if self.source.path() == Some(archive_real.as_path()) {
+                        selection.open_as = self.open_as;
+                        selection.source.target = Target::Archive {
+                            path: archive_real,
+                            source_file: None,
+                            entries: None,
+                            editable_entry: None,
+                        };
+                    }
+                }
+                return Some(selection);
+            }
+            let resolved = crate::link::resolve_workspace_target(&root, rel_path).ok();
+            if resolved
                 .as_deref()
                 .is_some_and(|target| self.source.path() == Some(target))
-                && self.open_as == open_as)
-        {
-            return None;
+                && self.open_as == open_as
+            {
+                return None;
+            }
+            let mut selection = Self::empty_with_archive_port(Arc::clone(&self.archive_port));
+            selection.source.root = Some(root);
+            selection.sevenz_passwords = self.sevenz_passwords.clone();
+            return Some(selection);
         }
-        let mut selection = Self::empty_with_archive_port(Arc::clone(&self.archive_port));
-        selection.source.root = Some(root);
-        selection.sevenz_passwords = self.sevenz_passwords.clone();
-        Some(selection)
+        if let Target::Archive {
+            path,
+            entries: None,
+            ..
+        } = &self.source.target
+        {
+            let mut selection = Self::empty_with_archive_port(Arc::clone(&self.archive_port));
+            selection.open_as = self.open_as;
+            selection.sevenz_passwords = self.sevenz_passwords.clone();
+            selection.source.target = Target::Archive {
+                path: path.clone(),
+                source_file: fileio::open_exclusive(path).ok(),
+                entries: None,
+                editable_entry: None,
+            };
+            return Some(selection);
+        }
+        None
     }
 
     // zip/xlsx/xls は拡張子で判定し、中身は読まないまま「未展開」状態で開く。
@@ -2709,6 +2744,11 @@ impl Doc {
     // 同じフォルダを再オープンしたときだけ、セッション内削除の復元履歴を引き継ぐ。
     // 別フォルダへ移る場合は相対パスが別の対象を指すため引き継がない。
     pub fn take_deleted_entries_from(&mut self, previous: &mut Doc) {
+        for (path, password) in &previous.sevenz_passwords {
+            self.sevenz_passwords
+                .entry(path.clone())
+                .or_insert_with(|| password.clone());
+        }
         let Some(root) = self.source.folder_root() else {
             return;
         };
@@ -3459,6 +3499,9 @@ impl Doc {
                 caret: PosC { line: 0, col: 0 },
                 line_count: self.buf.line_count(),
             });
+        }
+        if !self.buf.is_index_complete() {
+            self.buf.wait_for_index().map_err(|e| e.to_string())?;
         }
         let rep = normalize_newlines(rep);
         let result = search_replace::replace_all_chunk(
@@ -7934,5 +7977,61 @@ mod tests {
             })
         );
         assert_eq!(d.markdown_fence_state_before(5), None);
+    }
+
+    // Feature: HugeBuf 索引構築中の一括置換の安全性
+    // Scenario: 索引未完了の巨大ファイルに対して一括置換すると索引完了を待ってから全行を置換する
+    // Given: 初回部分索引状態の巨大ファイルを読み込んだ Doc
+    // When: replace_all_chunk_with_options() でファイル末尾まで出現する文字列を置換する
+    // Then: 未索引範囲も含めて全件置換される
+    #[test]
+    fn replace_all_waits_for_huge_index_before_replacing() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_doc_replace_huge_index_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("replace_big.txt");
+        let pad = "a".repeat(90);
+        let total_lines = 55_000usize;
+        let mut raw = String::with_capacity(total_lines * 100);
+        for i in 0..total_lines {
+            if i > 0 {
+                raw.push('\n');
+            }
+            if i == 0 || i == total_lines - 1 {
+                raw.push_str(&format!("TARGET_{i}:{pad}"));
+            } else {
+                raw.push_str(&format!("line_{i:06}:{pad}"));
+            }
+        }
+        std::fs::write(&path, &raw).unwrap();
+
+        let mut doc = Doc::empty();
+        let file = crate::fileio::open_shared(&path).unwrap();
+        let (huge, enc, eol) = crate::hugebuf::HugeBuf::open(file).unwrap();
+        assert!(!huge.is_index_complete());
+        doc.buf = TextBuffer::from_huge(huge);
+        doc.enc = enc;
+        doc.eol = eol;
+
+        let total_count = loop {
+            let res = doc
+                .replace_all_chunk_with_options("TARGET_", "REPLACED_", true, false, false, 100)
+                .unwrap();
+            if res.done {
+                break res.count;
+            }
+        };
+        assert_eq!(total_count, 2);
+        assert!(doc.buf.line(0).starts_with("REPLACED_0:"));
+        assert!(
+            doc.buf
+                .line(total_lines - 1)
+                .starts_with(&format!("REPLACED_{}:", total_lines - 1))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

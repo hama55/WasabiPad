@@ -200,6 +200,7 @@ let imageCleanupTimer: number | undefined;
 let externalRequestChain = Promise.resolve();
 const workspaceSearchListener = createAsyncUnlisten();
 const documentLoadListener = createAsyncUnlisten();
+const documentIndexListener = createAsyncUnlisten();
 const documentSaveListener = createAsyncUnlisten();
 const externalWindowListener = createAsyncUnlisten();
 const dragDropListener = createAsyncUnlisten();
@@ -1636,6 +1637,7 @@ void api.onDocumentLoadProgress((progress) => {
 void api.onDocumentIndexProgress((progress) => {
   doc.updateIndexProgress(progress);
 })
+  .then((unlisten) => documentIndexListener.set(unlisten))
   .catch((error) => reportBackgroundError("インデックス進捗の受信を開始できませんでした", error));
 
 void api.onDocumentSaveProgress((progress) => {
@@ -1784,6 +1786,7 @@ window.addEventListener("beforeunload", () => {
   });
   workspaceSearchListener.dispose();
   documentLoadListener.dispose();
+  documentIndexListener.dispose();
   documentSaveListener.dispose();
   externalWindowListener.dispose();
   dragDropListener.dispose();

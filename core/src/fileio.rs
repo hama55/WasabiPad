@@ -1000,7 +1000,7 @@ fn write_stream_with_progress<W: Write>(
                     first = false;
                     c = run_end;
                 } else {
-                    for l in h.decode_chunk(c).iter() {
+                    for l in h.try_decode_chunk(c)?.iter() {
                         if !first {
                             w.write_all(&sep)?;
                             tracker.on_bytes(sep.len() as u64);
