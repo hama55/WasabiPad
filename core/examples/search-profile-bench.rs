@@ -183,7 +183,7 @@ fn median(values: &[f64]) -> Option<f64> {
     let mut sorted = values.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let mid = sorted.len() / 2;
-    if sorted.len() % 2 == 0 {
+    if sorted.len().is_multiple_of(2) {
         Some((sorted[mid - 1] + sorted[mid]) / 2.0)
     } else {
         Some(sorted[mid])
@@ -346,8 +346,10 @@ fn generate_large(root: &Path) {
     }
 }
 
+type SummaryRow = (&'static str, usize, f64, Option<f64>, usize, usize);
+
 fn run_cases(root: &Path, cases: &[BenchCase], workers_list: &[usize]) {
-    let mut summary_rows: Vec<(&'static str, usize, f64, Option<f64>, usize, usize)> = Vec::new();
+    let mut summary_rows: Vec<SummaryRow> = Vec::new();
     for &workers in workers_list {
         for case in cases {
             let options = SearchOptions {

@@ -2057,8 +2057,10 @@ fn release_office_session(
         .release(window.label(), &session_id)
 }
 
+type BinaryArchiveCacheEntry = (PathBuf, String, std::sync::Arc<Vec<u8>>);
+
 #[derive(Default)]
-struct BinaryArchiveCache(Mutex<Option<(PathBuf, String, std::sync::Arc<Vec<u8>>)>>);
+struct BinaryArchiveCache(Mutex<Option<BinaryArchiveCacheEntry>>);
 
 impl BinaryArchiveCache {
     fn get(&self, archive: &std::path::Path, entry: &str) -> Option<std::sync::Arc<Vec<u8>>> {
@@ -2109,7 +2111,7 @@ fn load_authorized_archive_binary(
         // メインウィンドウ時は現在開いているアーカイブとの一致だけ検証する
         if access::is_main_window_label(label) {
             let state = app.state::<Mutex<DocState>>();
-            let _ = state::with_doc(&state, |doc| {
+            state::with_doc(&state, |doc| {
                 doc.prepare_archive_binary_preview_read(archive, entry)
                     .map(|_| ())
             })?
@@ -2193,6 +2195,7 @@ async fn read_binary_chunk(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn search_binary_preview(
     path: Option<String>,
     archive_path: Option<String>,

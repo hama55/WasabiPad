@@ -64,6 +64,7 @@ impl From<RawHit> for DocSearchHit {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum SinglePattern<'a> {
     Exact {
         utf8: &'a str,
@@ -343,6 +344,7 @@ impl<'a> HugeIndexView<'a> {
 }
 
 /// 1行分のテキスト上ですべての一致を収集する。
+#[allow(clippy::too_many_arguments)]
 fn collect_matches_in_line(
     pat: &SinglePattern<'_>,
     line_text: &str,
@@ -538,6 +540,7 @@ fn find_one_in_line(
 }
 
 /// 編集済みオーバーレイまたは Small の行スライス群を走査する。
+#[allow(clippy::too_many_arguments)]
 fn scan_lines_slice(
     lines: &[String],
     start_line: usize,
@@ -582,6 +585,7 @@ fn scan_lines_slice(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_one_in_lines_slice(
     lines: &[String],
     start_line: usize,
@@ -1634,16 +1638,12 @@ fn find_one_in_huge_chunk(
                             .saturating_sub(desc.start_line)
                             .min(desc.line_count);
                         if snap.enc == Encoding::Utf16Le {
-                            let Some(needle) = utf16le_bytes.as_deref() else {
-                                return None;
-                            };
+                            let needle = utf16le_bytes.as_deref()?;
                             let rev = FinderRev::new(needle);
                             let mut end = raw.len();
                             let mut last_checked_ls: Option<usize> = None;
                             while end >= needle.len() {
-                                let Some(p) = rev.rfind(&raw[..end]) else {
-                                    return None;
-                                };
+                                let p = rev.rfind(&raw[..end])?;
                                 if (p & 1) == 1 {
                                     // 奇数位置を 1 バイト戻した終端へ縮め、直前の偶数境界を取りこぼさない
                                     end = p + needle.len() - 1;
@@ -1686,9 +1686,7 @@ fn find_one_in_huge_chunk(
                             let mut end = raw.len();
                             let mut last_checked_ls: Option<usize> = None;
                             while end >= utf8.len() {
-                                let Some(p) = utf8_rev_finder.rfind(&raw[..end]) else {
-                                    return None;
-                                };
+                                let p = utf8_rev_finder.rfind(&raw[..end])?;
                                 let (ls, le) = byte_line_bounds(raw, p);
                                 if last_checked_ls != Some(ls) {
                                     last_checked_ls = Some(ls);
@@ -2930,6 +2928,7 @@ impl OrderedCollector {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_chunk(
         &mut self,
         chunk_idx: usize,

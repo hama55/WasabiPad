@@ -132,12 +132,13 @@ fn build_hunk(
             &mut right_count,
         );
 
-        for line_idx in change.start..change.end {
+        for (offset, removed_text) in left_lines[change.start..change.end].iter().enumerate() {
+            let line_idx = change.start + offset;
             rows.push(DiffRow {
                 kind: DiffLineKind::Removed,
                 left_line: Some(line_idx + 1),
                 right_line: None,
-                text: left_lines[line_idx].clone(),
+                text: removed_text.clone(),
                 change_group: Some(change_idx),
             });
             left_count += 1;
