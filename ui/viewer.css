@@ -844,6 +844,9 @@ mark.binary-match {
   color: var(--fg-dim);
   white-space: nowrap;
 }
+.diff-columns-bar[hidden] {
+  display: none;
+}
 .diff-columns-bar {
   display: flex;
   justify-content: space-between;
@@ -853,6 +856,18 @@ mark.binary-match {
   background: var(--bg-side);
   font-size: 12px;
   color: var(--fg-dim);
+}
+.diff-columns-bar.is-sbs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+}
+.diff-columns-bar.is-sbs .diff-col-label {
+  padding: 4px 10px;
+}
+.diff-columns-bar.is-sbs .diff-col-label.is-left {
+  border-right: 1px solid var(--border);
 }
 .diff-col-label {
   overflow: hidden;
@@ -894,9 +909,13 @@ mark.binary-match {
   border-color: rgba(250, 204, 21, 0.5);
   background: rgba(250, 204, 21, 0.12);
 }
-.diff-table {
+.diff-table.is-unified {
   width: max-content;
   min-width: 100%;
+}
+.diff-table.is-sbs {
+  width: 100%;
+  min-width: 0;
 }
 .diff-hunk-header {
   padding: 3px 12px;
@@ -916,12 +935,14 @@ mark.binary-match {
 .diff-sbs-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  width: 100%;
   border-bottom: 1px solid transparent;
 }
 .diff-sbs-cell {
   display: grid;
-  grid-template-columns: 48px 20px minmax(0, 1fr);
+  grid-template-columns: 44px 18px minmax(0, 1fr);
   min-width: 0;
+  overflow: hidden;
   padding-right: 8px;
 }
 .diff-sbs-cell:first-child {
@@ -941,6 +962,11 @@ mark.binary-match {
 .diff-text {
   white-space: pre;
   user-select: text;
+}
+.diff-sbs-cell .diff-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 .diff-line.is-added,
 .diff-sbs-cell.is-added {

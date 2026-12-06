@@ -218,6 +218,7 @@ export function createDiffPreviewController(
     const rightSpan = document.createElement("span");
     rightSpan.className = "diff-col-label is-right";
     rightSpan.textContent = `右(+): ${rightTitle}`;
+    columnsBar.classList.toggle("is-sbs", sessionLayout === "side-by-side");
     columnsBar.replaceChildren(leftSpan, rightSpan);
     columnsBar.hidden = false;
   }

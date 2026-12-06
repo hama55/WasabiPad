@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TextDiffResult } from "./api";
 import {
@@ -80,6 +82,7 @@ describe("viewer-diff", () => {
 
     contentEl.querySelector<HTMLButtonElement>('[data-diff-action="layout-sbs"]')!.click();
     expect(contentEl.querySelector(".diff-table.is-sbs")).not.toBeNull();
+    expect(contentEl.querySelector(".diff-columns-bar")?.classList.contains("is-sbs")).toBe(true);
     expect(contentEl.querySelectorAll(".diff-sbs-row").length).toBe(4);
   });
 
@@ -229,5 +232,17 @@ describe("viewer-diff", () => {
     await vi.waitFor(() => expect(summaryEl.textContent).toBe("差分はありません"));
     expect(contentEl.querySelector(".diff-summary")?.textContent).toBe("差分はありません");
     expect(contentEl.querySelector(".diff-table.is-sbs")).not.toBeNull();
+  });
+
+  // Feature: Side by Side 表示の左右2列レイアウト維持
+  // Scenario: 長い行があっても右列が画面外へ押し出されず左右50%幅で折り返し表示される
+  // Given: ui/viewer.css の差分プレビュー用スタイル定義
+  // When: .diff-table.is-sbs と .diff-sbs-cell .diff-text のCSSルールを確認する
+  // Then: .diff-table.is-sbs は width: 100% で max-content に引っ張られず、.diff-sbs-cell .diff-text は pre-wrap で折り返す
+  it("Scenario: Side by Side のCSSが左右50%幅とセル内折り返しを強制する", () => {
+    const css = readFileSync(resolve(process.cwd(), "ui/viewer.css"), "utf8");
+    expect(css).toMatch(/\.diff-table\.is-sbs\s*\{[^}]*width:\s*100%/);
+    expect(css).toMatch(/\.diff-sbs-cell\s+\.diff-text\s*\{[^}]*white-space:\s*pre-wrap/);
+    expect(css).toMatch(/\.diff-columns-bar\.is-sbs\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*1fr\)/);
   });
 });
