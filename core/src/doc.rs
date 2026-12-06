@@ -491,21 +491,25 @@ fn restore_target_and_mapping(
     let path = match target {
         Target::File { path, source_file, .. } => {
             if let Some(file) = source_file.as_ref().and_then(|f| f.try_clone().ok()) {
-                return buf.restore_mapping(file);
+                return buf.restore_backing_file(file);
             }
-            Some(path.as_path())
+            Some((path.as_path(), false))
         }
-        Target::Archive { path, .. } => Some(path.as_path()),
+        Target::Archive { path, .. } => Some((path.as_path(), true)),
         Target::None => None,
     };
-    let Some(path) = path else {
+    let Some((path, is_archive)) = path else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "マッピング復元先のファイルパスが見つかりません",
+            "復元先のファイルパスが見つかりません",
         ));
     };
-    let file = fileio::open_exclusive(path).or_else(|_| std::fs::File::open(path))?;
-    buf.restore_mapping(file)
+    let file = if is_archive {
+        fileio::open_exclusive(path).or_else(|_| fileio::open_shared(path))?
+    } else {
+        fileio::open_shared(path)?
+    };
+    buf.restore_backing_file(file)
 }
 
 fn buffer_lines(buf: &TextBuffer) -> Vec<String> {
@@ -1327,7 +1331,7 @@ impl Doc {
         } else {
             DocumentSource::file(path.to_path_buf(), o.source_file, o.stamp)
         };
-        let merge_base = if o.stamp.is_some() && !is_binary {
+        let merge_base = if o.stamp.is_some() && !is_binary && !o.buf.is_huge() {
             Some(buffer_lines(&o.buf))
         } else {
             None
@@ -1368,7 +1372,7 @@ impl Doc {
     // ディスクから読み直した Opened で文書全体を差し替える (undo/検索状態は破棄)。
     fn adopt_opened(&mut self, path: PathBuf, o: fileio::Opened) -> io::Result<DocInfo> {
         let is_binary = opened_is_binary(&o, &path, self.open_as);
-        let merge_base = if o.stamp.is_some() && !is_binary {
+        let merge_base = if o.stamp.is_some() && !is_binary && !o.buf.is_huge() {
             Some(buffer_lines(&o.buf))
         } else {
             None
@@ -1531,6 +1535,14 @@ impl Doc {
         let Some(path) = path else {
             return self.info(display_path);
         };
+        if self.buf.is_huge() {
+            let meta = std::fs::metadata(&path)?;
+            let stamp = fileio::stamp(&path)?;
+            self.source.set_stamp(Some(stamp));
+            self.byte_len = meta.len();
+            self.pending_merge = None;
+            return self.info(display_path);
+        }
         let classified = classification_path(&path, self.open_as);
         let opened = fileio::open_buffer_with_classification(&path, &classified, None)?;
         let stamp = opened.stamp.ok_or_else(|| {
@@ -1553,6 +1565,9 @@ impl Doc {
             // 直接開いたアーカイブ (またはその1エントリ表示中) を "archive" とする。
             kind: self.source.kind().into(),
             line_count: self.buf.line_count(),
+            indexed_line_count: self.buf.indexed_line_count(),
+            line_count_estimated: !self.buf.is_index_complete(),
+            index_id: self.buf.index_id(),
             enc: self.enc.into(),
             eol: self.eol,
             path,
@@ -1585,8 +1600,12 @@ impl Doc {
         self.buf.line_count()
     }
 
+    pub fn take_background_indexer(&self) -> Option<crate::BackgroundIndexer> {
+        self.buf.take_background_indexer()
+    }
+
     fn is_view_only(&self) -> bool {
-        !self.buf.has_mapping()
+        !self.buf.has_backing_file()
             || self.is_binary
             || self
                 .source
@@ -1595,7 +1614,7 @@ impl Doc {
 
     // 可視範囲の行テキスト (char列そのまま)。全文は渡さない。
     pub fn lines(&self, start: usize, count: usize) -> Vec<String> {
-        let end = start.saturating_add(count).min(self.buf.line_count());
+        let end = start.saturating_add(count).min(self.buf.indexed_line_count());
         if start >= end {
             return Vec::new();
         }
@@ -1605,7 +1624,7 @@ impl Doc {
     }
 
     pub fn line_char_len(&self, line: usize) -> usize {
-        if line >= self.buf.line_count() {
+        if line >= self.buf.indexed_line_count() {
             return 0;
         }
         self.buf.line(line).chars().count()
@@ -2277,7 +2296,7 @@ impl Doc {
                 .as_mut()
                 .map(release_target_file)
                 .unwrap_or(false);
-            let released_mapping = affected && self.buf.release_mapping();
+            let released_mapping = affected && self.buf.release_backing_file();
             let rename_result = std::fs::rename(&old_abs, &new_abs);
             match rename_result {
                 Ok(()) => {
@@ -2457,7 +2476,7 @@ impl Doc {
                 .as_mut()
                 .map(release_target_file)
                 .unwrap_or(false);
-            let released_mapping = affected && self.buf.release_mapping();
+            let released_mapping = affected && self.buf.release_backing_file();
             let rename_result = std::fs::rename(&source, &destination);
             match rename_result {
                 Ok(()) => {
@@ -2551,7 +2570,7 @@ impl Doc {
             .as_mut()
             .map(release_target_file)
             .unwrap_or(false);
-        let released_mapping = affected && self.buf.release_mapping();
+        let released_mapping = affected && self.buf.release_backing_file();
         let backup = if record_backup && !is_reparse_link {
             match create_delete_backup(&target) {
                 Ok(backup) => Some(backup),
@@ -2748,7 +2767,7 @@ impl Doc {
         if !owns && !in_parent {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "文書の画像資産以外は読み込めません"));
         }
-        let referenced = in_parent && image_sources(&self.buf).iter().any(|src| {
+        let referenced = !self.buf.is_huge() && in_parent && image_sources(&self.buf).iter().any(|src| {
             let Some(relative) = safe_relative_asset_path(src) else { return false; };
             let candidate = parent.join(relative);
             let Ok(canonical_candidate) = std::fs::canonicalize(&candidate) else { return false; };
@@ -2767,7 +2786,8 @@ impl Doc {
             }
             false
         });
-        let current_svg_background = in_parent
+        let current_svg_background = !self.buf.is_huge()
+            && in_parent
             && memo.file_name().and_then(|name| name.to_str()).is_some_and(crate::document_assets::generated_diagram_name)
             && crate::document_assets::diagram_backgrounds(&(0..self.buf.line_count()).map(|line| self.buf.line(line).into_owned()).collect::<Vec<_>>().join("\n"))
                 .ok().flatten().is_some_and(|backgrounds| backgrounds.iter().any(|name| {
@@ -3192,6 +3212,10 @@ impl Doc {
         if self.is_view_only() {
             return None;
         }
+        let indexed = self.buf.indexed_line_count();
+        if start.line >= indexed || end.line >= indexed {
+            return None;
+        }
         self.clear_replace_progress();
         let (s, e) = {
             let a = self.to_byte(start);
@@ -3487,6 +3511,9 @@ impl Doc {
                 }
             }
         }
+        if !self.buf.is_index_complete() {
+            self.buf.wait_for_index()?;
+        }
         let transaction = fileio::begin_save(path, &self.buf, enc, eol)?;
         let workspace_root = self.source.folder_root().map(Path::to_path_buf);
         // 差し替え中だけ旧mmap/ハンドルを解放する。失敗時は編集中の内容と監視状態を戻す。
@@ -3499,21 +3526,25 @@ impl Doc {
         let released_old_source = old_source_file.is_some();
         let released_old_mapping = if same_target {
             drop(old_source_file);
-            old_buf.release_mapping()
+            old_buf.release_backing_file()
         } else {
             drop(old_source_file);
             false
         };
         if let Err(failure) = transaction.commit(path) {
             if same_target {
-                let reopened = fileio::open_exclusive(path).ok();
+                let reopened = if released_old_source {
+                    fileio::open_exclusive(path).ok()
+                } else {
+                    fileio::open_shared(path).ok()
+                };
                 if released_old_mapping {
                     if let Some(file) = reopened
                         .as_ref()
                         .and_then(|f| f.try_clone().ok())
-                        .or_else(|| std::fs::File::open(path).ok())
+                        .or_else(|| fileio::open_shared(path).ok())
                     {
-                        let _ = old_buf.restore_mapping(file);
+                        let _ = old_buf.restore_backing_file(file);
                     }
                 }
                 if released_old_source {
@@ -3578,7 +3609,7 @@ impl Doc {
         };
         let modified_at = fileio::modified_at_from_stamp_or_path(o.stamp, Some(path));
         let is_binary = opened_is_binary(&o, path, next_open_as);
-        let merge_base = if o.stamp.is_some() && !is_binary {
+        let merge_base = if o.stamp.is_some() && !is_binary && !o.buf.is_huge() {
             Some(buffer_lines(&o.buf))
         } else {
             None
@@ -3672,7 +3703,11 @@ impl Doc {
     }
 
     pub fn markdown_fence_state_before(&self, line: usize) -> Option<MarkdownFenceState> {
-        let limit = line.min(self.buf.line_count());
+        const MAX_MARKDOWN_FENCE_SCAN_LINES: usize = 10_000;
+        let limit = line.min(self.buf.indexed_line_count());
+        if self.buf.is_huge() && limit > MAX_MARKDOWN_FENCE_SCAN_LINES {
+            return None;
+        }
         let mut state: Option<MarkdownFenceState> = None;
         for index in 0..limit {
             let text = self.buf.line(index);
@@ -7150,7 +7185,7 @@ mod tests {
         assert!(d.buf.is_huge());
         // 削除対象として親フォルダごと、またはファイル単体を削除できるか検証
         // (テスト環境のごみ箱汚染を避けるため、ここでは release_mapping がファイルを解放することを確認)
-        assert!(d.buf.release_mapping());
+        assert!(d.buf.release_backing_file());
         let _ = d.source.take_source_file();
         std::fs::remove_file(&moved_path).unwrap();
         assert!(!moved_path.exists());
@@ -7240,10 +7275,9 @@ mod tests {
         std::fs::write(&file_path, "a\nb\nc\n").unwrap();
 
         let (huge, _, _) = crate::hugebuf::HugeBuf::open(std::fs::File::open(&file_path).unwrap())
-            .unwrap()
             .unwrap();
         let mut buf = TextBuffer::from_huge(huge);
-        assert!(buf.release_mapping());
+        assert!(buf.release_backing_file());
         std::fs::remove_file(&file_path).unwrap();
 
         let mut target = Target::File {
@@ -7253,7 +7287,7 @@ mod tests {
         };
         let err = restore_target_and_mapping(&mut target, &mut buf, false, true);
         assert!(err.is_err());
-        assert!(!buf.has_mapping());
+        assert!(!buf.has_backing_file());
         assert_eq!(buf.line(2).as_ref(), "");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -7675,7 +7709,7 @@ mod tests {
 
             assert!(matches!(outcome, SaveOutcome::SavedWithWarning { .. }));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), expected_disk);
-            assert!(!d.buf.has_mapping());
+            assert!(!d.buf.has_backing_file());
             assert!(d.info(path.to_string_lossy().into_owned()).unwrap().view_only);
             assert!(d.edit(pos(0, 0), pos(0, 0), pos(0, 0), "x", false).is_none());
             assert_eq!(

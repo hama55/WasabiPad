@@ -2780,7 +2780,7 @@ describe("Feature: VirtualEditor", () => {
     for (const condition of ["case", "regex"]) host.querySelector<HTMLInputElement>(`.ve-find-${condition} input`)!.checked = true;
     host.querySelector<HTMLButtonElement>(".ve-rep-selection")!.click();
     await vi.waitFor(() => expect(doc.text()).toBe("猫!a!b!犬"));
-    expect(find).toHaveBeenCalledWith("x*", 0, 1, true, true, false, 0);
+    expect(find).toHaveBeenCalledWith("x*", 0, 1, true, true, false, 50_001);
     expect(editor.captureViewState()).toMatchObject({ anchor: { line: 0, col: 1 }, caret: { line: 0, col: 6 } });
   });
 

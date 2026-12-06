@@ -993,6 +993,9 @@ describe("Feature: FolderActions", () => {
     const docInfo = {
       kind: "text",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8",
       eol: "crlf",
       path: "C:\\work\\memo.txt",
@@ -1087,6 +1090,9 @@ describe("Feature: FolderActions", () => {
     const docInfo = {
       kind: "text",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8",
       eol: "crlf",
       path: "C:\\work\\memo1.txt",
@@ -1122,6 +1128,9 @@ describe("Feature: FolderActions", () => {
     const docInfo = {
       kind: "text",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "sjis",
       eol: "lf",
       path: "C:\\work\\memo.txt",
@@ -1163,6 +1172,9 @@ describe("Feature: FolderActions", () => {
     const info = {
       kind: "archive",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8",
       eol: "crlf",
       path: "C:\\work\\renamed.zip",
@@ -1218,6 +1230,9 @@ describe("Feature: FolderActions", () => {
     const docInfo = {
       kind: "text",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8",
       eol: "crlf",
       path: "C:\\work\\a.txt",
@@ -1270,6 +1285,9 @@ describe("Feature: FolderActions", () => {
     vi.spyOn(api, "createNote").mockResolvedValueOnce({
       kind: "text",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8",
       eol: "lf",
       path: "D:\\Shared\\Specs\\memo.md",
@@ -1312,6 +1330,9 @@ describe("Feature: FolderActions", () => {
     resolveSelect({
       kind: "text",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8",
       eol: "lf",
       path: "C:\\work\\a.txt",
@@ -1375,6 +1396,9 @@ describe("Feature: FolderActions", () => {
     const deletedDocInfo = {
       kind: "text",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8",
       eol: "lf",
       path: "C:\\work\\memo.txt",
@@ -1426,6 +1450,9 @@ describe("Feature: FolderActions", () => {
     resolveRename({
       kind: "text",
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8",
       eol: "lf",
       path: "C:\\work\\new.txt",

@@ -76,6 +76,9 @@ pub enum DocKind {
 pub struct DocInfo {
     pub kind: DocKind,
     pub line_count: usize,
+    pub indexed_line_count: usize,
+    pub line_count_estimated: bool,
+    pub index_id: u64,
     pub enc: EncodingId,
     pub eol: Eol,
     pub path: String,
@@ -88,6 +91,19 @@ pub struct DocInfo {
     pub is_huge: bool,
     pub modified_at: Option<u64>,
     pub effective_extension: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct DocumentIndexProgress {
+    pub index_id: u64,
+    pub line_count: usize,
+    pub indexed_line_count: usize,
+    pub indexed_bytes: u64,
+    pub total_bytes: u64,
+    pub estimated: bool,
+    pub done: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Serialize, serde::Deserialize, Clone, Copy, ts_rs::TS)]

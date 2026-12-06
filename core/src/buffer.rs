@@ -1,6 +1,6 @@
-// テキストバッファ: 通常は行単位 Vec<String>、巨大ファイルは mmap ベース (hugebuf)。
+// テキストバッファ: 通常は行単位 Vec<String>、巨大ファイルは seek_read ベース (hugebuf)。
 // 内部 UTF-8、\r は持たない。
-use crate::hugebuf::HugeBuf;
+use crate::hugebuf::{BackgroundIndexer, HugeBuf};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -38,8 +38,7 @@ impl TextBuffer {
     }
 
     pub fn from_huge(h: HugeBuf) -> Self {
-        let image_tag_lines = h.image_tag_lines().clone();
-        TextBuffer { store: Store::Huge(Box::new(h)), image_tag_lines }
+        TextBuffer { store: Store::Huge(Box::new(h)), image_tag_lines: BTreeSet::new() }
     }
 
     pub(crate) fn has_image_tag(text: &str) -> bool {
@@ -47,10 +46,35 @@ impl TextBuffer {
     }
 
     pub(crate) fn preceding_image_tag_line(&self, line: usize) -> Option<usize> {
-        self.image_tag_lines.range(..=line).next_back().copied()
+        match &self.store {
+            Store::Small(_) => self.image_tag_lines.range(..=line).next_back().copied(),
+            Store::Huge(h) => {
+                let total = h.line_count();
+                if total == 0 {
+                    return None;
+                }
+                let start = line.min(total - 1);
+                let min_line = start.saturating_sub(crate::document_assets::MAX_IMAGE_TAG_SCAN_LINES);
+                let mut scanned_bytes = 0usize;
+                for current in (min_line..=start).rev() {
+                    let text = h.line(current);
+                    scanned_bytes = scanned_bytes.saturating_add(text.len() + 1);
+                    if Self::has_image_tag(&text) {
+                        return Some(current);
+                    }
+                    if scanned_bytes >= crate::document_assets::MAX_IMAGE_TAG_SCAN_BYTES {
+                        break;
+                    }
+                }
+                None
+            }
+        }
     }
 
     fn update_image_tag_lines(&mut self, first: usize, old_last: usize, new_last: usize) {
+        if self.is_huge() {
+            return;
+        }
         self.image_tag_lines = self.image_tag_lines.iter().filter_map(|&line| {
             if line < first { Some(line) }
             else if line > old_last { Some(line - old_last + new_last) }
@@ -65,24 +89,24 @@ impl TextBuffer {
         matches!(self.store, Store::Huge(_))
     }
 
-    pub(crate) fn has_mapping(&self) -> bool {
+    pub(crate) fn has_backing_file(&self) -> bool {
         match &self.store {
             Store::Small(_) => true,
-            Store::Huge(h) => h.has_mapping(),
+            Store::Huge(h) => h.has_backing_file(),
         }
     }
 
-    pub(crate) fn release_mapping(&mut self) -> bool {
+    pub(crate) fn release_backing_file(&mut self) -> bool {
         match &mut self.store {
             Store::Small(_) => false,
-            Store::Huge(h) => h.release_mapping(),
+            Store::Huge(h) => h.release_backing_file(),
         }
     }
 
-    pub(crate) fn restore_mapping(&mut self, file: std::fs::File) -> std::io::Result<()> {
+    pub(crate) fn restore_backing_file(&mut self, file: std::fs::File) -> std::io::Result<()> {
         match &mut self.store {
             Store::Small(_) => Ok(()),
-            Store::Huge(h) => h.restore_mapping(file),
+            Store::Huge(h) => h.restore_backing_file(file),
         }
     }
 
@@ -90,6 +114,47 @@ impl TextBuffer {
         match &self.store {
             Store::Small(lines) => lines.len(),
             Store::Huge(h) => h.line_count(),
+        }
+    }
+
+    pub fn indexed_line_count(&self) -> usize {
+        match &self.store {
+            Store::Small(lines) => lines.len(),
+            Store::Huge(h) => h.indexed_line_count(),
+        }
+    }
+
+    pub fn is_index_complete(&self) -> bool {
+        match &self.store {
+            Store::Small(_) => true,
+            Store::Huge(h) => h.is_index_complete(),
+        }
+    }
+
+    pub fn index_id(&self) -> u64 {
+        match &self.store {
+            Store::Small(_) => 0,
+            Store::Huge(h) => h.index_id(),
+        }
+    }
+
+    pub fn wait_for_index(&self) -> std::io::Result<()> {
+        match &self.store {
+            Store::Small(_) => Ok(()),
+            Store::Huge(h) => h.wait_for_index(),
+        }
+    }
+
+    pub fn wait_for_index_progress(&self, timeout: std::time::Duration) {
+        if let Store::Huge(h) = &self.store {
+            h.wait_for_index_progress(timeout);
+        }
+    }
+
+    pub fn take_background_indexer(&self) -> Option<BackgroundIndexer> {
+        match &self.store {
+            Store::Small(_) => None,
+            Store::Huge(h) => h.take_background_indexer(),
         }
     }
 

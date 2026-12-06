@@ -82,6 +82,9 @@ describe("Feature: ExternalWatch", () => {
     const acknowledged = {
       kind: "text" as const,
       line_count: 1,
+      indexed_line_count: 1,
+      line_count_estimated: false,
+      index_id: 0,
       enc: "utf8" as const,
       eol: "lf" as const,
       path: "C:\\work\\memo.txt",
@@ -312,5 +315,29 @@ describe("Feature: ExternalWatch", () => {
     await Promise.resolve();
 
     expect(ports.onError).not.toHaveBeenCalled();
+  });
+
+  // Feature: 巨大ファイルの外部変更競合保護
+  // Scenario: 巨大ファイル競合時は3-wayマージAPIを呼ばず競合バナーのみを表示する
+  // Given: canMerge が false を返し onConflict が設定された外部変更監視がある
+  // When: ポーリングが conflict を返す
+  // Then: externalMergePreview を呼ばず、レビューボタンを非表示にして競合バナーを表示する
+  it("Scenario: 巨大ファイル競合時はマージプレビューを呼ばずバナー表示のみ行う", async () => {
+    vi.useFakeTimers();
+    const { banner, ports } = fixture();
+    banner.hidden = true;
+    ports.canPoll = () => true;
+    ports.canMerge = () => false;
+    ports.isDirty = () => true;
+    ports.onConflict = vi.fn(async () => false);
+    vi.spyOn(api, "pollExternal").mockResolvedValueOnce({ kind: "conflict" });
+    const mergePreview = vi.spyOn(api, "externalMergePreview");
+
+    await vi.advanceTimersByTimeAsync(3000);
+
+    expect(mergePreview).not.toHaveBeenCalled();
+    expect(ports.onConflict).not.toHaveBeenCalled();
+    expect(banner.hidden).toBe(false);
+    expect(banner.querySelector<HTMLButtonElement>("#external-review")!.hidden).toBe(true);
   });
 });

@@ -19,7 +19,7 @@ import { MENU_LABELS } from "./menu-labels";
 import { REGISTERED_COMMAND_LABELS } from "./registered-command-model";
 import { createOpenAsMenu } from "./open-as-menu";
 import { viewerFormatForPath } from "./viewer-formats";
-import { LineCache } from "./line-cache";
+import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
 import { EditorMutationController } from "./editor-mutation";
 import { LiveViewers } from "./live-viewers";
 import { lineNumberGroups, lineNumberWidth } from "./line-number";
@@ -177,6 +177,12 @@ export class VirtualEditor {
   private onPasteImage?: (bytes: number[], mimeType: string) => Promise<string>;
   private prepareDiagram?: EditorPorts["prepareDiagram"];
   private contentRevision = 0;
+  private indexedLineCount = 1;
+  private indexComplete = true;
+  private isHuge = false;
+  private docByteLen = 0;
+  private pendingEndJump: { extend: boolean } | null = null;
+  private pendingSelectAll = false;
   private diagramEditing = false;
   private rectangularClipboard = new RectangularClipboard();
   private liveViewers: LiveViewers;
@@ -278,7 +284,7 @@ export class VirtualEditor {
     this.host.appendChild(this.input);
 
     this.findResults = new EditorSearchResults({
-      search: query => this.doc.findAllInRange(query.pat, 0, this.lineCount, query.matchCase, query.useRegex, query.wholeWord, 0),
+      search: query => this.doc.findAllInRange(query.pat, 0, this.lineCount, query.matchCase, query.useRegex, query.wholeWord, 10_000),
       line: line => this.lineCache.line(line),
       select: (match, query) => {
         if (this.busy) return;
@@ -419,6 +425,12 @@ export class VirtualEditor {
     if (keepViewers) this.liveViewers.scheduleRefresh();
     else this.liveViewers.clear();
     this.lineCount = Math.max(1, lineCount);
+    this.indexedLineCount = this.lineCount;
+    this.indexComplete = true;
+    this.isHuge = false;
+    this.docByteLen = 0;
+    this.pendingEndJump = null;
+    this.pendingSelectAll = false;
     this.wrapIntraLinePx = 0;
     this.resetWrapHeights();
     this.readOnly = readOnly;
@@ -441,6 +453,47 @@ export class VirtualEditor {
       this.setFindHighlightQuery(query.pat, query.matchCase, query.useRegex, query.wholeWord);
       this.findResults.refresh(query);
     }
+  }
+
+  setIndexMeta(meta: {
+    indexedLineCount?: number;
+    indexComplete?: boolean;
+    isHuge?: boolean;
+    byteLen?: number;
+  }) {
+    this.indexedLineCount = Math.max(1, meta.indexedLineCount ?? this.lineCount);
+    this.indexComplete = meta.indexComplete ?? true;
+    this.isHuge = meta.isHuge ?? false;
+    this.docByteLen = meta.byteLen ?? 0;
+  }
+
+  updateIndexProgress(progress: api.DocumentIndexProgress) {
+    const prevIndexed = this.indexedLineCount;
+    const prevTopLine = this.topLineF;
+    const wasAtBottom = prevTopLine >= this.maxTopLine();
+    if (prevIndexed > 0 && prevIndexed % LineCache.CHUNK !== 0) {
+      this.lineCache.invalidateFrom(prevIndexed - 1);
+    }
+    this.lineCount = Math.max(1, progress.line_count);
+    this.indexedLineCount = Math.max(1, progress.indexed_line_count);
+    this.indexComplete = progress.done;
+    this.updateMetrics();
+    if (this.pendingEndJump) {
+      if (progress.done) {
+        const { extend } = this.pendingEndJump;
+        this.pendingEndJump = null;
+        void this.gotoEnd(extend);
+      } else {
+        this.setTopLine(this.maxTopLine());
+      }
+    } else if (wasAtBottom && prevTopLine > 0) {
+      this.setTopLine(this.maxTopLine());
+    }
+    if (this.pendingSelectAll && progress.done) {
+      this.pendingSelectAll = false;
+      void this.selectAll();
+    }
+    this.schedule();
   }
 
   setReadOnly(on: boolean) {
@@ -538,6 +591,9 @@ export class VirtualEditor {
   }
 
   async createExternalSourceNavigator(isCurrent: () => boolean = () => true): Promise<ExternalSourceNavigator> {
+    if (this.isHuge || this.docByteLen > MAX_TEXT_IN_RANGE_BYTES) {
+      return async () => "ファイルサイズが大きすぎるためソース位置を特定できません。";
+    }
     const generation = this.documentGeneration, revision = this.contentRevision;
     const valid = () => generation === this.documentGeneration && revision === this.contentRevision && isCurrent();
     const last = this.lineCount - 1;
@@ -891,9 +947,10 @@ export class VirtualEditor {
     const last = Math.min(this.lineCount, topLine + visibleRows + OVERSCAN);
     this.requestFindHighlights(first, last);
 
-    // 未取得チャンクを要求
+    // 未取得チャンクを要求 (未インデックス領域への無駄な IPC フェッチを防止)
     let needFetch = false;
     for (let c = LineCache.chunkOf(first); c <= LineCache.chunkOf(last - 1); c++) {
+      if (!this.indexComplete && c * LineCache.CHUNK >= this.indexedLineCount) continue;
       if (!this.lineCache.has(c)) {
         needFetch = true;
         void this.lineCache.fetch(c)
@@ -1694,6 +1751,10 @@ export class VirtualEditor {
   }
 
   private async selectAll() {
+    if (!this.indexComplete) {
+      this.pendingSelectAll = true;
+      return;
+    }
     const generation = this.documentGeneration;
     const last = this.lineCount - 1;
     const len = await this.lineCache.lineLength(last);
@@ -1861,6 +1922,17 @@ export class VirtualEditor {
     const range = format === "image" ? null : keepPreviewRange ? previewRange : (cmp(selectionStart, selectionEnd) !== 0
       ? { start: { ...selectionStart }, end: { ...selectionEnd } }
       : null);
+    if (
+      range === null
+      && (format === "csv" || format === "markdown" || format === "html")
+      && (this.isHuge || this.docByteLen > MAX_TEXT_IN_RANGE_BYTES)
+    ) {
+      await this.onError(
+        "プレビューを表示できませんでした",
+        "ファイルサイズが大きすぎるため全文プレビューを表示できません。範囲を選択してからプレビューを開いてください",
+      );
+      return null;
+    }
     if (!keepCurrentUntilOpened) this.liveViewers.clear();
     const opened = await (keepCurrentUntilOpened
       ? this.liveViewers.replace(format, range, selection, caret, externalOutputPath, isCurrentRequest)
@@ -1976,7 +2048,7 @@ export class VirtualEditor {
   }
 
   async editDiagramAt(pos: Pos): Promise<void> {
-    if (this.readOnly || this.busy || this.diagramEditing || !this.prepareDiagram) return;
+    if (this.readOnly || this.busy || this.diagramEditing || this.isHuge || !this.prepareDiagram) return;
     this.diagramEditing = true;
     try {
       const session = await this.prepareDiagram();
@@ -2108,6 +2180,12 @@ export class VirtualEditor {
   }
 
   private async gotoEnd(extend: boolean) {
+    if (!this.indexComplete) {
+      this.pendingEndJump = { extend };
+      this.setTopLine(this.maxTopLine());
+      this.schedule();
+      return;
+    }
     const generation = this.documentGeneration;
     const revision = this.contentRevision;
     const last = this.lineCount - 1;
@@ -2840,8 +2918,24 @@ export class VirtualEditor {
       const { start, end, backwards } = selection;
       this.busy = true;
       try {
-        const matches = await this.doc.findAllInRange(p, start.line, end.line + 1, matchCase, useRegex, wholeWord, 0);
+        const maxSelectionReplaceMatches = 50_000;
+        const matches = await this.doc.findAllInRange(
+          p,
+          start.line,
+          end.line + 1,
+          matchCase,
+          useRegex,
+          wholeWord,
+          maxSelectionReplaceMatches + 1,
+        );
         if (!isCurrent()) return 0;
+        if (matches.length > maxSelectionReplaceMatches) {
+          await this.onError(
+            "選択範囲の置換を実行できませんでした",
+            "選択範囲内の一致件数が上限（50,000件）を超えています。すべて置換を使用してください",
+          );
+          return 0;
+        }
         const edits = matches
           .filter(match => cmp(match.start, start) >= 0 && cmp(match.end, end) <= 0)
           .map(({ start, end }) => ({ start, end, text: r }));

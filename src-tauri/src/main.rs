@@ -31,7 +31,7 @@ use wasabipad_core::{
     FindCursor, FindOutcome, FindResult, FolderEntry, MarkdownFenceState, OfficeExcelSheetChunk,
     OfficePreview, OpenAs, PosC, PreviewCache,
     ReplaceChunkResult, SaveOutcome, SearchOptions, SqlitePreview, WorkspaceSearchOutcome,
-    EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST,
+    EVENT_DOCUMENT_INDEX_PROGRESS, EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST,
     EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
 };
 
@@ -1306,7 +1306,7 @@ async fn save_file(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        document::save_file(path, enc, eol, state)
+        document::save_file(path, enc, eol, state, &app)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1323,7 +1323,7 @@ async fn poll_external(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        document::poll_external(dirty, state)
+        document::poll_external(dirty, state, &app)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1334,7 +1334,7 @@ async fn reload_from_disk(window: tauri::WebviewWindow, app: AppHandle) -> Resul
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        document::reload_from_disk(state)
+        document::reload_from_disk(state, &app)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1441,7 +1441,7 @@ async fn reload_with_encoding(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        document::reload_with_encoding(enc, state)
+        document::reload_with_encoding(enc, state, &app)
     })
     .await
     .map_err(|error| error.to_string())?

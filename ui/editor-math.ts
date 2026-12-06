@@ -12,7 +12,9 @@ export function charToU16(text: string, charIndex: number): number {
 }
 
 export function charLen(text: string): number {
-  return [...text].length;
+  let count = 0;
+  for (const _ of text) count++;
+  return count;
 }
 
 export class WrapHeightMap {

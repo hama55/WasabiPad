@@ -992,6 +992,13 @@ function syncPreviewDocument(session: Readonly<DocumentSession>, force = false, 
   }
   const classificationPath = classificationPathOf(session);
   const standardFormat = viewerFormatForAutomaticPreview(classificationPath);
+  if (
+    (standardFormat === "csv" || standardFormat === "markdown" || standardFormat === "html")
+    && (session.isHuge || session.byteLen > 10 * 1024 * 1024)
+  ) {
+    clearPreview(session);
+    return;
+  }
   if (standardFormat === "video" && (session.archivePath !== null || session.archiveEntry !== null)) {
     clearPreview(session);
     return;
@@ -1564,6 +1571,11 @@ void api.onDocumentLoadProgress((progress) => {
   .then((unlisten) => documentLoadListener.set(unlisten))
   .catch((error) => reportBackgroundError("読み込み進捗の受信を開始できませんでした", error));
 
+void api.onDocumentIndexProgress((progress) => {
+  doc.updateIndexProgress(progress);
+})
+  .catch((error) => reportBackgroundError("インデックス進捗の受信を開始できませんでした", error));
+
 async function openInNewTab(relPath: string, goto?: api.Pos): Promise<boolean> {
   const root = doc.current.folderRoot;
   if (!root) return false;
@@ -1647,6 +1659,7 @@ function applyExternalMetadata(info: api.DocInfo) {
 
 const externalWatch = new ExternalWatch($("external-banner"), {
   canPoll: () => canPollExternalDocument(doc.current) && loading.hidden && missingDocument.hidden,
+  canMerge: () => !doc.current.isHuge,
   isDirty: () => doc.current.dirty,
   onReload: applyExternalInfo,
   onMissing: (path) => tabs?.showMissingDocument(path),

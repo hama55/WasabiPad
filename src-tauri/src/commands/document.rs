@@ -85,6 +85,29 @@ fn make_progress_reporter<'a>(
     }
 }
 
+fn spawn_background_indexer(
+    indexer: Option<wasabipad_core::BackgroundIndexer>,
+    app: &AppHandle,
+    generation: u64,
+) {
+    let Some(indexer) = indexer else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let latest = app.state::<crate::state::DocumentOpenGeneration>();
+        indexer.run(|progress| {
+            if !latest.is_current(generation) {
+                return false;
+            }
+            if let Err(error) = app.emit(crate::EVENT_DOCUMENT_INDEX_PROGRESS, progress) {
+                eprintln!("文書インデックス進捗の通知に失敗しました: {error}");
+            }
+            true
+        });
+    });
+}
+
 pub(crate) fn open_path(
     path: String,
     open_as: Option<OpenAs>,
@@ -102,14 +125,16 @@ pub(crate) fn open_path(
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or(path);
     let info = d.info(info_path).map_err(|error| error.to_string())?;
-    with_doc(&state, |doc| {
+    let indexer = with_doc(&state, |doc| {
         if !latest.is_current(generation) {
             return Err(wasabipad_core::LOAD_CANCELLED_ERROR.to_owned());
         }
         d.take_deleted_entries_from(doc);
+        let indexer = d.take_background_indexer();
         *doc = d;
-        Ok(())
+        Ok(indexer)
     })??;
+    spawn_background_indexer(indexer, app, generation);
     Ok(info)
 }
 
@@ -171,12 +196,14 @@ pub(crate) fn select_entry(
         }
         .map_err(load_error)?
         .ok_or_else(|| "no entry".to_owned())?;
-        with_doc(&state, |doc| {
+        let indexer = with_doc(&state, |doc| {
             require_current()?;
             selection.take_deleted_entries_from(doc);
+            let indexer = selection.take_background_indexer();
             *doc = selection;
-            Ok::<_, String>(())
+            Ok::<_, String>(indexer)
         })??;
+        spawn_background_indexer(indexer, app, generation);
         return Ok(info);
     }
     with_doc(&state, |doc| {
@@ -454,21 +481,50 @@ pub(crate) fn save_file(
     enc: EncodingId,
     eol: Eol,
     state: State,
+    app: &AppHandle,
 ) -> Result<SaveOutcome, String> {
-    with_doc(&state, |doc| {
-        doc.save(&PathBuf::from(path), enc.into(), eol)
-    })
-    ?
-    .map_err(|e| e.to_string())
+    let (outcome, indexer) = with_doc(&state, |doc| {
+        let outcome = doc.save(&PathBuf::from(path), enc.into(), eol)?;
+        Ok::<_, std::io::Error>((outcome, doc.take_background_indexer()))
+    })?
+    .map_err(|e| e.to_string())?;
+    if indexer.is_some() {
+        let generation = app.state::<crate::state::DocumentOpenGeneration>().advance();
+        spawn_background_indexer(indexer, app, generation);
+    }
+    Ok(outcome)
 }
 
-pub(crate) fn poll_external(dirty: bool, state: State) -> Result<ExternalCheck, String> {
-    with_doc(&state, |doc| doc.poll_external(dirty))
+pub(crate) fn poll_external(
+    dirty: bool,
+    state: State,
+    app: &AppHandle,
+) -> Result<ExternalCheck, String> {
+    let (check, indexer) = with_doc(&state, |doc| {
+        let check = doc.poll_external(dirty);
+        let indexer = matches!(check, ExternalCheck::Reloaded { .. })
+            .then(|| doc.take_background_indexer())
+            .flatten();
+        (check, indexer)
+    })?;
+    if indexer.is_some() {
+        let generation = app.state::<crate::state::DocumentOpenGeneration>().advance();
+        spawn_background_indexer(indexer, app, generation);
+    }
+    Ok(check)
 }
 
-pub(crate) fn reload_from_disk(state: State) -> Result<DocInfo, String> {
-    with_doc(&state, |doc| doc.reload_from_disk())?
-        .map_err(|e| e.to_string())
+pub(crate) fn reload_from_disk(state: State, app: &AppHandle) -> Result<DocInfo, String> {
+    let (info, indexer) = with_doc(&state, |doc| {
+        let info = doc.reload_from_disk()?;
+        Ok::<_, std::io::Error>((info, doc.take_background_indexer()))
+    })?
+    .map_err(|e| e.to_string())?;
+    if indexer.is_some() {
+        let generation = app.state::<crate::state::DocumentOpenGeneration>().advance();
+        spawn_background_indexer(indexer, app, generation);
+    }
+    Ok(info)
 }
 
 pub(crate) fn ack_external(state: State) -> Result<DocInfo, String> {
@@ -500,9 +556,21 @@ pub(crate) fn set_eol(eol: Eol, state: State) -> Result<(), String> {
     with_doc(&state, |doc| doc.set_eol(eol))
 }
 
-pub(crate) fn reload_with_encoding(enc: EncodingId, state: State) -> Result<DocInfo, String> {
-    with_doc(&state, |doc| doc.reload_with_encoding(enc.into()))?
-        .map_err(|e| e.to_string())
+pub(crate) fn reload_with_encoding(
+    enc: EncodingId,
+    state: State,
+    app: &AppHandle,
+) -> Result<DocInfo, String> {
+    let (info, indexer) = with_doc(&state, |doc| {
+        let info = doc.reload_with_encoding(enc.into())?;
+        Ok::<_, std::io::Error>((info, doc.take_background_indexer()))
+    })?
+    .map_err(|e| e.to_string())?;
+    if indexer.is_some() {
+        let generation = app.state::<crate::state::DocumentOpenGeneration>().advance();
+        spawn_background_indexer(indexer, app, generation);
+    }
+    Ok(info)
 }
 
 pub(crate) fn read_archive_asset(

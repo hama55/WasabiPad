@@ -23,6 +23,11 @@ export interface DocumentSession {
   eol: Eol;
   sourceEol: Eol;
   lineCount: number;
+  indexedLineCount: number;
+  lineCountEstimated: boolean;
+  indexId: number;
+  isHuge: boolean;
+  byteLen: number;
   selectedRelPath: string;
   archivePath: string | null;
   archiveEntry: string | null;
@@ -42,6 +47,11 @@ export function initialSession(): DocumentSession {
     eol: "crlf",
     sourceEol: "crlf",
     lineCount: 1,
+    indexedLineCount: 1,
+    lineCountEstimated: false,
+    indexId: 0,
+    isHuge: false,
+    byteLen: 0,
     selectedRelPath: "",
     archivePath: null,
     archiveEntry: null,
@@ -116,6 +126,11 @@ export function sessionFromDocInfo(
     eol: info.eol,
     sourceEol: info.eol,
     lineCount: info.line_count,
+    indexedLineCount: info.indexed_line_count,
+    lineCountEstimated: info.line_count_estimated,
+    indexId: info.index_id,
+    isHuge: info.is_huge,
+    byteLen: info.byte_len,
     selectedRelPath: previous.selectedRelPath,
     archivePath,
     archiveEntry,

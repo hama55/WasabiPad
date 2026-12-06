@@ -40,6 +40,8 @@ pub use doc::{
     FindResult, FolderEntry, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC,
     ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
 };
+pub use document_types::DocumentIndexProgress;
+pub use hugebuf::BackgroundIndexer;
 pub use fileio::{is_load_cancelled, Encoding, EncodingId, Eol, LOAD_CANCELLED_ERROR};
 pub use filename::{next_available_path, validate_windows_file_name};
 pub use folder::{tree_metadata, TreeMetadata};
@@ -56,8 +58,8 @@ pub use office_preview::{
 };
 pub use preview_cache::PreviewCache;
 pub use protocol::{
-    EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST, EVENT_VIEWER_FIND,
-    EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
+    EVENT_DOCUMENT_INDEX_PROGRESS, EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_EXTERNAL_WINDOW_REQUEST,
+    EVENT_VIEWER_FIND, EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
 };
 pub use settings::{app_data_root, load as load_settings, update as update_setting};
 pub use sqlite_preview::{

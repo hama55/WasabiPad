@@ -7,6 +7,7 @@ import type { EditManyResult } from "./generated/EditManyResult";
 import type { EditResult } from "./generated/EditResult";
 import type { BmNode } from "./generated/BmNode";
 import type { DocInfo } from "./generated/DocInfo";
+import type { DocumentIndexProgress } from "./generated/DocumentIndexProgress";
 import type { Encoding } from "./generated/Encoding";
 import type { Eol } from "./generated/Eol";
 import type { ExternalCheck } from "./generated/ExternalCheck";
@@ -78,6 +79,7 @@ export type {
   EditResult,
   BmNode,
   DocInfo,
+  DocumentIndexProgress,
   Encoding,
   Eol,
   ExternalCheck,
@@ -199,6 +201,8 @@ export const onWorkspaceSearchBatch = (handler: (batch: WorkspaceSearchBatch) =>
 
 export const onDocumentLoadProgress = (handler: (progress: DocumentLoadProgress) => void) =>
   listen<DocumentLoadProgress>(EVENT_NAMES.documentLoadProgress, (event) => handler(event.payload));
+export const onDocumentIndexProgress = (handler: (progress: DocumentIndexProgress) => void) =>
+  listen<DocumentIndexProgress>(EVENT_NAMES.documentIndexProgress, (event) => handler(event.payload));
 
 // 進行中の検索を打ち切る (無制限指定で走り出した検索から抜ける手段)
 export const workspaceSearchCancel = (searchId: number) =>

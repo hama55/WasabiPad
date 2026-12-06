@@ -15,6 +15,9 @@ import {
 const info = (overrides: Partial<DocInfo> = {}): DocInfo => ({
   kind: "text",
   line_count: 3,
+  indexed_line_count: overrides.line_count ?? 3,
+  line_count_estimated: false,
+  index_id: 0,
   enc: "sjis",
   eol: "lf",
   path: "C:\\work\\memo.txt",

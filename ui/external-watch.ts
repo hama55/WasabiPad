@@ -12,6 +12,7 @@ export type ExternalMergePreviewSubscription = (
 export interface ExternalWatchPorts {
   // 監視してよい状態か (対象文書があり、他の読み書きが走っていない)
   canPoll: () => boolean;
+  canMerge?: () => boolean;
   isDirty: () => boolean;
   // 再読込後の文書を反映する (キャレット位置の復元も呼び出し側の責務)
   onReload: (info: api.DocInfo) => void;
@@ -130,9 +131,12 @@ export class ExternalWatch {
       } else if (check.kind === "missing" && !this.ports.isDirty()) {
         this.ports.onMissing?.(check.path);
       } else if (check.kind === "conflict" || check.kind === "missing") {
-        if (!this.ports.onConflict) {
+        const mergeable = this.ports.canMerge ? this.ports.canMerge() : true;
+        if (!this.ports.onConflict || !mergeable) {
+          this.reviewButton.hidden = !mergeable;
           this.banner.hidden = false;
         } else {
+          this.reviewButton.hidden = false;
           let preview: api.ExternalMergePreview;
           try {
             preview = await this.api.externalMergePreview();

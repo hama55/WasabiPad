@@ -51,6 +51,7 @@ describe("Feature: 共有プロトコル定数", () => {
       externalWindowRequest: "external-window-request",
       workspaceSearchBatch: "workspace-search-batch",
       documentLoadProgress: "document-load-progress",
+      documentIndexProgress: "document-index-progress",
       viewerUpdate: "viewer-update",
       viewerFind: "viewer-find",
     });

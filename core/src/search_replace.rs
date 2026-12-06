@@ -96,10 +96,20 @@ pub(crate) fn find_step(
         wrapped: false,
         line: from.line,
     });
+    let indexed_before = buf.indexed_line_count();
     match find_chunk(buf, pat, from, match_case, use_regex, whole_word, cur, budget, true) {
         ChunkStep::Found(start, end) => FindStep::Found(start, end),
         ChunkStep::More(cursor) => FindStep::More(cursor),
-        ChunkStep::NotFound => FindStep::NotFound,
+        ChunkStep::NotFound => {
+            if !buf.is_index_complete() {
+                buf.wait_for_index_progress(std::time::Duration::from_millis(50));
+                return FindStep::More(FindCursor {
+                    wrapped: false,
+                    line: indexed_before,
+                });
+            }
+            FindStep::NotFound
+        }
     }
 }
 

@@ -4,9 +4,13 @@ import type { DocumentClient, Pos } from "./api";
 import { charLen } from "./editor-math";
 
 export const CHUNK = 512; // 行取得のバックエンド往復単位
+export const MAX_TEXT_IN_RANGE_BYTES = 32 * 1024 * 1024;
+export const MAX_TEXT_IN_RANGE_CHARS = MAX_TEXT_IN_RANGE_BYTES / 2;
+export const MAX_TEXT_IN_RANGE_LINES = 200_000;
 const CACHE_MAX = 64;
 
 export class LineCache {
+  static readonly CHUNK = CHUNK;
   private chunks = new Map<number, string[]>();
   private pending = new Map<number, { generation: number; promise: Promise<void> }>();
   private generation = 0;
@@ -106,13 +110,24 @@ export class LineCache {
   }
 
   async textInRange(start: Pos, end: Pos): Promise<string> {
+    const lineSpan = end.line - start.line + 1;
+    if (lineSpan > MAX_TEXT_IN_RANGE_LINES) {
+      throw new Error("選択範囲が大きすぎるため処理できません");
+    }
     const parts: string[] = [];
+    let totalChars = 0;
     for (let i = start.line; i <= end.line; i += 1) {
       const text = await this.line(i);
-      if (i === start.line && i === end.line) parts.push([...text].slice(start.col, end.col).join(""));
-      else if (i === start.line) parts.push([...text].slice(start.col).join(""));
-      else if (i === end.line) parts.push([...text].slice(0, end.col).join(""));
-      else parts.push(text);
+      let piece: string;
+      if (i === start.line && i === end.line) piece = [...text].slice(start.col, end.col).join("");
+      else if (i === start.line) piece = [...text].slice(start.col).join("");
+      else if (i === end.line) piece = [...text].slice(0, end.col).join("");
+      else piece = text;
+      totalChars += piece.length + (i > start.line ? 1 : 0);
+      if (totalChars > MAX_TEXT_IN_RANGE_CHARS) {
+        throw new Error("選択範囲が大きすぎるため処理できません");
+      }
+      parts.push(piece);
     }
     return parts.join("\n");
   }

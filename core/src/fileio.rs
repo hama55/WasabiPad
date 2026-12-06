@@ -1,5 +1,5 @@
 // 読込/保存 + エンコーディング判定 (BOM → UTF-8厳密 → Shift-JIS)。
-// MMAP_THRESHOLD 以上のプレーンテキストのみ mmap ベース (hugebuf) で開き排他を保持する。
+// MMAP_THRESHOLD 以上のプレーンテキストは seek_read ベース (hugebuf) で非ロック共有のまま開く。
 // それ未満は RAM に読み込んでハンドルを即解放し、他アプリからの編集を許す
 // (外部変更は FileStamp の比較で検知する)。保存はストリーム書き。
 use crate::buffer::{Store, TextBuffer};
@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Encoding {
@@ -93,7 +95,6 @@ impl Eol {
 
 pub const MMAP_THRESHOLD: u64 = 100 * 1024 * 1024;
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-pub const MAX_UTF16_BYTES: u64 = 256 * 1024 * 1024;
 pub const LOAD_CANCELLED_ERROR: &str = "document_open_cancelled";
 pub type LoadProgress<'a> = dyn FnMut(u64, u64) -> bool + 'a;
 
@@ -217,6 +218,60 @@ fn opened_from_entries(entries: Vec<crate::ziptext::Entry>, source_file: File) -
     }
 }
 
+pub(crate) fn is_binary_sample(sample: &[u8], file_len: u64, enc: Encoding) -> bool {
+    let truncated = (sample.len() as u64) < file_len;
+    match enc {
+        Encoding::Utf8 { .. } => {
+            let body = sample.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(sample);
+            if body.contains(&0) {
+                return true;
+            }
+            match std::str::from_utf8(body) {
+                Ok(_) => false,
+                Err(error) => !(truncated && error.error_len().is_none()),
+            }
+        }
+        Encoding::ShiftJis => {
+            if sample.contains(&0) {
+                return true;
+            }
+            let check = if truncated && sample.len() > 2 {
+                &sample[..sample.len() - 1]
+            } else {
+                sample
+            };
+            let (_, had_errors) = SHIFT_JIS.decode_without_bom_handling(check);
+            had_errors
+        }
+        Encoding::Utf16Le => {
+            let body = sample.strip_prefix(&[0xFF, 0xFE]).unwrap_or(sample);
+            if !truncated && !body.len().is_multiple_of(2) {
+                return true;
+            }
+            let mut even_len = body.len() & !1;
+            if truncated && even_len >= 2 {
+                let last_unit = u16::from_le_bytes([body[even_len - 2], body[even_len - 1]]);
+                if (0xD800..=0xDBFF).contains(&last_unit) {
+                    even_len -= 2;
+                }
+            }
+            let check = &body[..even_len];
+            if check.chunks_exact(2).any(|unit| unit == [0x00, 0x00]) {
+                return true;
+            }
+            let (_, had_errors) = encoding_rs::UTF_16LE.decode_without_bom_handling(check);
+            had_errors
+        }
+    }
+}
+
+pub fn open_shared(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(path)
+}
+
 pub fn open_exclusive(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -287,58 +342,36 @@ fn open_buffer_impl_with_progress(
     threshold: u64,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
-    // 全共有で開いて小ファイルかどうかを判定。小ファイルはこのハンドルのまま読み切る
-    let probe = File::open(path)?;
+    // 非ロック共有で開いて小ファイル・巨大テキストを処理する。アーカイブのみ排他ロック。
+    let probe = open_shared(path)?;
     let len = probe.metadata()?.len();
-    if let Some(opened) = open_binary_metadata(classified_path, &probe)? {
+    if let Some(opened) = open_binary_metadata(classified_path, &probe, len, threshold)? {
         return Ok(opened);
     }
-    if !is_archive_handle(&probe) && (len == 0 || len < threshold) {
+    let archive = is_archive_handle(&probe);
+    if !archive && (len == 0 || len < threshold) {
         return read_released(probe, len, None, |b| Ok(decode(b)));
     }
-    drop(probe);
-
-    // 巨大ファイルとアーカイブ: 従来どおり排他ハンドルを保持し、判定も排他下でやり直す
-    let source_file = open_exclusive(path)?;
-    let len = source_file.metadata()?.len();
-    if is_archive_handle(&source_file) {
-        // ZIP (xlsx/docx/zip) と CFB (.xls) はフォルダビューで開く
-        let bytes = read_locked_limit(
-            &source_file,
-            MAX_ARCHIVE_BYTES,
-            "256MBを超えるアーカイブは直接展開できません",
-        )?;
-        if let Some(v) = crate::archive::parse(&bytes) {
-            return Ok(opened_from_entries(v, source_file));
-        }
-        // シグネチャはあるが解析不能 → 通常テキストとして扱う
-        let (text, enc, is_binary) =
-            decode_with_binary_state(&bytes, None, |bytes| Ok(decode(bytes)))?;
-        let eol = detect_eol(&text);
-        return Ok(Opened {
-            buf: TextBuffer::from_text(&text),
-            enc,
-            eol,
-            entries: None,
-            byte_len: len,
-            is_binary,
-            source_file: Some(source_file),
-            stamp: None,
-        });
-    }
-
-    // UTF-16LE (行分割が byte 単位不可) と空ファイルは None/スキップして通常読込へ
-    // フォールバック (排他は維持する)。
-    if len > 0 {
-        let huge = if let Some(progress) = progress {
-            HugeBuf::open_with_progress(source_file.try_clone()?, Some(progress))?
-        } else {
-            HugeBuf::open(source_file.try_clone()?)?
-        };
-        if let Some((h, enc, eol)) = huge {
-            let is_binary = h.is_binary();
+    if archive {
+        drop(probe);
+        let source_file = open_exclusive(path)?;
+        let len = source_file.metadata()?.len();
+        if is_archive_handle(&source_file) {
+            // ZIP (xlsx/docx/zip) と CFB (.xls) はフォルダビューで開く
+            let bytes = read_locked_limit(
+                &source_file,
+                MAX_ARCHIVE_BYTES,
+                "256MBを超えるアーカイブは直接展開できません",
+            )?;
+            if let Some(v) = crate::archive::parse(&bytes) {
+                return Ok(opened_from_entries(v, source_file));
+            }
+            // シグネチャはあるが解析不能 → 通常テキストとして扱う
+            let (text, enc, is_binary) =
+                decode_with_binary_state(&bytes, None, |bytes| Ok(decode(bytes)))?;
+            let eol = detect_eol(&text);
             return Ok(Opened {
-                buf: TextBuffer::from_huge(h),
+                buf: TextBuffer::from_text(&text),
                 enc,
                 eol,
                 entries: None,
@@ -348,24 +381,27 @@ fn open_buffer_impl_with_progress(
                 stamp: None,
             });
         }
+        drop(source_file);
+        return open_buffer_impl_with_progress(path, classified_path, threshold, progress);
     }
-    let bytes = read_locked_limit(
-        &source_file,
-        MAX_UTF16_BYTES,
-        "256MBを超えるUTF-16LEファイルは読み込めません",
-    )?;
-    let (text, enc, is_binary) =
-        decode_with_binary_state(&bytes, None, |bytes| Ok(decode(bytes)))?;
-    let eol = detect_eol(&text);
+
+    // 巨大テキストファイル: 非ロック共有ハンドル (probe) のまま HugeBuf へ渡す (UTF-16LE も直接対応)
+    let stamp = stamp_of(&probe)?;
+    let (h, enc, eol) = if let Some(progress) = progress {
+        HugeBuf::open_with_progress(probe, Some(progress))?
+    } else {
+        HugeBuf::open(probe)?
+    };
+    let is_binary = h.is_binary();
     Ok(Opened {
-        buf: TextBuffer::from_text(&text),
+        buf: TextBuffer::from_huge(h),
         enc,
         eol,
         entries: None,
         byte_len: len,
         is_binary,
-        source_file: Some(source_file),
-        stamp: None,
+        source_file: None,
+        stamp: Some(stamp),
     })
 }
 
@@ -463,13 +499,49 @@ pub(crate) fn open_buffer_as_with_classification(
     open_buffer_as_impl_with_progress(path, classified_path, requested, MMAP_THRESHOLD, progress)
 }
 
-fn open_binary_metadata(classified_path: &Path, file: &File) -> io::Result<Option<Opened>> {
+fn is_sqlite_magic(classified_path: &Path, file: &File) -> bool {
+    let is_sqlite_ext = classified_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("sqlite")
+                || ext.eq_ignore_ascii_case("sqlite3")
+                || ext.eq_ignore_ascii_case("db")
+        });
+    if !is_sqlite_ext {
+        return false;
+    }
+    let mut header = [0u8; 16];
+    let mut read = 0usize;
+    while read < header.len() {
+        let Ok(n) = file.seek_read(&mut header[read..], read as u64) else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        read += n;
+    }
+    &header == b"SQLite format 3\0"
+}
+
+fn open_binary_metadata(
+    classified_path: &Path,
+    file: &File,
+    len: u64,
+    threshold: u64,
+) -> io::Result<Option<Opened>> {
     let is_binary_preview = classified_path
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
-            crate::protocol::is_video_extension(ext) || crate::protocol::is_office_extension(ext)
-        });
+            crate::protocol::is_video_extension(ext)
+                || crate::protocol::is_office_extension(ext)
+                || ext.eq_ignore_ascii_case("pdf")
+        })
+        || (len >= threshold
+            && crate::document_source::is_binary_image_with_extension(classified_path, None))
+        || is_sqlite_magic(classified_path, file);
     if !is_binary_preview {
         return Ok(None);
     }
@@ -479,7 +551,7 @@ fn open_binary_metadata(classified_path: &Path, file: &File) -> io::Result<Optio
         enc: Encoding::Utf8 { bom: false },
         eol: Eol::Lf,
         entries: None,
-        byte_len: file.metadata()?.len(),
+        byte_len: len,
         is_binary: true,
         source_file: None,
         stamp: Some(stamp),
@@ -493,7 +565,7 @@ fn open_buffer_as_impl_with_progress(
     threshold: u64,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
-    let probe = File::open(path)?;
+    let probe = open_shared(path)?;
     if classified_path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -504,7 +576,8 @@ fn open_buffer_as_impl_with_progress(
             "Office文書は文字コードを指定して再読込できません",
         ));
     }
-    if let Some(opened) = open_binary_metadata(classified_path, &probe)? {
+    let len = probe.metadata()?.len();
+    if let Some(opened) = open_binary_metadata(classified_path, &probe, len, threshold)? {
         return Ok(opened);
     }
     if is_archive_handle(&probe) {
@@ -513,53 +586,25 @@ fn open_buffer_as_impl_with_progress(
             "アーカイブは文字コードを指定して再読込できません",
         ));
     }
-    let len = probe.metadata()?.len();
-    if requested == Encoding::Utf16Le && len > MAX_UTF16_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "256MBを超えるUTF-16LEファイルは指定再読込できません",
-        ));
-    }
     if len == 0 || len < threshold {
         return read_released(probe, len, Some(requested), |b| decode_as(b, requested));
     }
-    drop(probe);
-    let source_file = open_exclusive(path)?;
-    let huge = if let Some(progress) = progress {
-        HugeBuf::open_with_encoding(source_file.try_clone()?, Some(requested), Some(progress))?
+    let stamp = stamp_of(&probe)?;
+    let (h, enc, eol) = if let Some(progress) = progress {
+        HugeBuf::open_with_encoding(probe, Some(requested), Some(progress))?
     } else {
-        HugeBuf::open_as(source_file.try_clone()?, requested)?
+        HugeBuf::open_as(probe, requested)?
     };
-    if let Some((h, enc, eol)) = huge {
-        let is_binary = h.is_binary();
-        return Ok(Opened {
-            buf: TextBuffer::from_huge(h),
-            enc,
-            eol,
-            entries: None,
-            byte_len: len,
-            is_binary,
-            source_file: Some(source_file),
-            stamp: None,
-        });
-    }
-    let bytes = read_locked_limit(
-        &source_file,
-        MAX_UTF16_BYTES,
-        "256MBを超えるUTF-16LEファイルは指定再読込できません",
-    )?;
-    let (text, enc, is_binary) =
-        decode_with_binary_state(&bytes, Some(requested), |bytes| decode_as(bytes, requested))?;
-    let eol = detect_eol(&text);
+    let is_binary = h.is_binary();
     Ok(Opened {
-        buf: TextBuffer::from_text(&text),
+        buf: TextBuffer::from_huge(h),
         enc,
         eol,
         entries: None,
         byte_len: len,
         is_binary,
-        source_file: Some(source_file),
-        stamp: None,
+        source_file: None,
+        stamp: Some(stamp),
     })
 }
 
@@ -600,9 +645,9 @@ fn decode_as(bytes: &[u8], requested: Encoding) -> io::Result<(String, Encoding)
     }
 }
 
-pub(crate) fn detect_mmap_format(bytes: &[u8]) -> Option<(Encoding, usize, Eol)> {
+pub(crate) fn detect_huge_format(bytes: &[u8]) -> (Encoding, usize, Eol) {
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        return None;
+        return (Encoding::Utf16Le, 2, detect_eol_utf16le(&bytes[2..]));
     }
     let (enc, bom) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         (Encoding::Utf8 { bom: true }, 3)
@@ -611,7 +656,20 @@ pub(crate) fn detect_mmap_format(bytes: &[u8]) -> Option<(Encoding, usize, Eol)>
     } else {
         (Encoding::ShiftJis, 0)
     };
-    Some((enc, bom, detect_eol_bytes(bytes)))
+    (enc, bom, detect_eol_bytes(&bytes[bom..]))
+}
+
+pub(crate) fn detect_eol_utf16le(bytes: &[u8]) -> Eol {
+    let even_len = bytes.len() & !1;
+    for p in memchr::memchr_iter(b'\n', &bytes[..even_len]) {
+        if (p & 1) == 0 && bytes[p + 1] == 0x00 {
+            if p >= 2 && bytes[p - 2] == b'\r' && bytes[p - 1] == 0x00 {
+                return Eol::Crlf;
+            }
+            return Eol::Lf;
+        }
+    }
+    Eol::Crlf
 }
 
 fn valid_utf8_prefix(bytes: &[u8]) -> bool {
@@ -809,16 +867,16 @@ fn write_stream<W: Write>(w: &mut W, buf: &TextBuffer, enc: Encoding, eol: Eol) 
                         w.write_all(&encode_str(enc, l)?)?;
                         first = false;
                     }
-                } else if !h.has_mapping() {
+                } else if !h.has_backing_file() {
                     return Err(io::Error::other(
-                        "元ファイルのマッピングが失われたため保存できません",
+                        "元ファイルのハンドルが失われたため保存できません",
                     ));
                 } else if same {
-                    // 未編集チャンク: 生バイトをそのままコピー (最速パス)
+                    // 未編集チャンク: 生バイトをそのままストリーミングコピー (最速パス)
                     if !first {
                         w.write_all(&sep)?;
                     }
-                    w.write_all(h.chunk_raw_trimmed(c))?;
+                    h.write_raw_chunk_trimmed(c, w)?;
                     first = false;
                 } else {
                     for l in h.decode_chunk(c).iter() {
@@ -988,20 +1046,111 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    // 閾値以上 (テストでは閾値0で強制) は mmap + 排他保持
+    fn assert_shared_non_locking(path: &Path, opened: Opened) {
+        assert!(
+            OpenOptions::new().write(true).open(path).is_ok(),
+            "開いている間も他アプリの書き込みを許可するはず"
+        );
+        let renamed = path.with_extension("shared-rename");
+        assert!(
+            std::fs::rename(path, &renamed).is_ok(),
+            "開いている間も他アプリの名前変更を許可するはず"
+        );
+        std::fs::rename(&renamed, path).unwrap();
+        drop(opened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    // Feature: アーカイブの排他ロック維持
+    // Scenario: ZIPアーカイブを開いている間は従来どおり排他ロックを維持する
+    // Given: 有効なテキストエントリを含む最小限のZIPファイル
+    // When: open_buffer_impl で開く
+    // Then: エントリ一覧付きで開かれ、解放まで外部からの書き込み・リネーム・削除を拒否する
     #[test]
-    fn huge_file_uses_mmap_and_stays_exclusive() {
+    fn archive_file_keeps_exclusive_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_archive_lock_{}_{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.zip");
+        // 最小限の無圧縮 ZIP (エントリ "a.txt", 内容 "hello")
+        let mut zip_bytes = Vec::new();
+        let name = b"a.txt";
+        let body = b"hello";
+        let crc: u32 = 0x3610_A686;
+        // Local file header
+        zip_bytes.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&20u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&crc.to_le_bytes());
+        zip_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        zip_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        zip_bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(name);
+        zip_bytes.extend_from_slice(body);
+        let cd_offset = zip_bytes.len() as u32;
+        // Central directory header
+        zip_bytes.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&20u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&20u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&crc.to_le_bytes());
+        zip_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        zip_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        zip_bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u32.to_le_bytes());
+        zip_bytes.extend_from_slice(name);
+        let cd_size = zip_bytes.len() as u32 - cd_offset;
+        // End of central directory
+        zip_bytes.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&1u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&1u16.to_le_bytes());
+        zip_bytes.extend_from_slice(&cd_size.to_le_bytes());
+        zip_bytes.extend_from_slice(&cd_offset.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(&path, &zip_bytes).unwrap();
+
+        let opened = open_buffer_impl(&path, 0).unwrap();
+        assert!(opened.entries.is_some());
+        assert!(opened.source_file.is_some());
+        assert_exclusive_until_drop(&path, opened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: 大規模テキストファイルの非ロック共有オープン
+    // Scenario: 閾値以上のテキストファイルを HugeBuf で開いても他アプリからの書換・リネームを阻害しない
+    // Given: 閾値0で強制的に HugeBuf 経路を通るテキストファイル
+    // When: open_buffer_impl で開く
+    // Then: HugeBuf で開かれ、開いている間も外部からの書き込み・リネームが成功する
+    #[test]
+    fn huge_file_uses_seek_read_and_allows_external_write() {
         let path = std::env::temp_dir().join("wasabipad_test_mmap_forced.txt");
         std::fs::write(&path, "line1\nline2\nあいう").unwrap();
         let o = open_buffer_impl(&path, 0).unwrap();
-        assert!(o.buf.is_huge(), "閾値以上は mmap 経路で開くはず");
-        assert!(o.source_file.is_some());
-        assert!(o.stamp.is_none());
+        assert!(o.buf.is_huge(), "閾値以上は HugeBuf 経路で開くはず");
+        assert!(o.source_file.is_none());
         assert_eq!(o.buf.line_count(), 3);
-        assert_exclusive_until_drop(&path, o);
+        assert_shared_non_locking(&path, o);
     }
 
-    // Given: mmap経路で開く非空ファイルと進捗コールバックがある
+    // Given: HugeBuf経路で開く非空ファイルと進捗コールバックがある
     // When: ファイルを開く
     // Then: 0%から100%までの読み込み進捗が通知される
     #[test]
@@ -1021,7 +1170,42 @@ mod tests {
         assert_eq!(reports.first(), Some(&(0, total)));
         assert_eq!(reports.last(), Some(&(total, total)));
         assert!(reports.windows(2).all(|pair| pair[0].0 <= pair[1].0));
-        assert_exclusive_until_drop(&path, opened);
+        assert_shared_non_locking(&path, opened);
+    }
+
+    // Feature: SQLite / PDF / バイナリ画像のメタデータ短絡
+    // Scenario: 有効な SQLite ヘッダを持つ .db ファイルはテキストスキャン経路を通らない
+    // Given: "SQLite format 3\0" で始まる .db ファイル
+    // When: open_buffer_with_classification で開く
+    // Then: TextBuffer は空のまま is_binary=true で即座に返却される
+    #[test]
+    fn sqlite_and_pdf_bypass_text_scanning_via_binary_metadata() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_binary_meta_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("sample.db");
+        let mut db_bytes = b"SQLite format 3\0".to_vec();
+        db_bytes.extend_from_slice(&[0u8; 64]);
+        std::fs::write(&db_path, &db_bytes).unwrap();
+
+        let opened = open_buffer_impl_with_progress(&db_path, &db_path, 0, None).unwrap();
+        assert!(!opened.buf.is_huge());
+        assert!(opened.is_binary);
+        assert_eq!(opened.buf.line_count(), 1);
+        assert_eq!(opened.buf.line(0), "");
+        assert_eq!(opened.byte_len, db_bytes.len() as u64);
+
+        let pdf_path = dir.join("sample.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.7\nbody").unwrap();
+        let pdf_opened = open_buffer_impl_with_progress(&pdf_path, &pdf_path, 0, None).unwrap();
+        assert!(!pdf_opened.buf.is_huge());
+        assert!(pdf_opened.is_binary);
+        assert_eq!(pdf_opened.buf.line(0), "");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // 空ファイルは mmap 不可 → 閾値0でも in-RAM (解放) へフォールバック
@@ -1080,21 +1264,27 @@ mod tests {
         )
         .unwrap();
 
-        assert!(!opened.buf.is_huge());
+        assert!(opened.buf.is_huge());
         assert!(opened.is_binary);
         assert_eq!(opened.buf.line(0), "A B");
         drop(opened);
         std::fs::remove_file(&path).unwrap();
     }
 
-    // UTF-16LE は mmap 不可。閾値以上なら RAM 読みでも排他を維持する
+    // Feature: UTF-16LE 大規模ファイルの HugeBuf 直接対応
+    // Scenario: 閾値以上の UTF-16LE ファイルを HugeBuf で非ロックのまま開ける
+    // Given: BOM付き UTF-16LE ファイル
+    // When: open_buffer_impl(..., 0) で開く
+    // Then: HugeBuf 経路で開かれ、外部からの書き込み・リネームを阻害しない
     #[test]
-    fn huge_utf16_ram_file_is_exclusive() {
+    fn huge_utf16_file_uses_hugebuf_and_is_non_locking() {
         let path = std::env::temp_dir().join("wasabipad_test_exclusive_utf16.txt");
         std::fs::write(&path, [0xFF, 0xFE, b'a', 0]).unwrap();
         let o = open_buffer_impl(&path, 0).unwrap();
-        assert!(!o.buf.is_huge());
-        assert_exclusive_until_drop(&path, o);
+        assert!(o.buf.is_huge());
+        assert_eq!(o.enc, Encoding::Utf16Le);
+        assert_eq!(o.buf.line(0), "a");
+        assert_shared_non_locking(&path, o);
     }
 
     #[test]

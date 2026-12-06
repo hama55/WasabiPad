@@ -1,334 +1,642 @@
-// 巨大ファイル用バッファ: mmap + 疎な行インデックス + 編集チャンクのみ実体化。
+// 巨大ファイル用バッファ: seek_read (ReadFile) + 先頭即時インデックス + バックグラウンド行インデックス + 編集チャンクのみ実体化。
 // ファイル本体は RAM に載せず、表示行をオンデマンドでデコードする。
 use crate::buffer::Pos;
+use crate::document_types::DocumentIndexProgress;
 use crate::fileio::{Encoding, Eol};
-use encoding_rs::{CoderResult, SHIFT_JIS, UTF_8};
-use std::cell::{Cell, RefCell};
+use encoding_rs::{SHIFT_JIS, UTF_16LE};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
-use std::os::windows::io::AsRawHandle;
-use std::sync::Arc;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ,
-    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READONLY,
-};
+use std::io::{self, Write};
+use std::os::windows::fs::FileExt;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
-pub const CHUNK: usize = 4096; // 1チャンクの行数
+pub const CHUNK: usize = 4096; // 1チャンクの最大行数
+pub const CHUNK_MAX_BYTES: usize = 8 * 1024 * 1024; // 1チャンクの最大バイト数 (8 MiB)
+const HEAD_SAMPLE_BYTES: usize = 1024 * 1024; // エンコーディング/バイナリ判定用先頭サンプル (1 MiB)
+const INITIAL_INDEX_BYTES: usize = 4 * 1024 * 1024; // 初回同期インデックス上限 (4 MiB)
+const SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024; // バックグラウンド走査・保存読込単位 (4 MiB)
+const INDEX_PROGRESS_INTERVAL_MS: u64 = 100; // UI進捗通知間隔
+const MAX_DECODE_CHUNK_BYTES: usize = 16 * 1024 * 1024; // 1チャンクデコード上限 (16 MiB)
+const CACHE_MAX_CHUNKS: usize = 4;
+const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
-struct Mapping {
-    _file: std::fs::File, // ハンドル保持
-    hmap: HANDLE,
-    ptr: *const u8,
-    len: usize,
+static NEXT_INDEX_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug)]
+struct ChunkEntry {
+    start_byte: u64,
+    end_byte: u64,
+    orig_lines: u32,
 }
 
-// SAFETY: Mapping exclusively owns `_file`, `hmap`, and the immutable read-only
-// mapped view `ptr` (`PAGE_READONLY` / `FILE_MAP_READ`). Neither the handle nor
-// the mapped bytes are mutated, so transferring ownership between threads is safe.
-unsafe impl Send for Mapping {}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum IndexStatus {
+    Building,
+    Complete,
+    Failed(String),
+}
 
-impl Mapping {
-    fn open(file: std::fs::File, expected_len: u64) -> io::Result<Mapping> {
-        let actual_len = file.metadata()?.len();
-        if actual_len != expected_len || actual_len == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "読込中にファイルサイズが変更されました",
-            ));
+struct IndexShared {
+    entries: Vec<ChunkEntry>,
+    indexed_bytes: u64,
+    indexed_orig_lines: usize,
+    bom_len: u64,
+    file_len: u64,
+    status: IndexStatus,
+    edit_line_delta: AtomicIsize,
+}
+
+impl IndexShared {
+    fn estimated_orig_lines(&self) -> usize {
+        if !matches!(self.status, IndexStatus::Building) || self.indexed_bytes >= self.file_len {
+            return self.indexed_orig_lines;
         }
-        let map_len = usize::try_from(actual_len).map_err(|_| {
-            io::Error::new(io::ErrorKind::FileTooLarge, "ファイルが大きすぎます")
-        })?;
-        let max_high = (actual_len >> 32) as u32;
-        let max_low = actual_len as u32;
-        unsafe {
-            let hf = file.as_raw_handle() as HANDLE;
-            let hmap = CreateFileMappingW(
-                hf,
-                std::ptr::null(),
-                PAGE_READONLY,
-                max_high,
-                max_low,
-                std::ptr::null(),
-            );
-            if hmap.is_null() {
-                return Err(io::Error::last_os_error());
+        let scanned_body = self.indexed_bytes.saturating_sub(self.bom_len).max(1);
+        let avg_bytes_per_line = (scanned_body / self.indexed_orig_lines.max(1) as u64).max(1);
+        let remaining = self.file_len.saturating_sub(self.indexed_bytes);
+        let est_remaining = (remaining / avg_bytes_per_line).max(1);
+        self.indexed_orig_lines
+            .saturating_add(est_remaining as usize)
+    }
+
+    fn apply_delta(&self, orig_lines: usize) -> usize {
+        let delta = self.edit_line_delta.load(Ordering::Relaxed);
+        (orig_lines as isize).saturating_add(delta).max(1) as usize
+    }
+
+    fn progress_snapshot(&self, index_id: u64) -> DocumentIndexProgress {
+        let done = !matches!(self.status, IndexStatus::Building);
+        let error = match &self.status {
+            IndexStatus::Failed(message) => Some(message.clone()),
+            _ => None,
+        };
+        DocumentIndexProgress {
+            index_id,
+            line_count: self.apply_delta(self.estimated_orig_lines()),
+            indexed_line_count: self.apply_delta(self.indexed_orig_lines),
+            indexed_bytes: self.indexed_bytes,
+            total_bytes: self.file_len,
+            estimated: !done,
+            done,
+            error,
+        }
+    }
+}
+
+struct ChunkTable {
+    synced_entries: usize,
+    entries: Vec<ChunkEntry>,
+    counts: Vec<u32>,
+    prefix: Vec<u64>,
+    prefix_valid: bool,
+    synced_total_lines: usize,
+}
+
+impl ChunkTable {
+    fn from_initial(entries: Vec<ChunkEntry>) -> Self {
+        let counts: Vec<u32> = entries.iter().map(|e| e.orig_lines).collect();
+        let synced_total_lines: usize = counts.iter().map(|&n| n as usize).sum();
+        let synced_entries = entries.len();
+        Self {
+            synced_entries,
+            entries,
+            counts,
+            prefix: Vec::new(),
+            prefix_valid: false,
+            synced_total_lines,
+        }
+    }
+
+    fn sync_from(&mut self, shared: &IndexShared) {
+        if self.synced_entries >= shared.entries.len() {
+            return;
+        }
+        for &entry in &shared.entries[self.synced_entries..] {
+            self.entries.push(entry);
+            self.counts.push(entry.orig_lines);
+            self.synced_total_lines += entry.orig_lines as usize;
+        }
+        self.synced_entries = shared.entries.len();
+        self.prefix_valid = false;
+    }
+
+    fn ensure_prefix(&mut self) {
+        if self.prefix_valid {
+            return;
+        }
+        self.prefix.clear();
+        self.prefix.reserve(self.counts.len() + 1);
+        self.prefix.push(0);
+        let mut acc = 0u64;
+        for &n in &self.counts {
+            acc += n as u64;
+            self.prefix.push(acc);
+        }
+        self.prefix_valid = true;
+    }
+
+    fn locate(&mut self, line: usize) -> (usize, usize) {
+        self.ensure_prefix();
+        let c = (self.prefix.partition_point(|&v| v <= line as u64) - 1)
+            .min(self.counts.len().saturating_sub(1));
+        (c, line - self.prefix[c] as usize)
+    }
+}
+
+pub struct BackgroundIndexer {
+    file: Arc<File>,
+    index_id: u64,
+    shared: Arc<(Mutex<IndexShared>, Condvar)>,
+    cancelled: Arc<AtomicBool>,
+    enc: Encoding,
+    start_offset: u64,
+}
+
+impl BackgroundIndexer {
+    pub fn run<F>(self, mut on_progress: F)
+    where
+        F: FnMut(DocumentIndexProgress) -> bool,
+    {
+        let (lock, cvar) = &*self.shared;
+        let is_utf16le = self.enc == Encoding::Utf16Le;
+        let mut buf = vec![0u8; SCAN_CHUNK_BYTES];
+        let mut offset = self.start_offset;
+        let mut chunk_start = self.start_offset;
+        let mut chunk_lines: u32 = 0;
+        let mut last_emit = Instant::now();
+
+        loop {
+            if self.cancelled.load(Ordering::Relaxed) {
+                cvar.notify_all();
+                return;
             }
-            let view = MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, map_len);
-            if view.Value.is_null() {
-                CloseHandle(hmap);
-                return Err(io::Error::last_os_error());
+            let n = match self.file.seek_read(&mut buf, offset) {
+                Ok(n) => n,
+                Err(error) => {
+                    let snapshot = {
+                        let mut guard = lock.lock().unwrap();
+                        guard.status = IndexStatus::Failed(error.to_string());
+                        cvar.notify_all();
+                        guard.progress_snapshot(self.index_id)
+                    };
+                    let _ = on_progress(snapshot);
+                    return;
+                }
+            };
+            if n == 0 {
+                break;
             }
-            Ok(Mapping {
-                _file: file,
-                hmap,
-                ptr: view.Value as *const u8,
-                len: map_len,
-            })
-        }
-    }
 
-    fn bytes(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+            let mut newly_completed: Vec<ChunkEntry> = Vec::new();
+            let mut new_lines = 0usize;
+            if is_utf16le {
+                let even_len = n & !1;
+                if even_len == 0 {
+                    offset += n as u64;
+                    break;
+                }
+                for p in find_utf16le_newlines(&buf[..even_len]) {
+                    let line_end = offset + p as u64 + 2;
+                    chunk_lines += 1;
+                    if chunk_lines as usize >= CHUNK
+                        || line_end.saturating_sub(chunk_start) >= CHUNK_MAX_BYTES as u64
+                    {
+                        newly_completed.push(ChunkEntry {
+                            start_byte: chunk_start,
+                            end_byte: line_end,
+                            orig_lines: chunk_lines,
+                        });
+                        new_lines += chunk_lines as usize;
+                        chunk_start = line_end;
+                        chunk_lines = 0;
+                    }
+                }
+                offset += even_len as u64;
+            } else {
+                for p in memchr::memchr_iter(b'\n', &buf[..n]) {
+                    let line_end = offset + p as u64 + 1;
+                    chunk_lines += 1;
+                    if chunk_lines as usize >= CHUNK
+                        || line_end.saturating_sub(chunk_start) >= CHUNK_MAX_BYTES as u64
+                    {
+                        newly_completed.push(ChunkEntry {
+                            start_byte: chunk_start,
+                            end_byte: line_end,
+                            orig_lines: chunk_lines,
+                        });
+                        new_lines += chunk_lines as usize;
+                        chunk_start = line_end;
+                        chunk_lines = 0;
+                    }
+                }
+                offset += n as u64;
+            }
+
+            if !newly_completed.is_empty() {
+                let last_end = newly_completed.last().unwrap().end_byte;
+                let maybe_snapshot = {
+                    let mut guard = lock.lock().unwrap();
+                    guard.entries.extend(newly_completed);
+                    guard.indexed_bytes = last_end;
+                    guard.indexed_orig_lines += new_lines;
+                    cvar.notify_all();
+                    if last_emit.elapsed() >= Duration::from_millis(INDEX_PROGRESS_INTERVAL_MS) {
+                        last_emit = Instant::now();
+                        Some(guard.progress_snapshot(self.index_id))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(snapshot) = maybe_snapshot {
+                    if !on_progress(snapshot) {
+                        self.cancelled.store(true, Ordering::Relaxed);
+                        cvar.notify_all();
+                        return;
+                    }
+                }
+            } else if last_emit.elapsed() >= Duration::from_millis(INDEX_PROGRESS_INTERVAL_MS) {
+                last_emit = Instant::now();
+                let snapshot = {
+                    let guard = lock.lock().unwrap();
+                    guard.progress_snapshot(self.index_id)
+                };
+                if !on_progress(snapshot) {
+                    self.cancelled.store(true, Ordering::Relaxed);
+                    cvar.notify_all();
+                    return;
+                }
+            }
+        }
+
+        if self.cancelled.load(Ordering::Relaxed) {
+            cvar.notify_all();
+            return;
+        }
+        let tail_lines = chunk_lines + 1;
+        let snapshot = {
+            let mut guard = lock.lock().unwrap();
+            guard.entries.push(ChunkEntry {
+                start_byte: chunk_start,
+                end_byte: offset,
+                orig_lines: tail_lines,
+            });
+            guard.indexed_bytes = offset;
+            guard.indexed_orig_lines += tail_lines as usize;
+            guard.file_len = offset;
+            guard.status = IndexStatus::Complete;
+            cvar.notify_all();
+            guard.progress_snapshot(self.index_id)
+        };
+        let _ = on_progress(snapshot);
     }
 }
 
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        unsafe {
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr as *mut _ });
-            CloseHandle(self.hmap);
-        }
-    }
-}
+type CacheEntry = (usize, usize, Arc<Vec<String>>);
 
 pub struct HugeBuf {
-    map: Option<Mapping>,
-    mapped_len: usize,
+    file: Option<Arc<File>>,
+    index_id: u64,
+    expected_len: u64,
+    shared: Arc<(Mutex<IndexShared>, Condvar)>,
+    cancelled: Arc<AtomicBool>,
+    worker_started: AtomicBool,
     pub enc: Encoding,
     pub orig_eol: Eol,
     binary: bool,
-    checkpoints: Vec<u64>, // chunk c の先頭行のバイトオフセット
-    orig_counts: Vec<u32>, // 元ファイルでの chunk 行数 (デコード用、不変)
-    counts: Vec<u32>,      // 現在の chunk 行数 (編集で変動)
+    chunks: RefCell<ChunkTable>,
     overlay: BTreeMap<usize, Vec<String>>, // 編集済み chunk のみ実体化
-    prefix: RefCell<Vec<u64>>, // prefix[c] = chunk c の先頭グローバル行番号
-    prefix_valid: Cell<bool>,
-    cache: RefCell<Vec<(usize, Arc<Vec<String>>)>>, // 未編集 chunk のデコードキャッシュ (LRU 4件)
-    total: usize,
-    image_tag_lines: std::collections::BTreeSet<usize>,
+    cache: RefCell<Vec<CacheEntry>>,       // 未編集 chunk のデコードキャッシュ (LRU)
+}
+
+impl Drop for HugeBuf {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.shared.1.notify_all();
+    }
+}
+
+fn read_exact_at_or_eof(file: &File, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; len];
+    let mut read = 0usize;
+    while read < len {
+        let n = file.seek_read(&mut buf[read..], offset + read as u64)?;
+        if n == 0 {
+            buf.truncate(read);
+            break;
+        }
+        read += n;
+    }
+    Ok(buf)
+}
+
+fn find_utf16le_newlines(buf: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let even_len = buf.len() & !1;
+    memchr::memchr_iter(b'\n', &buf[..even_len])
+        .filter(move |&p| (p & 1) == 0 && buf[p + 1] == 0x00)
 }
 
 fn decode_bytes(enc: Encoding, mut b: &[u8]) -> String {
-    if b.last() == Some(&b'\r') {
-        b = &b[..b.len() - 1];
-    }
     match enc {
-        Encoding::ShiftJis => SHIFT_JIS.decode(b).0.into_owned(),
-        _ => String::from_utf8_lossy(b).into_owned(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn scan_decoded_chunk(
-    decoder: &mut encoding_rs::Decoder,
-    input: &[u8],
-    last: bool,
-    decoded: &mut String,
-    binary: &mut bool,
-    image_line: &mut usize,
-    image_tail: &mut String,
-    image_tag_lines: &mut std::collections::BTreeSet<usize>,
-) {
-    let mut consumed = 0usize;
-    loop {
-        let (result, read, had_errors) = decoder.decode_to_string(&input[consumed..], decoded, last);
-        consumed += read;
-        *binary |= had_errors;
-        if !decoded.is_empty() {
-            for (index, segment) in decoded.split('\n').enumerate() {
-                if index > 0 {
-                    *image_line += 1;
-                }
-                let crosses_chunk = index == 0
-                    && crate::buffer::TextBuffer::has_image_tag(&format!(
-                        "{image_tail}{}",
-                        segment.chars().take(3).collect::<String>()
-                    ));
-                if crosses_chunk || crate::buffer::TextBuffer::has_image_tag(segment) {
-                    image_tag_lines.insert(*image_line);
-                }
+        Encoding::Utf16Le => {
+            if b.len() >= 2 && b[b.len() - 2] == b'\r' && b[b.len() - 1] == 0x00 {
+                b = &b[..b.len() - 2];
             }
-            if decoded.contains('\n') {
-                *image_tail = decoded
-                    .rsplit('\n')
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .rev()
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-            } else {
-                let mut combined = String::with_capacity(image_tail.len() + decoded.len());
-                combined.push_str(image_tail);
-                combined.push_str(decoded);
-                *image_tail = combined
-                    .chars()
-                    .rev()
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-            }
-            decoded.clear();
+            UTF_16LE.decode_without_bom_handling(b).0.into_owned()
         }
-        match result {
-            CoderResult::InputEmpty => break,
-            CoderResult::OutputFull => {
-                if decoded.capacity() < 16 {
-                    decoded.reserve(16);
-                }
+        Encoding::ShiftJis => {
+            if b.last() == Some(&b'\r') {
+                b = &b[..b.len() - 1];
             }
+            SHIFT_JIS.decode(b).0.into_owned()
+        }
+        Encoding::Utf8 { .. } => {
+            if b.last() == Some(&b'\r') {
+                b = &b[..b.len() - 1];
+            }
+            String::from_utf8_lossy(b).into_owned()
         }
     }
 }
 
 impl HugeBuf {
-    // UTF-16 (行分割が byte 単位でできない) は None → 通常読込へフォールバック
-    pub fn open(file: File) -> io::Result<Option<(HugeBuf, Encoding, Eol)>> {
+    pub fn open(file: File) -> io::Result<(HugeBuf, Encoding, Eol)> {
         Self::open_with_encoding(file, None, None)
     }
 
-    pub fn open_as(file: File, enc: Encoding) -> io::Result<Option<(HugeBuf, Encoding, Eol)>> {
+    pub fn open_as(file: File, enc: Encoding) -> io::Result<(HugeBuf, Encoding, Eol)> {
         Self::open_with_encoding(file, Some(enc), None)
     }
 
     pub fn open_with_progress(
         file: File,
         progress: Option<&mut crate::fileio::LoadProgress<'_>>,
-    ) -> io::Result<Option<(HugeBuf, Encoding, Eol)>> {
+    ) -> io::Result<(HugeBuf, Encoding, Eol)> {
         Self::open_with_encoding(file, None, progress)
     }
 
     pub fn open_with_encoding(
-        mut file: File,
+        file: File,
         forced: Option<Encoding>,
         mut progress: Option<&mut crate::fileio::LoadProgress<'_>>,
-    ) -> io::Result<Option<(HugeBuf, Encoding, Eol)>> {
+    ) -> io::Result<(HugeBuf, Encoding, Eol)> {
         let len = file.metadata()?.len();
         if let Some(report) = progress.as_deref_mut() {
             if !report(0, len) {
                 return Err(crate::fileio::load_cancelled_error());
             }
         }
-        file.seek(SeekFrom::Start(0))?;
-        // 先頭 1MB でエンコーディング/EOL 判定
-        let head_len = len.min(1024 * 1024) as usize;
-        let mut head = vec![0u8; head_len];
-        file.read_exact(&mut head)?;
+        // 先頭 1 MiB のみでエンコーディング / EOL / バイナリ判定
+        let head_len = len.min(HEAD_SAMPLE_BYTES as u64) as usize;
+        let head = read_exact_at_or_eof(&file, 0, head_len)?;
         let (enc, bom, eol) = match forced {
-            Some(Encoding::Utf16Le) => return Ok(None),
-            Some(Encoding::ShiftJis) => (Encoding::ShiftJis, 0, crate::fileio::detect_eol_bytes(&head)),
+            Some(Encoding::Utf16Le) => {
+                let bom = usize::from(head.starts_with(&[0xFF, 0xFE])) * 2;
+                (
+                    Encoding::Utf16Le,
+                    bom,
+                    crate::fileio::detect_eol_utf16le(&head[bom..]),
+                )
+            }
+            Some(Encoding::ShiftJis) => {
+                (Encoding::ShiftJis, 0, crate::fileio::detect_eol_bytes(&head))
+            }
             Some(Encoding::Utf8 { .. }) => {
                 let bom = usize::from(head.starts_with(&[0xEF, 0xBB, 0xBF])) * 3;
-                (Encoding::Utf8 { bom: bom > 0 }, bom, crate::fileio::detect_eol_bytes(&head))
+                (
+                    Encoding::Utf8 { bom: bom > 0 },
+                    bom,
+                    crate::fileio::detect_eol_bytes(&head[bom..]),
+                )
             }
-            None => match crate::fileio::detect_mmap_format(&head) {
-                Some(format) => format,
-                None => return Ok(None),
-            },
+            None => crate::fileio::detect_huge_format(&head),
         };
+        let binary = crate::fileio::is_binary_sample(&head, len, enc);
 
-        // 行インデックス走査: CHUNK 行ごとのチェックポイントだけ保持
-        file.seek(SeekFrom::Start(0))?;
-        let mut decoder = match enc {
-            Encoding::Utf8 { .. } => Some(UTF_8.new_decoder()),
-            Encoding::ShiftJis => Some(SHIFT_JIS.new_decoder()),
-            Encoding::Utf16Le => None,
-        };
-        const SCAN_CHUNK: usize = 4 * 1024 * 1024;
-        // encoding_rsの出力上限はStringのcapacityで決まるため、最大3倍を確保する。
-        let mut decoded = String::with_capacity(SCAN_CHUNK * 3);
-        let mut binary = head.contains(&0);
-        let mut checkpoints: Vec<u64> = vec![bom as u64];
-        let mut nlines: usize = 1; // 行0 は開始済み
-        let mut buf = vec![0u8; SCAN_CHUNK];
-        let mut offset: u64 = 0;
-        let mut image_tag_lines = std::collections::BTreeSet::new();
-        let mut image_line = 0usize;
-        let mut image_tail = String::new();
+        // 先頭 INITIAL_INDEX_BYTES (4 MiB) のみ即座にインデックス化し、残りはバックグラウンドへ委譲する。
+        // 4 MiB 以内に改行が1個もない超長1行のみ、最初の改行または EOF まで継続する。
+        let mut entries: Vec<ChunkEntry> = Vec::new();
+        let mut chunk_start: u64 = bom as u64;
+        let mut chunk_lines: u32 = 0;
+        let mut last_nl_end: Option<u64> = None;
+        let mut total_indexed_lines: usize = 0;
+        let mut buf = vec![0u8; INITIAL_INDEX_BYTES];
+        let mut offset: u64 = bom as u64;
+        let is_utf16le = enc == Encoding::Utf16Le;
+        let mut reached_eof = false;
+
         loop {
             if let Some(report) = progress.as_deref_mut() {
                 if !report(offset, len) {
                     return Err(crate::fileio::load_cancelled_error());
                 }
             }
-            let n = file.read(&mut buf)?;
+            let n = file.seek_read(&mut buf, offset)?;
             if n == 0 {
-                if let Some(decoder) = decoder.as_mut() {
-                    scan_decoded_chunk(
-                        decoder,
-                        &[],
-                        true,
-                        &mut decoded,
-                        &mut binary,
-                        &mut image_line,
-                        &mut image_tail,
-                        &mut image_tag_lines,
-                    );
-                }
+                reached_eof = true;
                 break;
             }
-            binary |= buf[..n].contains(&0);
-            if let Some(decoder) = decoder.as_mut() {
-                scan_decoded_chunk(
-                    decoder,
-                    &buf[..n],
-                    false,
-                    &mut decoded,
-                    &mut binary,
-                    &mut image_line,
-                    &mut image_tail,
-                    &mut image_tag_lines,
-                );
-            }
-            for p in memchr::memchr_iter(b'\n', &buf[..n]) {
-                if nlines.is_multiple_of(CHUNK) {
-                    checkpoints.push(offset + p as u64 + 1);
+            if is_utf16le {
+                let even_len = n & !1;
+                if even_len == 0 {
+                    offset += n as u64;
+                    reached_eof = true;
+                    break;
                 }
-                nlines += 1;
+                for p in find_utf16le_newlines(&buf[..even_len]) {
+                    let line_end = offset + p as u64 + 2;
+                    last_nl_end = Some(line_end);
+                    chunk_lines += 1;
+                    if chunk_lines as usize >= CHUNK
+                        || line_end.saturating_sub(chunk_start) >= CHUNK_MAX_BYTES as u64
+                    {
+                        entries.push(ChunkEntry {
+                            start_byte: chunk_start,
+                            end_byte: line_end,
+                            orig_lines: chunk_lines,
+                        });
+                        total_indexed_lines += chunk_lines as usize;
+                        chunk_start = line_end;
+                        chunk_lines = 0;
+                    }
+                }
+                offset += even_len as u64;
+            } else {
+                for p in memchr::memchr_iter(b'\n', &buf[..n]) {
+                    let line_end = offset + p as u64 + 1;
+                    last_nl_end = Some(line_end);
+                    chunk_lines += 1;
+                    if chunk_lines as usize >= CHUNK
+                        || line_end.saturating_sub(chunk_start) >= CHUNK_MAX_BYTES as u64
+                    {
+                        entries.push(ChunkEntry {
+                            start_byte: chunk_start,
+                            end_byte: line_end,
+                            orig_lines: chunk_lines,
+                        });
+                        total_indexed_lines += chunk_lines as usize;
+                        chunk_start = line_end;
+                        chunk_lines = 0;
+                    }
+                }
+                offset += n as u64;
             }
-            offset += n as u64;
+
+            if offset >= len {
+                reached_eof = true;
+                break;
+            }
+            // 先頭 4 MiB 以上スキャン済みかつ 1 個以上改行があればここで即座に返す
+            if last_nl_end.is_some() {
+                break;
+            }
         }
+
+        let (indexed_bytes, status, final_file_len) = if reached_eof {
+            let tail_lines = chunk_lines + 1;
+            entries.push(ChunkEntry {
+                start_byte: chunk_start,
+                end_byte: offset,
+                orig_lines: tail_lines,
+            });
+            total_indexed_lines += tail_lines as usize;
+            (offset, IndexStatus::Complete, offset)
+        } else {
+            let boundary = last_nl_end.unwrap_or(offset);
+            if chunk_lines > 0 {
+                entries.push(ChunkEntry {
+                    start_byte: chunk_start,
+                    end_byte: boundary,
+                    orig_lines: chunk_lines,
+                });
+                total_indexed_lines += chunk_lines as usize;
+            }
+            (boundary, IndexStatus::Building, len)
+        };
+
         if let Some(report) = progress {
-            if !report(offset, offset) {
+            if !report(final_file_len, final_file_len) {
                 return Err(crate::fileio::load_cancelled_error());
             }
         }
         drop(buf);
-        let total = nlines;
-        let nchunks = checkpoints.len();
-        let mut orig_counts = vec![CHUNK as u32; nchunks];
-        orig_counts[nchunks - 1] = (total - (nchunks - 1) * CHUNK) as u32;
 
-        let map = Mapping::open(file, offset)?;
-        let mapped_len = map.len;
-        Ok(Some((
+        let chunk_table = ChunkTable::from_initial(entries.clone());
+        let shared = Arc::new((
+            Mutex::new(IndexShared {
+                entries,
+                indexed_bytes,
+                indexed_orig_lines: total_indexed_lines,
+                bom_len: bom as u64,
+                file_len: final_file_len,
+                status,
+                edit_line_delta: AtomicIsize::new(0),
+            }),
+            Condvar::new(),
+        ));
+        let index_id = NEXT_INDEX_ID.fetch_add(1, Ordering::Relaxed);
+        Ok((
             HugeBuf {
-                map: Some(map),
-                mapped_len,
+                file: Some(Arc::new(file)),
+                index_id,
+                expected_len: final_file_len,
+                shared,
+                cancelled: Arc::new(AtomicBool::new(false)),
+                worker_started: AtomicBool::new(false),
                 enc,
                 orig_eol: eol,
                 binary,
-                checkpoints,
-                counts: orig_counts.clone(),
-                orig_counts,
+                chunks: RefCell::new(chunk_table),
                 overlay: BTreeMap::new(),
-                prefix: RefCell::new(Vec::new()),
-                prefix_valid: Cell::new(false),
                 cache: RefCell::new(Vec::new()),
-                total,
-                image_tag_lines,
             },
             enc,
             eol,
-        )))
+        ))
+    }
+
+    fn sync_index(&self) {
+        let guard = self.shared.0.lock().unwrap();
+        let mut chunks = self.chunks.borrow_mut();
+        chunks.sync_from(&guard);
+    }
+
+    pub fn index_id(&self) -> u64 {
+        self.index_id
+    }
+
+    pub fn is_index_complete(&self) -> bool {
+        let guard = self.shared.0.lock().unwrap();
+        !matches!(guard.status, IndexStatus::Building)
+    }
+
+    pub fn take_background_indexer(&self) -> Option<BackgroundIndexer> {
+        let file = self.file.as_ref()?.clone();
+        let start_offset = {
+            let guard = self.shared.0.lock().unwrap();
+            if !matches!(guard.status, IndexStatus::Building) {
+                return None;
+            }
+            guard.indexed_bytes
+        };
+        if self.worker_started.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        Some(BackgroundIndexer {
+            file,
+            index_id: self.index_id,
+            shared: self.shared.clone(),
+            cancelled: self.cancelled.clone(),
+            enc: self.enc,
+            start_offset,
+        })
+    }
+
+    pub fn wait_for_index(&self) -> io::Result<()> {
+        if let Some(indexer) = self.take_background_indexer() {
+            indexer.run(|_| true);
+        }
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap();
+        while matches!(guard.status, IndexStatus::Building)
+            && !self.cancelled.load(Ordering::Relaxed)
+        {
+            guard = cvar.wait(guard).unwrap();
+        }
+        let result = match &guard.status {
+            IndexStatus::Complete => Ok(()),
+            IndexStatus::Failed(message) => Err(io::Error::other(message.clone())),
+            IndexStatus::Building => Err(crate::fileio::load_cancelled_error()),
+        };
+        drop(guard);
+        self.sync_index();
+        result
+    }
+
+    pub fn wait_for_index_progress(&self, timeout: Duration) {
+        let (lock, cvar) = &*self.shared;
+        let guard = lock.lock().unwrap();
+        if matches!(guard.status, IndexStatus::Building) {
+            let _ = cvar.wait_timeout(guard, timeout).unwrap();
+        }
+        self.sync_index();
     }
 
     pub fn line_count(&self) -> usize {
-        self.total
+        let guard = self.shared.0.lock().unwrap();
+        guard.apply_delta(guard.estimated_orig_lines())
     }
 
-    pub(crate) fn image_tag_lines(&self) -> &std::collections::BTreeSet<usize> { &self.image_tag_lines }
+    pub fn indexed_line_count(&self) -> usize {
+        self.sync_index();
+        self.chunks.borrow().synced_total_lines
+    }
 
     pub fn nchunks(&self) -> usize {
-        self.checkpoints.len()
+        self.sync_index();
+        self.chunks.borrow().entries.len()
     }
 
     pub fn matches_format(&self, enc: Encoding, eol: Eol) -> bool {
@@ -339,46 +647,91 @@ impl HugeBuf {
         self.binary
     }
 
-    pub(crate) fn has_mapping(&self) -> bool {
-        self.map.is_some()
+    pub(crate) fn has_backing_file(&self) -> bool {
+        self.file.is_some()
     }
 
-    pub(crate) fn release_mapping(&mut self) -> bool {
-        self.map.take().is_some()
+    pub(crate) fn release_backing_file(&mut self) -> bool {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.shared.1.notify_all();
+        self.file.take().is_some()
     }
 
-    pub(crate) fn restore_mapping(&mut self, file: File) -> io::Result<()> {
-        if self.map.is_none() {
-            self.map = Some(Mapping::open(file, self.mapped_len as u64)?);
+    pub(crate) fn restore_backing_file(&mut self, file: File) -> io::Result<()> {
+        if self.file.is_none() {
+            let actual_len = file.metadata()?.len();
+            if actual_len != self.expected_len || actual_len == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "読込中にファイルサイズが変更されました",
+                ));
+            }
+            self.file = Some(Arc::new(file));
         }
         Ok(())
     }
 
-    fn chunk_raw(&self, c: usize) -> &[u8] {
-        let Some(map) = self.map.as_ref() else {
-            return &[];
+    // 保存用: 未編集チャンクの生バイトをストリーミング書き出し (末尾チャンク以外は終端改行を除去)
+    pub fn write_raw_chunk_trimmed<W: Write>(&self, c: usize, w: &mut W) -> io::Result<()> {
+        let Some(file) = self.file.as_ref() else {
+            return Err(io::Error::other(
+                "元ファイルのハンドルが失われたため保存できません",
+            ));
         };
-        let start = self.checkpoints[c] as usize;
-        let end = if c + 1 < self.checkpoints.len() {
-            self.checkpoints[c + 1] as usize
-        } else {
-            map.len
+        self.sync_index();
+        let (entry, is_last) = {
+            let chunks = self.chunks.borrow();
+            (chunks.entries[c], c + 1 >= chunks.entries.len())
         };
-        &map.bytes()[start..end]
-    }
-
-    // 保存用: 生バイト (末尾チャンク以外は終端改行を除去)
-    pub fn chunk_raw_trimmed(&self, c: usize) -> &[u8] {
-        let mut raw = self.chunk_raw(c);
-        if c + 1 < self.checkpoints.len() {
-            if raw.last() == Some(&b'\n') {
-                raw = &raw[..raw.len() - 1];
+        let start = entry.start_byte;
+        let mut end = entry.end_byte;
+        if !is_last && end > start {
+            let max_probe = if self.enc == Encoding::Utf16Le { 4 } else { 2 };
+            let probe_len = (end - start).min(max_probe) as usize;
+            let tail = read_exact_at_or_eof(file, end - probe_len as u64, probe_len)?;
+            if tail.len() < probe_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "保存中に元ファイルが縮小または変更されました",
+                ));
             }
-            if raw.last() == Some(&b'\r') {
-                raw = &raw[..raw.len() - 1];
+            let mut trim = 0usize;
+            if self.enc == Encoding::Utf16Le {
+                if tail.len() >= 2
+                    && tail[tail.len() - 2] == b'\n'
+                    && tail[tail.len() - 1] == 0x00
+                {
+                    trim += 2;
+                    if tail.len() >= 4
+                        && tail[tail.len() - 4] == b'\r'
+                        && tail[tail.len() - 3] == 0x00
+                    {
+                        trim += 2;
+                    }
+                }
+            } else if tail.last() == Some(&b'\n') {
+                trim += 1;
+                if tail.len() >= 2 && tail[tail.len() - 2] == b'\r' {
+                    trim += 1;
+                }
             }
+            end -= trim as u64;
         }
-        raw
+        let mut pos = start;
+        let mut buf = vec![0u8; SCAN_CHUNK_BYTES.min((end - start) as usize).max(1)];
+        while pos < end {
+            let want = ((end - pos) as usize).min(buf.len());
+            let n = file.seek_read(&mut buf[..want], pos)?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "保存中に元ファイルが縮小または変更されました",
+                ));
+            }
+            w.write_all(&buf[..n])?;
+            pos += n as u64;
+        }
+        Ok(())
     }
 
     pub fn overlay_lines(&self, c: usize) -> Option<&Vec<String>> {
@@ -388,29 +741,51 @@ impl HugeBuf {
     pub fn decode_chunk(&self, c: usize) -> Arc<Vec<String>> {
         {
             let mut cache = self.cache.borrow_mut();
-            if let Some(i) = cache.iter().position(|(k, _)| *k == c) {
+            if let Some(i) = cache.iter().position(|(k, _, _)| *k == c) {
                 let e = cache.remove(i);
-                let arc = e.1.clone();
+                let arc = e.2.clone();
                 cache.insert(0, e);
                 return arc;
             }
         }
-        let want = self.orig_counts[c] as usize;
-        if self.map.is_none() {
+        self.sync_index();
+        let entry = self.chunks.borrow().entries[c];
+        let want = entry.orig_lines as usize;
+        let Some(file) = self.file.as_ref() else {
             return Arc::new(vec![String::new(); want]);
-        }
-        let raw = self.chunk_raw(c);
+        };
+        let raw_len = entry
+            .end_byte
+            .saturating_sub(entry.start_byte)
+            .min(MAX_DECODE_CHUNK_BYTES as u64) as usize;
+        let raw = match read_exact_at_or_eof(file, entry.start_byte, raw_len) {
+            Ok(bytes) => bytes,
+            Err(_) => return Arc::new(vec![String::new(); want]),
+        };
         let mut lines = Vec::with_capacity(want);
         let mut start = 0usize;
-        for p in memchr::memchr_iter(b'\n', raw) {
-            lines.push(decode_bytes(self.enc, &raw[start..p]));
-            start = p + 1;
-            if lines.len() == want {
-                break;
+        if self.enc == Encoding::Utf16Le {
+            for p in find_utf16le_newlines(&raw) {
+                lines.push(decode_bytes(self.enc, &raw[start..p]));
+                start = p + 2;
+                if lines.len() == want {
+                    break;
+                }
+            }
+        } else {
+            for p in memchr::memchr_iter(b'\n', &raw) {
+                lines.push(decode_bytes(self.enc, &raw[start..p]));
+                start = p + 1;
+                if lines.len() == want {
+                    break;
+                }
             }
         }
         if lines.len() < want {
             lines.push(decode_bytes(self.enc, &raw[start..]));
+        }
+        while lines.len() < want {
+            lines.push(String::new());
         }
         if self.binary {
             lines = lines
@@ -418,39 +793,30 @@ impl HugeBuf {
                 .map(crate::fileio::sanitize_binary_text)
                 .collect();
         }
+        let approx_bytes: usize = lines.iter().map(|s| s.len() + 24).sum();
         let arc = Arc::new(lines);
         let mut cache = self.cache.borrow_mut();
-        cache.insert(0, (c, arc.clone()));
-        cache.truncate(4);
+        cache.insert(0, (c, approx_bytes, arc.clone()));
+        while cache.len() > CACHE_MAX_CHUNKS {
+            cache.pop();
+        }
+        while cache.len() > 1
+            && cache.iter().map(|(_, bytes, _)| *bytes).sum::<usize>() > CACHE_MAX_BYTES
+        {
+            cache.pop();
+        }
         arc
     }
 
-    fn ensure_prefix(&self) {
-        if self.prefix_valid.get() {
-            return;
-        }
-        let mut p = self.prefix.borrow_mut();
-        p.clear();
-        p.reserve(self.counts.len() + 1);
-        p.push(0);
-        let mut acc = 0u64;
-        for &n in &self.counts {
-            acc += n as u64;
-            p.push(acc);
-        }
-        self.prefix_valid.set(true);
-    }
-
-    // グローバル行番号 → (chunk, chunk内行)
-    fn locate(&self, line: usize) -> (usize, usize) {
-        self.ensure_prefix();
-        let p = self.prefix.borrow();
-        let c = (p.partition_point(|&v| v <= line as u64) - 1).min(self.counts.len() - 1);
-        (c, line - p[c] as usize)
-    }
-
     pub fn line(&self, i: usize) -> String {
-        let (c, j) = self.locate(i);
+        self.sync_index();
+        let (c, j) = {
+            let mut chunks = self.chunks.borrow_mut();
+            if i >= chunks.synced_total_lines {
+                return String::new();
+            }
+            chunks.locate(i)
+        };
         if let Some(lines) = self.overlay.get(&c) {
             lines.get(j).cloned().unwrap_or_default()
         } else {
@@ -462,16 +828,18 @@ impl HugeBuf {
         if !self.overlay.contains_key(&c) {
             let v: Vec<String> = (*self.decode_chunk(c)).clone();
             self.overlay.insert(c, v);
-            self.cache.borrow_mut().retain(|(k, _)| *k != c);
+            self.cache.borrow_mut().retain(|(k, _, _)| *k != c);
         }
     }
 
     pub fn insert(&mut self, pos: Pos, text: &str) -> Pos {
-        if self.total == 0 {
+        self.sync_index();
+        let total = self.chunks.borrow().synced_total_lines;
+        if total == 0 {
             return Pos { line: 0, col: 0 };
         }
-        let line = pos.line.min(self.total - 1);
-        let (c, j) = self.locate(line);
+        let line = pos.line.min(total - 1);
+        let (c, j) = self.chunks.borrow_mut().locate(line);
         self.materialize(c);
         let Some(lines) = self.overlay.get_mut(&c) else {
             return Pos { line, col: 0 };
@@ -483,7 +851,10 @@ impl HugeBuf {
         let col = clamp_col(&lines[j], pos.col);
         if !text.contains('\n') {
             lines[j].insert_str(col, text);
-            return Pos { line, col: col + text.len() };
+            return Pos {
+                line,
+                col: col + text.len(),
+            };
         }
         let tail = lines[j].split_off(col);
         let mut it = text.split('\n');
@@ -498,23 +869,37 @@ impl HugeBuf {
         let end_col = lines[cur].len();
         lines[cur].push_str(&tail);
         let added = cur - j;
-        self.counts[c] += added as u32;
-        self.total += added;
-        self.prefix_valid.set(false);
-        Pos { line: line + added, col: end_col }
+        {
+            let mut chunks = self.chunks.borrow_mut();
+            chunks.counts[c] += added as u32;
+            chunks.synced_total_lines += added;
+            chunks.prefix_valid = false;
+        }
+        self.shared
+            .0
+            .lock()
+            .unwrap()
+            .edit_line_delta
+            .fetch_add(added as isize, Ordering::Relaxed);
+        Pos {
+            line: line + added,
+            col: end_col,
+        }
     }
 
     pub fn delete(&mut self, s: Pos, e: Pos) -> String {
-        if self.total == 0 {
+        self.sync_index();
+        let total = self.chunks.borrow().synced_total_lines;
+        if total == 0 {
             return String::new();
         }
-        let s_line = s.line.min(self.total - 1);
-        let e_line = e.line.min(self.total - 1);
+        let s_line = s.line.min(total - 1);
+        let e_line = e.line.min(total - 1);
         if s_line > e_line {
             return String::new();
         }
-        let (c1, j1) = self.locate(s_line);
-        let (c2, j2) = self.locate(e_line);
+        let (c1, j1) = self.chunks.borrow_mut().locate(s_line);
+        let (c2, j2) = self.chunks.borrow_mut().locate(e_line);
         if c1 == c2 {
             self.materialize(c1);
             let Some(lines) = self.overlay.get_mut(&c1) else {
@@ -551,9 +936,18 @@ impl HugeBuf {
             lines[j1].push_str(&tail);
             lines.drain(j1 + 1..=j2);
             let n = j2 - j1;
-            self.counts[c1] -= n as u32;
-            self.total -= n;
-            self.prefix_valid.set(false);
+            {
+                let mut chunks = self.chunks.borrow_mut();
+                chunks.counts[c1] -= n as u32;
+                chunks.synced_total_lines -= n;
+                chunks.prefix_valid = false;
+            }
+            self.shared
+                .0
+                .lock()
+                .unwrap()
+                .edit_line_delta
+                .fetch_sub(n as isize, Ordering::Relaxed);
             removed
         } else {
             self.materialize(c1);
@@ -571,8 +965,14 @@ impl HugeBuf {
                 .map(|line| clamp_col(line, e.col))
                 .unwrap_or(0);
             let removed = self.range_text(
-                Pos { line: s_line, col: s_col },
-                Pos { line: e_line, col: e_col },
+                Pos {
+                    line: s_line,
+                    col: s_col,
+                },
+                Pos {
+                    line: e_line,
+                    col: e_col,
+                },
             );
             let tail = {
                 let Some(l2) = self.overlay.get(&c2) else {
@@ -594,30 +994,42 @@ impl HugeBuf {
                 l1[j1].truncate(s_col);
                 l1[j1].push_str(&tail);
             }
-            self.counts[c1] = (j1 + 1) as u32;
             {
                 if let Some(l2) = self.overlay.get_mut(&c2) {
                     let drain_end = j2.min(l2.len().saturating_sub(1));
                     l2.drain(..=drain_end);
                 }
             }
-            self.counts[c2] = self.counts[c2].saturating_sub((j2 + 1) as u32);
-            for mid in c1 + 1..c2 {
-                self.overlay.insert(mid, Vec::new());
-                self.counts[mid] = 0;
+            let removed_lines = e_line - s_line;
+            {
+                let mut chunks = self.chunks.borrow_mut();
+                chunks.counts[c1] = (j1 + 1) as u32;
+                chunks.counts[c2] = chunks.counts[c2].saturating_sub((j2 + 1) as u32);
+                for mid in c1 + 1..c2 {
+                    self.overlay.insert(mid, Vec::new());
+                    chunks.counts[mid] = 0;
+                }
+                chunks.synced_total_lines = chunks.synced_total_lines.saturating_sub(removed_lines);
+                chunks.prefix_valid = false;
             }
-            self.total = self.total.saturating_sub(e_line - s_line);
-            self.prefix_valid.set(false);
+            self.shared
+                .0
+                .lock()
+                .unwrap()
+                .edit_line_delta
+                .fetch_sub(removed_lines as isize, Ordering::Relaxed);
             removed
         }
     }
 
     pub fn range_text(&self, s: Pos, e: Pos) -> String {
-        if self.total == 0 {
+        self.sync_index();
+        let total = self.chunks.borrow().synced_total_lines;
+        if total == 0 {
             return String::new();
         }
-        let s_line = s.line.min(self.total - 1);
-        let e_line = e.line.min(self.total - 1);
+        let s_line = s.line.min(total - 1);
+        let e_line = e.line.min(total - 1);
         if s_line > e_line {
             return String::new();
         }
@@ -657,66 +1069,120 @@ fn clamp_col(s: &str, col: usize) -> usize {
 mod tests {
     use super::*;
 
-    // Feature: 巨大ファイルのデコード走査
-    // Scenario: 出力バッファが OutputFull に達する入力を走査する
-    // Given: 小さな出力バッファと改行・<img タグを含む不正UTF-8混在バイト列
-    // When: scan_decoded_chunk でチャンクと EOF を走査する
-    // Then: OutputFull で途中打ち切りせず全行の <img 位置を正確に記録する
+    // Feature: 大規模ファイルの先頭サンプル判定と <img 全走査廃止
+    // Scenario: ファイル後半に不正バイトや <img タグがあってもオープン時デコードを行わない
+    // Given: 先頭1MiBが有効なUTF-8で、2MiB以降に <img タグおよび不正UTF-8バイト列を含むファイル
+    // When: HugeBuf::open でファイルを開き、局所行の preceding_image_tag_line を確認する
+    // Then: 先頭サンプル判定のみにより is_binary は false で開かれ、64行以内の <img タグが正しく解決される
     #[test]
-    fn scan_decoded_chunk_handles_output_full_without_losing_line_alignment() {
-        let mut decoder = UTF_8.new_decoder();
-        let mut decoded = String::with_capacity(8);
-        let mut binary = false;
-        let mut image_line = 0usize;
-        let mut image_tail = String::new();
-        let mut image_tag_lines = std::collections::BTreeSet::new();
-        // 3 バイト置換文字へ展開される不正バイトの連続の後に <img タグがある行
-        let input = b"\xFF\xFF\xFF\xFF\xFF\nline1\n<img src=\"a.png\">\n";
-        scan_decoded_chunk(
-            &mut decoder,
-            input,
-            false,
-            &mut decoded,
-            &mut binary,
-            &mut image_line,
-            &mut image_tail,
-            &mut image_tag_lines,
-        );
-        scan_decoded_chunk(
-            &mut decoder,
-            &[],
-            true,
-            &mut decoded,
-            &mut binary,
-            &mut image_line,
-            &mut image_tail,
-            &mut image_tag_lines,
+    fn head_sample_only_detection_and_local_image_tag_scan() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_head_only_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.txt");
+
+        let mut data = Vec::with_capacity(2 * 1024 * 1024 + 256);
+        while data.len() < HEAD_SAMPLE_BYTES + 4096 {
+            data.extend_from_slice(b"valid utf8 line\n");
+        }
+        let tag_line = data.iter().filter(|&&b| b == b'\n').count();
+        data.extend_from_slice(b"<img src=\"diagram-1.svg\"\nalt=\"x\">\n\xFF\xFF\n");
+        std::fs::write(&path, &data).unwrap();
+
+        let (huge, enc, _) = HugeBuf::open(File::open(&path).unwrap()).unwrap();
+        assert_eq!(enc, Encoding::Utf8 { bom: false });
+        assert!(!huge.is_binary());
+
+        let buf = crate::buffer::TextBuffer::from_huge(huge);
+        assert_eq!(buf.preceding_image_tag_line(tag_line + 1), Some(tag_line));
+        assert_eq!(buf.preceding_image_tag_line(10), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: 先頭即時表示とバックグラウンド行インデックス構築
+    // Scenario: 4MiB超のファイルオープン時に先頭のみインデックス化して即座に返し、バックグラウンド完了後に正確な総行数へ一致する
+    // Given: 複数の4MiBチャンクに跨る約9MiBテキストファイル
+    // When: HugeBuf::open で開き、先頭行を読み取った後にバックグラウンドインデクサを実行する
+    // Then: オープン直後は is_index_complete=false で推定総行数を返し、完了後は is_index_complete=true で正確な総行数と末尾行が一致する
+    #[test]
+    fn instant_open_returns_partial_index_then_background_completes_exact_count() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_bg_index_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("large.txt");
+
+        let line_count = 100_000usize;
+        let mut content = String::with_capacity(line_count * 100);
+        for i in 0..line_count {
+            if i > 0 {
+                content.push('\n');
+            }
+            content.push_str(&format!("{i:06}:{}", "x".repeat(90)));
+        }
+        assert!(content.len() > INITIAL_INDEX_BYTES * 2);
+        std::fs::write(&path, &content).unwrap();
+
+        let (huge, _, _) = HugeBuf::open(File::open(&path).unwrap()).unwrap();
+        assert!(!huge.is_index_complete());
+        assert!(huge.indexed_line_count() < line_count);
+        assert!(huge.line_count() > huge.indexed_line_count());
+        assert_eq!(huge.line(0), format!("000000:{}", "x".repeat(90)));
+
+        let indexer = huge.take_background_indexer().expect("indexer expected");
+        let handle = std::thread::spawn(move || {
+            let mut finished = false;
+            indexer.run(|progress| {
+                if progress.done {
+                    finished = true;
+                }
+                true
+            });
+            finished
+        });
+        huge.wait_for_index().unwrap();
+        let saw_done = handle.join().unwrap();
+
+        assert!(saw_done);
+        assert!(huge.is_index_complete());
+        assert_eq!(huge.line_count(), line_count);
+        assert_eq!(huge.indexed_line_count(), line_count);
+        assert_eq!(
+            huge.line(line_count - 1),
+            format!("{:06}:{}", line_count - 1, "x".repeat(90))
         );
 
-        assert!(binary);
-        assert_eq!(image_line, 3);
-        assert!(image_tag_lines.contains(&2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Feature: HugeBuf のスレッド安全性
-    // Scenario: HugeBuf 単体が Send を満たす
-    // Given: Mapping のみに Send を閉じ込めた HugeBuf
+    // Scenario: HugeBuf 単体が unsafe なしで Send を満たす
+    // Given: seek_read ベースの HugeBuf
     // When: コンパイル時境界を確認する
-    // Then: 外部の unsafe impl Send に頼らず Send である
+    // Then: unsafe impl Send に頼らず Send である
     #[test]
     fn huge_buf_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<HugeBuf>();
     }
 
-    // Feature: HugeBuf のマッピング復元失敗時の安全性
-    // Scenario: restore_mapping が失敗しても行アクセスでパニックせず保存も拒否する
-    // Given: 複数行を持つ HugeBuf のマッピングを解放した状態
-    // When: サイズ不一致のファイルで restore_mapping に失敗した後、行読み取りと保存を行う
-    // Then: restore_mapping は Err を返し、line(0)/line(2) はパニックせず、write_buffer は Err で空上書きを防ぐ
+    // Feature: HugeBuf のファイルハンドル復元失敗時の安全性
+    // Scenario: restore_backing_file が失敗しても行アクセスでパニックせず保存も拒否する
+    // Given: 複数行を持つ HugeBuf のハンドルを解放した状態
+    // When: サイズ不一致のファイルで restore_backing_file に失敗した後、行読み取りと保存を行う
+    // Then: restore_backing_file は Err を返し、line(0)/line(2) はパニックせず、encode_buffer_to_bytes は Err で空上書きを防ぐ
     #[test]
-    fn restore_mapping_failure_does_not_panic_and_blocks_unsound_save() {
-        let dir = std::env::temp_dir().join(format!("wasabipad_hugebuf_restore_{}", std::process::id()));
+    fn restore_backing_file_failure_does_not_panic_and_blocks_unsound_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_restore_{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let orig = dir.join("orig.txt");
@@ -724,13 +1190,13 @@ mod tests {
         std::fs::write(&orig, "line0\nline1\nline2\n").unwrap();
         std::fs::write(&wrong, "x").unwrap();
 
-        let (mut huge, _, _) = HugeBuf::open(File::open(&orig).unwrap()).unwrap().unwrap();
-        assert!(huge.release_mapping());
-        assert!(!huge.has_mapping());
+        let (mut huge, _, _) = HugeBuf::open(File::open(&orig).unwrap()).unwrap();
+        assert!(huge.release_backing_file());
+        assert!(!huge.has_backing_file());
 
         let wrong_file = File::open(&wrong).unwrap();
-        assert!(huge.restore_mapping(wrong_file).is_err());
-        assert!(!huge.has_mapping());
+        assert!(huge.restore_backing_file(wrong_file).is_err());
+        assert!(!huge.has_backing_file());
 
         assert_eq!(huge.line(0), "");
         assert_eq!(huge.line(2), "");
@@ -769,7 +1235,10 @@ mod tests {
         let err = HugeBuf::open_with_progress(File::open(&path).unwrap(), Some(&mut progress))
             .err()
             .expect("expected cancellation error");
-        assert!(crate::fileio::is_load_cancelled(&err), "unexpected error: {err}");
+        assert!(
+            crate::fileio::is_load_cancelled(&err),
+            "unexpected error: {err}"
+        );
         assert!(
             max_loaded < total_bytes as u64,
             "expected early cancel before {total_bytes}, got {max_loaded}"
@@ -794,16 +1263,113 @@ mod tests {
         let path = dir.join("utf8.txt");
         std::fs::write(&path, "あいう\nえお").unwrap();
 
-        let (mut buf, _, _) = HugeBuf::open(File::open(&path).unwrap()).unwrap().unwrap();
-        assert_eq!(buf.range_text(Pos { line: 0, col: 1 }, Pos { line: 0, col: 4 }), "あ");
-        assert_eq!(buf.range_text(Pos { line: 99, col: 10 }, Pos { line: 0, col: 0 }), "");
+        let (mut buf, _, _) = HugeBuf::open(File::open(&path).unwrap()).unwrap();
+        assert_eq!(
+            buf.range_text(Pos { line: 0, col: 1 }, Pos { line: 0, col: 4 }),
+            "あ"
+        );
+        assert_eq!(
+            buf.range_text(Pos { line: 99, col: 10 }, Pos { line: 0, col: 0 }),
+            ""
+        );
         let inserted = buf.insert(Pos { line: 0, col: 1 }, "X");
         assert_eq!(inserted, Pos { line: 0, col: 1 });
         assert_eq!(buf.line(0), "Xあいう");
         let deleted = buf.delete(Pos { line: 0, col: 2 }, Pos { line: 0, col: 5 });
         assert_eq!(deleted, "あ");
         assert_eq!(buf.line(0), "Xいう");
-        assert_eq!(buf.delete(Pos { line: 5, col: 99 }, Pos { line: 0, col: 0 }), "");
+        assert_eq!(
+            buf.delete(Pos { line: 5, col: 99 }, Pos { line: 0, col: 0 }),
+            ""
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: UTF-16LE 大規模ファイルの境界またぎ読込と編集保存ラウンドトリップ
+    // Scenario: BOM付き UTF-16LE で \r\0\n\0 と絵文字サロゲートペアが 4MiB スキャン境界をまたいでも正しく読み書きできる
+    // Given: 4MiB 境界をまたぐ BOM付き UTF-16LE ファイル（CRLF改行・日本語・絵文字😀を含む）
+    // When: HugeBuf::open で開き、インデックス完了を待って境界付近の行を読み取り、1行編集して UTF-16LE/CRLF で保存する
+    // Then: 改行分裂や文字化けがなく、保存後のバイト列が期待テキストの UTF-16LE エンコードと完全一致する
+    #[test]
+    fn utf16le_hugebuf_handles_4mib_boundary_surrogates_and_save_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_utf16le_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("utf16le.txt");
+
+        let unit_line = format!("行テスト😀{}", "A".repeat(440));
+        let mut expected_lines: Vec<String> =
+            (0..5000).map(|i| format!("{i:04}:{unit_line}")).collect();
+        let full_text = expected_lines.join("\r\n");
+        let mut raw = vec![0xFF, 0xFE];
+        for u in full_text.encode_utf16() {
+            raw.extend_from_slice(&u.to_le_bytes());
+        }
+        assert!(raw.len() > SCAN_CHUNK_BYTES);
+        std::fs::write(&path, &raw).unwrap();
+
+        let (huge, enc, eol) = HugeBuf::open(File::open(&path).unwrap()).unwrap();
+        assert_eq!(enc, Encoding::Utf16Le);
+        assert_eq!(eol, Eol::Crlf);
+        assert!(!huge.is_binary());
+        huge.wait_for_index().unwrap();
+        assert_eq!(huge.line_count(), expected_lines.len());
+        assert_eq!(huge.line(0), expected_lines[0]);
+        assert_eq!(huge.line(4095), expected_lines[4095]);
+        assert_eq!(huge.line(4096), expected_lines[4096]);
+        assert_eq!(huge.line(4999), expected_lines[4999]);
+
+        let mut buf = crate::buffer::TextBuffer::from_huge(huge);
+        buf.insert(Pos { line: 4096, col: 0 }, "EDIT:");
+        expected_lines[4096].insert_str(0, "EDIT:");
+
+        let saved =
+            crate::fileio::encode_buffer_to_bytes(&buf, Encoding::Utf16Le, Eol::Crlf).unwrap();
+        let mut expected_bytes = vec![0xFF, 0xFE];
+        for u in expected_lines.join("\r\n").encode_utf16() {
+            expected_bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(saved, expected_bytes);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: 非ロック時の外部縮小に対する安全ガード
+    // Scenario: 外部プロセスによってファイルが縮小されても行読み取りでパニックせず保存時は UnexpectedEof で中断する
+    // Given: 複数行のファイルを非ロック共有モードで開いた HugeBuf
+    // When: 外部からファイルを 3 バイトへ縮小した後に line() と encode_buffer_to_bytes() を呼ぶ
+    // Then: line() はパニックせず安全に返却し、encode_buffer_to_bytes() は UnexpectedEof エラーで中断する
+    #[test]
+    fn external_truncation_does_not_panic_on_read_and_blocks_corrupt_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_hugebuf_truncate_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shrink.txt");
+        let original = (0..50).map(|i| format!("line-{i:04}")).collect::<Vec<_>>().join("\n");
+        std::fs::write(&path, &original).unwrap();
+
+        let file = crate::fileio::open_shared(&path).unwrap();
+        let (huge, enc, eol) = HugeBuf::open(file).unwrap();
+        assert_eq!(huge.line_count(), 50);
+
+        // 外部から縮小
+        std::fs::write(&path, "abc").unwrap();
+
+        // 読み取りはパニックしない
+        let _ = huge.line(0);
+        let _ = huge.line(49);
+
+        // 保存は期待長不足を検知して UnexpectedEof で中断する
+        let buf = crate::buffer::TextBuffer::from_huge(huge);
+        let err = crate::fileio::encode_buffer_to_bytes(&buf, enc, eol).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -14,6 +14,7 @@ export const EVENT_NAMES = {
   "externalWindowRequest": "external-window-request",
   "workspaceSearchBatch": "workspace-search-batch",
   "documentLoadProgress": "document-load-progress",
+  "documentIndexProgress": "document-index-progress",
   "viewerUpdate": "viewer-update",
   "viewerFind": "viewer-find"
 } as const;

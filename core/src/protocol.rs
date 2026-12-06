@@ -4,6 +4,7 @@ pub(crate) const PASSWORD_ERROR_MARKER: &str = "7z-password";
 pub const EVENT_EXTERNAL_WINDOW_REQUEST: &str = "external-window-request";
 pub const EVENT_WORKSPACE_SEARCH_BATCH: &str = "workspace-search-batch";
 pub const EVENT_DOCUMENT_LOAD_PROGRESS: &str = "document-load-progress";
+pub const EVENT_DOCUMENT_INDEX_PROGRESS: &str = "document-index-progress";
 pub const EVENT_VIEWER_UPDATE: &str = "viewer-update";
 pub const EVENT_VIEWER_FIND: &str = "viewer-find";
 

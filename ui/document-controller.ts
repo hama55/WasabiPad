@@ -76,6 +76,13 @@ export interface DocumentControllerServices {
   withArchivePassword: typeof withArchivePassword;
 }
 
+export interface DocumentEditorIndexMeta {
+  indexedLineCount?: number;
+  indexComplete?: boolean;
+  isHuge?: boolean;
+  byteLen?: number;
+}
+
 export interface DocumentEditorPort {
   open: (
     lineCount: number,
@@ -84,6 +91,8 @@ export interface DocumentEditorPort {
     externalFilePath?: string | null,
     markdown?: boolean,
   ) => void;
+  setIndexMeta?: (meta: DocumentEditorIndexMeta) => void;
+  updateIndexProgress?: (progress: api.DocumentIndexProgress) => void;
   setExternalFilePath: (path: string | null, markdown?: boolean) => void;
   setRegisteredCommandPath: (path: string | null) => void;
   focus: () => void;
@@ -94,7 +103,7 @@ export interface DocumentEditorPort {
 
 export interface DocumentStatusPort {
   setFormat: (session: Readonly<DocumentSession>) => void;
-  setLineCount: (count: number) => void;
+  setLineCount: (count: number, estimated?: boolean, percent?: number) => void;
 }
 
 export interface DocumentFileStatusPort {
@@ -215,7 +224,11 @@ export class DocumentController {
     this.view.statusbar.setFormat(this.session);
     this.view.fileStatusbar.setByteSize(info.byte_len, info.is_huge);
     this.view.fileStatusbar.setModifiedAt(info.modified_at);
-    this.view.statusbar.setLineCount(info.line_count);
+    if (info.line_count_estimated) {
+      this.view.statusbar.setLineCount(info.line_count, true);
+    } else {
+      this.view.statusbar.setLineCount(info.line_count);
+    }
     this.renderAddressbar(info.path);
     if (updateTree) this.showTree(info);
     this.view.editor.open(
@@ -225,10 +238,32 @@ export class DocumentController {
       externalFilePathOf(info),
       markdownForSession(this.session),
     );
+    this.view.editor.setIndexMeta?.({
+      indexedLineCount: info.indexed_line_count,
+      indexComplete: !info.line_count_estimated,
+      isHuge: info.is_huge,
+      byteLen: info.byte_len,
+    });
     this.view.editor.setRegisteredCommandPath(registeredCommandPathOf(this.session));
     this.view.editor.focus();
     const documentChangeNotified = this.notifyDocumentChange(keepViewers);
     this.updateTitle(!documentChangeNotified);
+  }
+
+  updateIndexProgress(progress: api.DocumentIndexProgress) {
+    if (progress.index_id !== this.session.indexId) return;
+    this.session.lineCount = progress.line_count;
+    this.session.indexedLineCount = progress.indexed_line_count;
+    this.session.lineCountEstimated = progress.estimated;
+    const percent = progress.total_bytes > 0
+      ? Math.min(99, Math.floor((progress.indexed_bytes * 100) / progress.total_bytes))
+      : 100;
+    this.view.statusbar.setLineCount(
+      progress.line_count,
+      progress.estimated,
+      progress.estimated ? percent : undefined,
+    );
+    this.view.editor.updateIndexProgress?.(progress);
   }
 
   applyMergedDocInfo(info: api.DocInfo) {
@@ -256,6 +291,11 @@ export class DocumentController {
     this.session.isBinary = false;
     this.session.dirty = false;
     this.session.lineCount = 1;
+    this.session.indexedLineCount = 1;
+    this.session.lineCountEstimated = false;
+    this.session.indexId = 0;
+    this.session.isHuge = false;
+    this.session.byteLen = 0;
     this.view.statusbar.setFormat(this.session);
     this.view.fileStatusbar.setByteSize(null);
     this.view.fileStatusbar.setModifiedAt(null);

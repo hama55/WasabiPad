@@ -230,9 +230,12 @@ export class EditingStatusBar {
     this.pick("st-pos").textContent = formatCursor(line, col);
   }
 
-  setLineCount(count: number) {
+  setLineCount(count: number, estimated = false, percent?: number) {
     this.lineCount = count;
-    this.pick("st-lines").textContent = formatLineCount(count);
+    const base = formatLineCount(count);
+    this.pick("st-lines").textContent = estimated
+      ? `約 ${base}${percent !== undefined ? ` (読込中 ${percent}%)` : ""}`
+      : base;
   }
 
   setMode(label: string) {

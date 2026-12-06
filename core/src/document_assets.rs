@@ -160,8 +160,8 @@ pub(crate) fn image_sources(buf: &TextBuffer) -> HashSet<String> {
     referenced
 }
 
-const MAX_IMAGE_TAG_SCAN_LINES: usize = 64;
-const MAX_IMAGE_TAG_SCAN_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_IMAGE_TAG_SCAN_LINES: usize = 64;
+pub(crate) const MAX_IMAGE_TAG_SCAN_BYTES: usize = 64 * 1024;
 
 pub(crate) fn image_references_in_lines(buf: &TextBuffer, first: usize, last: usize) -> HashSet<String> {
     let mut references = HashSet::new();
