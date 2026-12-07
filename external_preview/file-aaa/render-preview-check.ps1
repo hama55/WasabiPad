@@ -1,10 +1,10 @@
-# Feature: AAA input is rendered as an HTML preview.
+# Feature: AAA input is rendered as an HTML preview via file output.
 # Scenario: The renderer writes escaped input to the explicitly chosen output path.
 # Given: A temporary .aaa file contains HTML-like unsafe text.
 # When: The renderer CLI receives that input and an output path.
 # Then: The chosen output contains HTML with the unsafe text escaped.
 $ErrorActionPreference = 'Stop'
-$temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "wasabipad external preview aaa check $([guid]::NewGuid().ToString('N'))"
+$temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "wasabipad external preview file-aaa check $([guid]::NewGuid().ToString('N'))"
 $exitCode = 0
 
 try {
