@@ -30,6 +30,23 @@ describe("Feature: Git標準プレビューの通知経路", () => {
         case "read_git_history": return { head: oid, branch: "main", commits: [{ oid, author: "Author", date: "2026-10-04T12:00:00+09:00", message: "first" }], hasMore: false };
         case "read_git_files": return [{ path: "note.txt", oldPath: null, status: "A" }];
         case "read_git_diff": return { text: "+hello\n", binary: false, truncated: false };
+        case "read_git_text_diff":
+        case "read_git_worktree_text_diff":
+          return {
+            status: "ok",
+            message: null,
+            addedLines: 1,
+            removedLines: 0,
+            changeCount: 1,
+            fallback: false,
+            hunks: [{
+              leftStart: 1,
+              leftCount: 0,
+              rightStart: 1,
+              rightCount: 1,
+              rows: [{ kind: "added", leftLine: null, rightLine: 1, text: "hello", changeGroup: 0 }],
+            }],
+          };
         default: return "{}";
       }
     });

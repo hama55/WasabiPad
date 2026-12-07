@@ -216,6 +216,8 @@ export const listFolderEntries = (relDir: string) =>
   invoke<FolderEntry[]>(IPC_COMMANDS.listFolderEntries, { relDir });
 export type { TreeMetadata } from "./generated/TreeMetadata";
 export const folderMetadata = (paths: string[], includeCounts: boolean) => invoke<TreeMetadata[]>(IPC_COMMANDS.folderMetadata, { paths, includeCounts });
+export const resolveAddressBarPath = (rawPath: string, baseDir: string | null) =>
+  invoke<string>(IPC_COMMANDS.resolveAddressBarPath, { rawPath, baseDir });
 export const resolveWorkspacePath = (relPath: string) =>
   invoke<string>(IPC_COMMANDS.resolveWorkspacePath, { relPath });
 
@@ -509,10 +511,14 @@ export const readGitBranches = (path: string) => invoke<GitBranch[]>(IPC_COMMAND
 export const resolveGitWorktreeFile = (path: string, commit: string, file: string) => invoke<string>(IPC_COMMANDS.resolveGitWorktreeFile, { path, commit, file });
 export const readGitWorktreeFiles = (path: string) => invoke<GitChangedFile[]>(IPC_COMMANDS.readGitWorktreeFiles, { path });
 export const readGitWorktreeDiff = (path: string, file: string) => invoke<GitFileDiff>(IPC_COMMANDS.readGitWorktreeDiff, { path, file });
+export const readGitWorktreeTextDiff = (path: string, file: string, fullContext: boolean) =>
+  invoke<TextDiffResult>(IPC_COMMANDS.readGitWorktreeTextDiff, { path, file, fullContext });
 export const readGitFiles = (path: string, commit: string) =>
   invoke<GitChangedFile[]>(IPC_COMMANDS.readGitFiles, { path, commit });
 export const readGitDiff = (path: string, commit: string, file: string) =>
   invoke<GitFileDiff>(IPC_COMMANDS.readGitDiff, { path, commit, file });
+export const readGitTextDiff = (path: string, commit: string, file: string, fullContext: boolean) =>
+  invoke<TextDiffResult>(IPC_COMMANDS.readGitTextDiff, { path, commit, file, fullContext });
 export const readSqlitePreview = (
   path: string,
   selectedName: string | null,

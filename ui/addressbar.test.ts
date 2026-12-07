@@ -275,6 +275,31 @@ describe("Feature: AddressBar breadcrumbs", () => {
     expect(crumbsAfterEsc[3].querySelector(".addressbar-crumb-link")?.textContent).toBe("↗");
   });
 
+  // Feature: アドレスバーの引用符付き入力と仮保存パス抑止
+  // Scenario: 引用符付きパスをEnterで開くとき、空引用符と引用符付き仮保存パスは抑止し、通常パスは解決側へ渡す
+  // Given: アドレスバー入力欄に `"C:\Work\memo.txt"`、 `""`、 `"C:\Users\me\Documents\無題.txt"` を入力する
+  // When: Enterキーを押す
+  // Then: 通常パスは1度だけ引用符除去されるようそのまま onOpen へ渡され、空引用符や引用符付き仮保存パスは開かない
+  it("Scenario: 引用符付き入力で空引用符と仮保存パスを抑止する", () => {
+    const { host, ports } = addressBarFixture();
+    const addressbar = new AddressBar(host, ports);
+    addressbar.render("C:\\Users\\me\\Documents\\無題.txt", null, true);
+
+    const input = host.querySelector<HTMLInputElement>("#addressbar")!;
+    input.value = '  "C:\\Work\\memo.txt"  ';
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(ports.onOpen).toHaveBeenCalledWith('"C:\\Work\\memo.txt"');
+
+    ports.onOpen.mockClear();
+    input.value = '""';
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(ports.onOpen).not.toHaveBeenCalled();
+
+    input.value = '"C:\\Users\\me\\Documents\\無題.txt"';
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(ports.onOpen).not.toHaveBeenCalled();
+  });
+
 });
 
 describe("Feature: AddressBar layout", () => {

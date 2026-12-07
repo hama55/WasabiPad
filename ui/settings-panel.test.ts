@@ -4,7 +4,7 @@ import packageInfo from "../package.json";
 import { releaseTag } from "../version-policy.mjs";
 import { APP_NAME } from "./app-config";
 import type { Settings } from "./settings";
-import { DEFAULT_ENABLED_STANDARD_PREVIEWS } from "./viewer-formats";
+import { DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS, DEFAULT_ENABLED_STANDARD_PREVIEWS } from "./viewer-formats";
 import {
   createSettingsOpener,
   openSettingsModal,
@@ -39,6 +39,7 @@ function makePorts(
     sqlitePreviewRows: 100,
     gitPreviewRatio: 0.4,
     enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
+    autoOpenStandardPreviews: { ...DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS },
     previewCacheDirectory: null,
     externalPreviewTemporaryDirectory: null,
     externalPreviewTemporaryDirectories: [],
@@ -1014,6 +1015,9 @@ describe("Feature: settings modal", () => {
 
 
 describe("Feature: 標準プレビューのON/OFFチェックボックスと外部プレビュー選択肢の連動", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
   // Scenario: プレビュー設定でPDFをOFFにすると設定が保存され、外部プレビュータブの表記が「標準プレビュー（無効）」になる
   // Given: .pdf向け外部プレビューアダプタが登録された設定モーダル
   // When: プレビューセクションでPDFチェックボックスをOFFにする
@@ -1053,5 +1057,35 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
       expect.objectContaining({ pdf: false, binary: true }),
     );
     expect(extOption.textContent).toBe("標準プレビュー（無効）");
+  });
+
+  // Feature: 標準プレビューの自動表示チェックボックスと使用チェックボックスの連動
+  // Scenario: 差分以外の10種に自動表示チェックボックスを表示し、使用OFF時は無効化する
+  // Given: 初期設定の設定モーダル
+  // When: markdownの自動表示をOFFにし、さらにgitの使用をOFFにする
+  // Then: autoOpenStandardPreviews.markdown が false で保存され、git の自動表示チェックボックスが disabled になる
+  it("Scenario: 標準プレビューの自動表示チェックボックスを保存し使用OFFと連動する", () => {
+    const ports = makePorts();
+    openSettingsModal(ports as SettingsPanelPorts);
+
+    const previewSection = document.querySelector<HTMLElement>("[data-settings-section=プレビュー]")!;
+    const autoBoxes = previewSection.querySelectorAll<HTMLInputElement>('input[data-setting^="auto-open-standard-preview-"]');
+    expect(autoBoxes).toHaveLength(10);
+    expect([...autoBoxes].every((c) => c.checked && !c.disabled)).toBe(true);
+    expect(previewSection.querySelector('input[data-setting="auto-open-standard-preview-diff"]')).toBeNull();
+
+    const mdAuto = previewSection.querySelector<HTMLInputElement>('input[data-setting="auto-open-standard-preview-markdown"]')!;
+    mdAuto.checked = false;
+    mdAuto.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).toHaveBeenCalledWith(
+      "autoOpenStandardPreviews",
+      expect.objectContaining({ markdown: false, git: true }),
+    );
+
+    const gitEnable = previewSection.querySelector<HTMLInputElement>('input[data-setting="standard-preview-git"]')!;
+    const gitAuto = previewSection.querySelector<HTMLInputElement>('input[data-setting="auto-open-standard-preview-git"]')!;
+    gitEnable.checked = false;
+    gitEnable.dispatchEvent(new Event("change"));
+    expect(gitAuto.disabled).toBe(true);
   });
 });

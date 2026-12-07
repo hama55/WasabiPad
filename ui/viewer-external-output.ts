@@ -4,6 +4,11 @@ import { EXTERNAL_PREFERENCE_READY, isExternalPreferenceRequest, isExternalPrefe
   type ExternalPreferenceRequest } from "./external-preview-preferences";
 
 export type ExternalOutputFormat = "html" | "svg";
+export const MEMORY_EXTERNAL_OUTPUT_PREFIX = "wasabi-mem://";
+
+export function isMemoryExternalOutputPath(path: string): boolean {
+  return typeof path === "string" && path.startsWith(MEMORY_EXTERNAL_OUTPUT_PREFIX);
+}
 
 export interface ExternalOutputSource {
   format: ExternalOutputFormat;
@@ -14,6 +19,13 @@ export interface ExternalOutputSource {
 function assertAbsoluteExternalOutputPath(path: string): string {
   if (typeof path !== "string" || !path) {
     throw new Error("外部プレビュー生成物の絶対パスが空です");
+  }
+  if (isMemoryExternalOutputPath(path)) {
+    const rest = path.slice(MEMORY_EXTERNAL_OUTPUT_PREFIX.length);
+    if (!rest || !rest.includes("/")) {
+      throw new Error("外部プレビュー生成物のメモリパスが不正です");
+    }
+    return path;
   }
   const normalized = path.replaceAll("\\", "/");
   if (normalized.startsWith("//")) {
@@ -63,7 +75,7 @@ export function resolveExternalOutputSource(
 ): ExternalOutputSource {
   assertAbsoluteExternalOutputPath(absolutePath);
   const format = outputFormatOf(absolutePath);
-  const url = format === "html"
+  const url = format === "html" || isMemoryExternalOutputPath(absolutePath)
     ? externalHtmlUrlFromPreviewId(previewId ?? "", absolutePath)
     : assetUrlFromAbsolutePath(absolutePath);
   return {

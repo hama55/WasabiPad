@@ -1,4 +1,5 @@
 export type ExternalPreviewOutputFormat = "html" | "svg";
+export type ExternalPreviewOutputMode = "file" | "memory";
 
 export interface ExternalPreviewAdapter {
   id: string;
@@ -8,7 +9,15 @@ export interface ExternalPreviewAdapter {
   command: string;
   args: string;
   outputFormat: ExternalPreviewOutputFormat;
+  /** Missing on older saved settings (defaults to "file"). */
+  outputMode?: ExternalPreviewOutputMode;
   preferExternal: boolean;
+}
+
+export function externalPreviewOutputMode(
+  adapter: Pick<ExternalPreviewAdapter, "outputMode">,
+): ExternalPreviewOutputMode {
+  return adapter.outputMode === "memory" ? "memory" : "file";
 }
 
 export type PreviewSelection = "standard" | "external";
@@ -40,13 +49,22 @@ export function normalizeExternalPreviewAdapter(value: unknown): ExternalPreview
   const command = value.command.trim();
   if (!command || extensions.length === 0) return null;
   const name = typeof value.name === "string" ? value.name.trim() : "";
+  if (value.outputMode !== undefined && value.outputMode !== "file" && value.outputMode !== "memory") {
+    return null;
+  }
+  const outputMode: ExternalPreviewOutputMode = value.outputMode === "memory" ? "memory" : "file";
   let args: string[];
   try {
     args = parseExternalPreviewArguments(value.args);
   } catch {
     return null;
   }
-  if (!args.includes("{file}") || !args.includes("{output}")) return null;
+  if (!args.includes("{file}")) return null;
+  if (outputMode === "memory") {
+    if (args.includes("{output}")) return null;
+  } else if (!args.includes("{output}")) {
+    return null;
+  }
   return {
     id: value.id.trim(),
     ...(name ? { name } : {}),
@@ -54,6 +72,7 @@ export function normalizeExternalPreviewAdapter(value: unknown): ExternalPreview
     command,
     args: value.args,
     outputFormat: value.outputFormat,
+    ...(outputMode === "memory" ? { outputMode } : {}),
     preferExternal: value.preferExternal,
   };
 }

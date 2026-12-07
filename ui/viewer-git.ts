@@ -1,5 +1,12 @@
-import type { GitHistory, GitBranch, GitChangedFile, GitFileDiff } from "./api";
+import type { GitHistory, GitBranch, GitChangedFile, TextDiffResult } from "./api";
 import { GIT_PREVIEW_MIN_RATIO, GIT_PREVIEW_MAX_RATIO } from "./preview-layout";
+import { createDiffResultView, createDiffViewStateStore } from "./viewer-diff";
+
+const gitDiffViewState = createDiffViewStateStore();
+
+export function resetGitDiffPreviewViewState(): void {
+  gitDiffViewState.reset();
+}
 
 export interface GitPreviewState {
   head: string | null;
@@ -21,10 +28,10 @@ export interface GitPreviewTarget {
 export interface GitPreviewPorts {
   branches: (path: string) => Promise<GitBranch[]>;
   worktreeFiles: (path: string) => Promise<GitChangedFile[]>;
-  worktreeDiff: (path: string, file: string) => Promise<GitFileDiff>;
+  worktreeDiff: (path: string, file: string, fullContext: boolean) => Promise<TextDiffResult>;
   history: (path: string, head: string | null, offset: number) => Promise<GitHistory>;
   files: (path: string, commit: string) => Promise<GitChangedFile[]>;
-  diff: (path: string, commit: string, file: string) => Promise<GitFileDiff>;
+  diff: (path: string, commit: string, file: string, fullContext: boolean) => Promise<TextDiffResult>;
   getRatio: () => number;
   saveRatio: (ratio: number) => void;
 }
@@ -76,6 +83,25 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
   diffPane.className = "git-diff";
   diffPane.tabIndex = 0;
   diffPane.setAttribute("aria-label", "選択ファイルの差分");
+  const diffLeftControls = document.createElement("div");
+  diffLeftControls.className = "diff-toolbar-group";
+  const diffFileTitle = document.createElement("h3");
+  diffFileTitle.className = "git-diff-file-title";
+  diffLeftControls.append(diffFileTitle);
+  const diffView = createDiffResultView(diffPane, {
+    state: gitDiffViewState,
+    leftControls: diffLeftControls,
+    showSwapButton: false,
+    onFullContextChange: () => {
+      if (state.commit && state.file) {
+        void selectFile(state.commit, state.file);
+      } else {
+        diffView.render();
+      }
+    },
+  });
+  diffView.setEmptyText("");
+  diffView.render();
   historyPane.append(worktree, branch, branchPanel, error, tree, more);
   root.append(historyPane, separator, diffPane);
   host.replaceChildren(root);
@@ -94,7 +120,7 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
 
   function publish() {
     if (disposed) return;
-    state = { ...state, expanded: Array.from(historyPane.querySelectorAll<HTMLDetailsElement>("details[data-commit]")).filter(item => item.open).map(item => item.dataset.commit!), historyScroll: historyPane.scrollTop, diffScroll: diffPane.scrollTop };
+    state = { ...state, expanded: Array.from(historyPane.querySelectorAll<HTMLDetailsElement>("details[data-commit]")).filter(item => item.open).map(item => item.dataset.commit!), historyScroll: historyPane.scrollTop, diffScroll: diffView.body.scrollTop };
   }
   function showError(reason: unknown) {
     error.textContent = String(reason);
@@ -111,33 +137,41 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
       button.classList.toggle("selected", selected);
       button.setAttribute("aria-pressed", String(selected));
     });
-    diffPane.textContent = "差分を読み込み中…";
+    diffFileTitle.textContent = file;
+    diffFileTitle.title = file;
+    diffView.setHasTarget(true);
+    diffView.setLoading(true, "差分を読み込み中…");
+    diffView.render();
     publish();
     try {
-      const result = await (commit === "worktree" ? ports.worktreeDiff(path, file) : ports.diff(path, commit, file));
+      const fullContext = gitDiffViewState.getFullContext();
+      const result = await (commit === "worktree"
+        ? ports.worktreeDiff(path, file, fullContext)
+        : ports.diff(path, commit, file, fullContext));
       if (disposed || request !== diffGeneration) return;
-      const title = document.createElement("h3");
-      title.textContent = file;
-      const pre = document.createElement("pre");
-      if (result.binary) pre.textContent = "バイナリファイルが変更されています";
-      else for (const line of result.text.split(/(?<=\n)/)) {
-        const span = document.createElement("span");
-        span.className = line.startsWith("+") && !line.startsWith("+++") ? "git-added" : line.startsWith("-") && !line.startsWith("---") ? "git-deleted" : line.startsWith("@@") ? "git-hunk" : "";
-        span.textContent = line;
-        pre.append(span);
-      }
-      diffPane.replaceChildren(title, pre);
-      if (result.truncated) {
-        const note = document.createElement("p");
-        note.className = "git-truncated";
-        note.textContent = "差分の一部を省略（上限: 1 MiB / 2万行）";
-        diffPane.append(note);
-      }
+      const leftLabel = commit === "worktree" ? "HEAD（変更前）" : "変更前";
+      const rightLabel = commit === "worktree" ? "作業ファイル（変更後）" : `${commit.slice(0, 8)}（変更後）`;
+      diffView.setLoading(false);
+      diffView.setResult(result, { leftTitle: leftLabel, rightTitle: rightLabel });
+      diffView.render();
       summary.textContent = `${commit === "worktree" ? "未コミット" : commit.slice(0, 8)} · ${file}`;
-      diffPane.scrollTop = 0;
+      diffView.body.scrollTop = 0;
       publish();
     } catch (reason) {
-      if (!disposed && request === diffGeneration) { diffPane.textContent = `差分を読み込めません: ${String(reason)}`; publish(); }
+      if (!disposed && request === diffGeneration) {
+        diffView.setLoading(false);
+        diffView.setResult({
+          status: "readError",
+          message: `差分を読み込めません: ${String(reason)}`,
+          addedLines: 0,
+          removedLines: 0,
+          changeCount: 0,
+          fallback: false,
+          hunks: [],
+        }, null);
+        diffView.render();
+        publish();
+      }
     }
   }
   async function populate(details: HTMLDetailsElement, commit: string, request: number) {
@@ -266,9 +300,27 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
           const scroll = initial ? 0 : saved.diffScroll;
           await selectFile(selected, file);
           if (disposed || request !== generation) return false;
-          diffPane.scrollTop = scroll;
-        } else { state.commit = selected; state.file = null; diffPane.textContent = "変更ファイルなし"; }
-      } else { state.commit = null; state.file = null; tree.textContent = "コミットがありません"; diffPane.textContent = ""; summary.textContent = "コミットがありません"; }
+          diffView.body.scrollTop = scroll;
+        } else {
+          state.commit = selected;
+          state.file = null;
+          diffFileTitle.textContent = "";
+          diffView.setHasTarget(false);
+          diffView.setResult(null, null);
+          diffView.setEmptyText("変更ファイルなし");
+          diffView.render();
+        }
+      } else {
+        state.commit = null;
+        state.file = null;
+        tree.textContent = "コミットがありません";
+        diffFileTitle.textContent = "";
+        diffView.setHasTarget(false);
+        diffView.setResult(null, null);
+        diffView.setEmptyText("");
+        diffView.render();
+        summary.textContent = "コミットがありません";
+      }
       historyPane.scrollTop = branchChanged ? 0 : saved.historyScroll;
       publish();
       if (disappeared) { error.textContent = "閲覧ブランチが見つからないため現在の作業HEADを表示しています"; error.hidden = false; }
@@ -400,7 +452,7 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
     items[next]?.focus();
   }, { signal: listeners.signal });
   historyPane.addEventListener("scroll", publish, { signal: listeners.signal });
-  diffPane.addEventListener("scroll", publish, { signal: listeners.signal });
+  diffView.body.addEventListener("scroll", publish, { signal: listeners.signal });
   more.addEventListener("click", () => { void loadMore(); }, { signal: listeners.signal });
   worktree.addEventListener("toggle", publish, { signal: listeners.signal });
   return {
@@ -415,6 +467,6 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
       closeBranches();
       if (visible) { state = initialState(); selectedBranch = null; fileCache.clear(); void load(); }
     },
-    dispose: () => { publish(); disposed = true; ++generation; ++diffGeneration; listeners.abort(); },
+    dispose: () => { publish(); disposed = true; ++generation; ++diffGeneration; diffView.dispose(); listeners.abort(); },
   };
 }

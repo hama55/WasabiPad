@@ -5,6 +5,7 @@ import type { ViewerFormat, ViewerPayload, ViewerSelection } from "./api";
 import { runAsyncBoundary } from "./async-boundary";
 import { isViewerFormat, type EnabledStandardPreviews } from "./viewer-formats";
 import { isViewerSelection } from "./viewer-payload";
+import { isMemoryExternalOutputPath } from "./viewer-external-output";
 import { INLINE_PREVIEW_MESSAGES } from "./inline-preview-protocol";
 import type { ExternalPreviewHeaderSourceKind, PreviewStatus } from "./inline-preview-protocol";
 import { DEFAULT_CSV_DELIMITER } from "./viewer-delimiter";
@@ -374,7 +375,7 @@ export class InlinePreview {
 
   setExternalOutputPath(path: string | null) {
     this.externalOutputPath = path;
-    this.outputFolderAvailable = path !== null;
+    this.outputFolderAvailable = path !== null && !isMemoryExternalOutputPath(path);
     this.sendOutputFolderState();
     if (path !== null || !this.payload || this.payload.external_output_path === null) return;
     this.payload = { ...this.payload, external_output_path: null };

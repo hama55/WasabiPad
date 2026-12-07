@@ -1,9 +1,11 @@
 import {
   externalPreviewAdapterName,
+  externalPreviewOutputMode,
   normalizeExternalPreviewAdapter,
   parseExternalPreviewArguments,
   splitExternalPreviewCommandLine,
   type ExternalPreviewAdapter,
+  type ExternalPreviewOutputMode,
 } from "./external-preview-adapter-model";
 import { promptFields } from "./prompt";
 
@@ -29,10 +31,10 @@ export async function promptExternalPreviewAdapter(
         validate: (value) => normalizeExtensions(value).length ? null : "拡張子を1つ以上入力してください",
       },
       {
-        label: "実行コマンド（実行ファイルと引数。{file} と {output} を使用）",
+        label: "実行コマンド（実行ファイルと引数。ファイル出力は {file} と {output}、メモリ出力は {file} のみ使用）",
         value: initial ? commandLineForEditing(initial.command, initial.args) : "renderer {file} {output}",
         multiline: true,
-        validate: validateCommandLine,
+        validate: (value, values) => validateCommandLine(value, values[4] === "memory" ? "memory" : "file"),
       },
       {
         label: "生成物",
@@ -40,6 +42,14 @@ export async function promptExternalPreviewAdapter(
         options: [
           { label: "HTML（JavaScript可）", value: "html" },
           { label: "SVG", value: "svg" },
+        ],
+      },
+      {
+        label: "出力方式",
+        value: initial ? externalPreviewOutputMode(initial) : "file",
+        options: [
+          { label: "ファイル出力（{output}）", value: "file" },
+          { label: "メモリ出力（標準出力）", value: "memory" },
         ],
       },
       {
@@ -54,7 +64,11 @@ export async function promptExternalPreviewAdapter(
     {
       preview: {
         label: "実行文字列（確認用）",
-        render: (values) => previewCommandLine(values[2] ?? "", values[3] ?? "html"),
+        render: (values) => previewCommandLine(
+          values[2] ?? "",
+          values[3] ?? "html",
+          values[4] === "memory" ? "memory" : "file",
+        ),
       },
     },
   );
@@ -69,7 +83,8 @@ export async function promptExternalPreviewAdapter(
     command: commandLine.command,
     args: commandLine.args,
     outputFormat: result[3],
-    preferExternal: result[4] === "external",
+    outputMode: result[4] === "memory" ? "memory" : "file",
+    preferExternal: result[5] === "external",
   });
 }
 
@@ -78,24 +93,29 @@ function commandLineForEditing(command: string, args: string): string {
   return `${executable} ${args}`.trim();
 }
 
-function validateCommandLine(value: string): string | null {
+function validateCommandLine(value: string, outputMode: ExternalPreviewOutputMode): string | null {
   let commandLine: ReturnType<typeof splitExternalPreviewCommandLine>;
   try {
     commandLine = splitExternalPreviewCommandLine(value);
   } catch (error) {
     return error instanceof Error ? error.message : "実行コマンドを解釈できません";
   }
-  return validateArguments(commandLine.args);
+  return validateArguments(commandLine.args, outputMode);
 }
 
-function previewCommandLine(value: string, outputFormat: string): string {
+function previewCommandLine(
+  value: string,
+  outputFormat: string,
+  outputMode: ExternalPreviewOutputMode,
+): string {
   try {
     const { command, args } = splitExternalPreviewCommandLine(value);
     const outputPath = "C:\\preview files\\preview." + (outputFormat === "svg" ? "svg" : "html");
     const previewArgs = parseExternalPreviewArguments(args).map((argument) => argument
       .replaceAll("{file}", "C:\\preview files\\sample.abc")
-      .replaceAll("{output}", outputPath));
-    return [formatArgument(command), ...previewArgs.map(formatArgument)].join(" ");
+      .replaceAll("{output}", outputMode === "memory" ? "{output}" : outputPath));
+    const rendered = [formatArgument(command), ...previewArgs.map(formatArgument)].join(" ");
+    return outputMode === "memory" ? `${rendered}  [stdout → メモリ]` : rendered;
   } catch {
     return value;
   }
@@ -105,9 +125,18 @@ function formatArgument(value: string): string {
   return /[\s"']/.test(value) ? `"${value.replaceAll('"', '\\"')}"` : value;
 }
 
-function validateArguments(value: string): string | null {
+function validateArguments(value: string, outputMode: ExternalPreviewOutputMode): string | null {
   try {
     const args = parseExternalPreviewArguments(value);
+    if (outputMode === "memory") {
+      if (!args.includes("{file}")) {
+        return "メモリ出力の引数には {file} を含めてください";
+      }
+      if (args.includes("{output}")) {
+        return "メモリ出力では {output} を使用できません（標準出力へ出力してください）";
+      }
+      return null;
+    }
     if (!args.includes("{file}") || !args.includes("{output}")) {
       return "引数に {file} と {output} を1つずつ含めてください";
     }

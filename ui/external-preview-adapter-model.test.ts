@@ -11,6 +11,7 @@ vi.mock("./api", () => ({
 
 import {
   externalPreviewAdapterForPath,
+  parseExternalPreviewAdapters,
   parseExternalPreviewArguments,
   previewSelectionForAdapter,
 } from "./external-preview-adapter-model";
@@ -148,6 +149,46 @@ describe("Feature: external preview adapter settings", () => {
   // Then: 保存前に診断する
   it("Scenario: 閉じていない引用符を拒否する", () => {
     expect(() => parseExternalPreviewArguments('"{file}')).toThrow("引用符");
+  });
+
+  // Feature: 外部プレビューのメモリ出力方式バリデーション
+  // Scenario: メモリ出力方式では {file} のみを許可し {output} を拒否する
+  // Given: outputMode="memory" の設定オブジェクト
+  // When: parseExternalPreviewAdapters で正規化する
+  // Then: {file} のみなら採用され、{output} を含むものや {file} 欠落は除外される
+  it("Scenario: メモリ出力方式は{file}必須かつ{output}禁止で正規化する", () => {
+    const parsed = parseExternalPreviewAdapters([
+      {
+        id: "mem-ok",
+        name: "MemOK",
+        extensions: ["abc"],
+        command: "renderer.exe",
+        args: "--stdin-off {file}",
+        outputFormat: "html",
+        outputMode: "memory",
+        preferExternal: false,
+      },
+      {
+        id: "mem-has-output",
+        extensions: ["abc"],
+        command: "renderer.exe",
+        args: "{file} {output}",
+        outputFormat: "html",
+        outputMode: "memory",
+        preferExternal: false,
+      },
+      {
+        id: "mem-no-file",
+        extensions: ["abc"],
+        command: "renderer.exe",
+        args: "--help",
+        outputFormat: "svg",
+        outputMode: "memory",
+        preferExternal: false,
+      },
+    ]);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({ id: "mem-ok", outputMode: "memory" });
   });
 
   // Feature: 外部プレビュー設定の初期化

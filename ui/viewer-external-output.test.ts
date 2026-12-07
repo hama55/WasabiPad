@@ -43,6 +43,25 @@ describe("Feature: trusted external preview output", () => {
     });
   });
 
+  // Feature: メモリ出力方式の外部プレビューURL変換
+  // Scenario: wasabi-mem:// の HTML および SVG を wasabi-ext: スコープURLへ解決する
+  // Given: wasabi-mem://<req>/index.html と wasabi-mem://<req>/index.svg および登録済みプレビューID
+  // When: resolveExternalOutputSource を呼ぶ
+  // Then: HTML・SVG とも asset: ではなく wasabi-ext: スコープURLへ変換される
+  it("Scenario: resolves in-memory HTML and SVG outputs to scoped wasabi-ext URLs", () => {
+    const id = "835b41d8-d3a4-40af-979c-e9feb50e9ee2";
+    expect(resolveExternalOutputSource("wasabi-mem://req-1/index.html", id)).toEqual({
+      format: "html",
+      mimeType: "text/html",
+      url: `http://wasabi-ext.localhost/${id}/index.html`,
+    });
+    expect(resolveExternalOutputSource("wasabi-mem://req-2/index.svg", id)).toEqual({
+      format: "svg",
+      mimeType: "image/svg+xml",
+      url: `http://wasabi-ext.localhost/${id}/index.svg`,
+    });
+  });
+
   // Feature: 外部プレビュー生成物の形式検証
   // Scenario: HTMLだけをtrusted HTML iframeへ渡す
   // Given: HTML出力の絶対パスと登録済みプレビューIDがある

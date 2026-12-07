@@ -2,9 +2,11 @@
 mod external_preview_runner;
 
 use external_preview_runner::{
-    cleanup_job, cleanup_stale_jobs, existing_output, hash_input_file, run_external_preview,
-    run_external_preview_with_runtime, run_external_preview_with_timeout, saved_output,
-    saved_preview_dir, ExternalPreviewConfigKey, ExternalPreviewFormat, ExternalPreviewOperations,
+    cleanup_job, cleanup_stale_jobs, existing_output, hash_input_file, is_memory_output_path,
+    run_external_preview, run_external_preview_in_memory_with_limit,
+    run_external_preview_in_memory_with_runtime, run_external_preview_with_runtime,
+    run_external_preview_with_timeout, saved_output, saved_preview_dir, ExternalPreviewConfigKey,
+    ExternalPreviewFormat, ExternalPreviewOperations, ExternalPreviewOutputMode,
     ExternalPreviewSaveOutcome, ExternalPreviewSourceKind,
 };
 use std::fs;
@@ -702,6 +704,7 @@ fn reuses_session_output_when_input_and_config_match() {
         executable: executable.to_string_lossy().into_owned(),
         args: args.clone(),
         output_format: ExternalPreviewFormat::Html,
+        output_mode: ExternalPreviewOutputMode::File,
     };
     operations
         .finish_session_success(
@@ -720,6 +723,7 @@ fn reuses_session_output_when_input_and_config_match() {
             &executable.to_string_lossy(),
             &args,
             ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File,
         )
         .unwrap()
         .expect("matching session output must be reused");
@@ -767,6 +771,7 @@ fn replaces_previous_session_output_when_input_or_config_changes() {
                     executable: executable.to_string_lossy().into_owned(),
                     args: args.clone(),
                     output_format: ExternalPreviewFormat::Html,
+                    output_mode: ExternalPreviewOutputMode::File,
                 },
             )),
             None,
@@ -780,6 +785,7 @@ fn replaces_previous_session_output_when_input_or_config_changes() {
             &executable.to_string_lossy(),
             &args,
             ExternalPreviewFormat::Svg,
+            ExternalPreviewOutputMode::File,
         )
         .unwrap()
         .is_none());
@@ -789,6 +795,7 @@ fn replaces_previous_session_output_when_input_or_config_changes() {
             &executable.to_string_lossy(),
             &["--other".to_owned(), "{file}".to_owned(), "{output}".to_owned()],
             ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File,
         )
         .unwrap()
         .is_none());
@@ -802,6 +809,7 @@ fn replaces_previous_session_output_when_input_or_config_changes() {
             &executable.to_string_lossy(),
             &args,
             ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File,
         )
         .unwrap()
         .is_none());
@@ -831,6 +839,7 @@ fn replaces_previous_session_output_when_input_or_config_changes() {
                     executable: executable.to_string_lossy().into_owned(),
                     args: args.clone(),
                     output_format: ExternalPreviewFormat::Html,
+                    output_mode: ExternalPreviewOutputMode::File,
                 },
             )),
             None,
@@ -845,6 +854,7 @@ fn replaces_previous_session_output_when_input_or_config_changes() {
             &executable.to_string_lossy(),
             &args,
             ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File,
         )
         .unwrap()
         .expect("latest session output must be reused");
@@ -884,6 +894,7 @@ fn preserves_session_output_on_retired_cleanup_and_removes_replaced_displayed_ou
         executable: executable.to_string_lossy().into_owned(),
         args: args.clone(),
         output_format: ExternalPreviewFormat::Html,
+        output_mode: ExternalPreviewOutputMode::File,
     };
     operations
         .finish_session_success("disp-1", &c1, &first.output_path, &work_root, Some((sha1, config.clone())), None)
@@ -946,6 +957,7 @@ fn cleans_all_session_outputs_across_work_roots() {
         executable: executable.to_string_lossy().into_owned(),
         args: args.clone(),
         output_format: ExternalPreviewFormat::Html,
+        output_mode: ExternalPreviewOutputMode::File,
     };
 
     let (ca, can_a) = operations.register("all-a", &input_a).unwrap();
@@ -970,11 +982,11 @@ fn cleans_all_session_outputs_across_work_roots() {
     assert!(!out_a.output_path.exists());
     assert!(!out_b.output_path.exists());
     assert!(operations
-        .lookup_session_output(&input_a, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html)
+        .lookup_session_output(&input_a, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
         .unwrap()
         .is_none());
     assert!(operations
-        .lookup_session_output(&input_b, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html)
+        .lookup_session_output(&input_b, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
         .unwrap()
         .is_none());
 }
@@ -997,6 +1009,7 @@ fn saves_external_preview_safely_and_requires_overwrite_confirmation() {
         executable: executable.to_string_lossy().into_owned(),
         args: args.clone(),
         output_format: ExternalPreviewFormat::Html,
+        output_mode: ExternalPreviewOutputMode::File,
     };
 
     let (c1, can1) = operations.register("save-1", &input_path).unwrap();
@@ -1085,6 +1098,7 @@ fn resolves_reusable_output_in_priority_order_ignoring_saved_freshness() {
         executable: executable.to_string_lossy().into_owned(),
         args: args.clone(),
         output_format: ExternalPreviewFormat::Html,
+        output_mode: ExternalPreviewOutputMode::File,
     };
 
     let (c1, can1) = operations.register("prio-1", &input_path).unwrap();
@@ -1104,21 +1118,21 @@ fn resolves_reusable_output_in_priority_order_ignoring_saved_freshness() {
     // 元ファイルを編集しても保存済みは鮮度確認なしで最優先
     fs::write(&input_path, "v2-edited").unwrap();
     let resolved = operations
-        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html)
+        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
         .unwrap()
         .expect("saved must be resolved");
     assert_eq!(resolved.kind, ExternalPreviewSourceKind::Saved);
 
     // 出力形式不一致（Svg）なら保存済み(index.html)はスキップされる
     assert!(operations
-        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Svg)
+        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Svg, ExternalPreviewOutputMode::File)
         .unwrap()
         .is_none());
 
     // 2) 保存済み削除 → 同フォルダファイルが選ばれる
     fs::remove_dir_all(saved_preview_dir(&input_path).unwrap()).unwrap();
     let resolved = operations
-        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html)
+        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
         .unwrap()
         .expect("sibling must be resolved");
     assert_eq!(resolved.kind, ExternalPreviewSourceKind::Sibling);
@@ -1127,7 +1141,7 @@ fn resolves_reusable_output_in_priority_order_ignoring_saved_freshness() {
     fs::remove_file(&sibling_html).unwrap();
     fs::write(&input_path, "v1").unwrap();
     let resolved = operations
-        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html)
+        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
         .unwrap()
         .expect("temporary session output must be resolved");
     assert_eq!(resolved.kind, ExternalPreviewSourceKind::Temporary);
@@ -1346,4 +1360,197 @@ fn cleanup_all_terminates_active_child_and_removes_job_dir() {
             .collect();
         assert!(remaining.is_empty(), "expected active job dir to be removed");
     }
+}
+
+// Feature: 外部プレビューのメモリ出力方式 (ADR-0035)
+// Scenario: stdoutから単一HTMLをメモリ上で受け取り、セッション再利用・明示保存・{output}拒否が動作する
+// Given: 標準出力へHTMLを書き出す外部コマンドと入力ファイル
+// When: メモリ出力方式で実行し、finish_memory_session_success / resolve_reusable_output / save_external_preview を呼ぶ
+// Then: 一時フォルダを作らずメモリ上で取得・再利用でき、明示保存時のみ .wasabi-preview/index.html を書き出し、{output} 指定はエラーになる
+#[cfg(windows)]
+#[test]
+fn runs_in_memory_external_preview_reuses_and_saves_without_temp_dir() {
+    let directory = TestDirectory::new();
+    let input_path = directory.path().join("note.abc");
+    fs::write(&input_path, "hello-memory").unwrap();
+
+    // {output} を含む引数はメモリ出力方式では拒否される
+    let rejected = run_external_preview_in_memory_with_runtime(
+        Path::new("cmd.exe"),
+        &["/C".into(), "echo".into(), "{file}".into(), "{output}".into()],
+        &input_path,
+        &AtomicBool::new(false),
+        None,
+    );
+    assert!(rejected.is_err());
+
+    let script_path = directory.path().join("render-mem.ps1");
+    fs::write(
+        &script_path,
+        "param([string]$InputPath)\n$text = [System.IO.File]::ReadAllText($InputPath)\n[Console]::Out.Write('<!doctype html><p>' + $text + '</p>')\n",
+    )
+    .unwrap();
+    let executable = PathBuf::from("powershell.exe");
+    let args = vec![
+        "-NoProfile".to_owned(),
+        "-ExecutionPolicy".to_owned(),
+        "Bypass".to_owned(),
+        "-File".to_owned(),
+        script_path.to_string_lossy().into_owned(),
+        "{file}".to_owned(),
+    ];
+    let operations = ExternalPreviewOperations::default();
+    let (cancelled, canonical_input) = operations.register("mem-req-1", &input_path).unwrap();
+    let sha = hash_input_file(&canonical_input).unwrap();
+    let bytes = run_external_preview_in_memory_with_runtime(
+        &executable,
+        &args,
+        &canonical_input,
+        &cancelled,
+        None,
+    )
+    .expect("in-memory external preview must succeed");
+    assert_eq!(String::from_utf8_lossy(&bytes), "<!doctype html><p>hello-memory</p>");
+
+    let config = ExternalPreviewConfigKey::normalized(
+        &executable.to_string_lossy(),
+        &args,
+        ExternalPreviewFormat::Html,
+        ExternalPreviewOutputMode::Memory,
+    );
+    let virtual_path = operations
+        .finish_memory_session_success(
+            "mem-req-1",
+            &cancelled,
+            ExternalPreviewFormat::Html,
+            bytes,
+            Some((sha, config)),
+            None,
+        )
+        .unwrap();
+    assert!(is_memory_output_path(&virtual_path));
+
+    // セッション再利用でメモリ生成物が返る
+    let resolved = operations
+        .resolve_reusable_output(
+            &input_path,
+            &executable.to_string_lossy(),
+            &args,
+            ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::Memory,
+        )
+        .unwrap()
+        .expect("memory session output must be reused");
+    assert_eq!(resolved.kind, ExternalPreviewSourceKind::Temporary);
+    assert_eq!(resolved.output_path, virtual_path);
+
+    // 明示保存で初めて .wasabi-preview/index.html へ書き出される
+    let saved = operations
+        .save_external_preview(
+            &input_path,
+            Path::new(&virtual_path),
+            ExternalPreviewFormat::Html,
+            false,
+        )
+        .unwrap();
+    match saved {
+        ExternalPreviewSaveOutcome::Saved { output_path } => {
+            assert_eq!(
+                fs::read_to_string(&output_path).unwrap(),
+                "<!doctype html><p>hello-memory</p>"
+            );
+        }
+        other => panic!("expected Saved, got {other:?}"),
+    }
+
+    // discard_output でメモリ生成物を解放できる
+    operations.discard_output(Path::new(&virtual_path)).unwrap();
+    assert!(operations.get_memory_output(&virtual_path).is_none());
+}
+
+// Feature: 外部プレビューのメモリ出力サイズ上限とセッション保持の自動解放 (ADR-0035)
+// Scenario: stdout上限超過をエラーで拒否し、合計128 MiB超過時は表示中以外を古い順に解放する
+// Given: 上限を超えるstdoutを出力するコマンドと、複数ファイルのメモリ生成物
+// When: run_external_preview_in_memory_with_limit と finish_memory_session_success を呼ぶ
+// Then: 上限超過はエラーになり、128 MiB超過時は現在表示中の生成物を保護して古い生成物を解放する
+#[cfg(windows)]
+#[test]
+fn enforces_memory_output_size_limit_and_evicts_oldest_unprotected_entries() {
+    let directory = TestDirectory::new();
+    let input_a = directory.path().join("a.abc");
+    let input_b = directory.path().join("b.abc");
+    let input_c = directory.path().join("c.abc");
+    fs::write(&input_a, "a").unwrap();
+    fs::write(&input_b, "b").unwrap();
+    fs::write(&input_c, "c").unwrap();
+
+    // 1) 単一出力サイズ上限超過の拒否
+    let script_path = directory.path().join("big-stdout.ps1");
+    fs::write(&script_path, "param([string]$InputPath)\n[Console]::Out.Write('x' * 2048)\n").unwrap();
+    let exceeded = run_external_preview_in_memory_with_limit(
+        Path::new("powershell.exe"),
+        &[
+            "-NoProfile".into(),
+            "-ExecutionPolicy".into(),
+            "Bypass".into(),
+            "-File".into(),
+            script_path.to_string_lossy().into_owned(),
+            "{file}".into(),
+        ],
+        &input_a,
+        &AtomicBool::new(false),
+        512,
+    );
+    assert!(exceeded.is_err());
+
+    // 2) セッション合計 128 MiB 上限の LRU 解放と表示中保護
+    let operations = ExternalPreviewOperations::default();
+    let cfg = ExternalPreviewConfigKey::normalized(
+        "tool",
+        &["{file}".into()],
+        ExternalPreviewFormat::Html,
+        ExternalPreviewOutputMode::Memory,
+    );
+    let chunk_50m = || Arc::new(vec![b'a'; 50 * 1024 * 1024]);
+
+    let (ca, can_a) = operations.register("evict-a", &input_a).unwrap();
+    let path_a = operations
+        .finish_memory_session_success(
+            "evict-a",
+            &ca,
+            ExternalPreviewFormat::Html,
+            chunk_50m(),
+            Some((hash_input_file(&can_a).unwrap(), cfg.clone())),
+            None,
+        )
+        .unwrap();
+
+    let (cb, can_b) = operations.register("evict-b", &input_b).unwrap();
+    let path_b = operations
+        .finish_memory_session_success(
+            "evict-b",
+            &cb,
+            ExternalPreviewFormat::Html,
+            chunk_50m(),
+            Some((hash_input_file(&can_b).unwrap(), cfg.clone())),
+            None,
+        )
+        .unwrap();
+
+    // a を保護した状態で c (50 MiB) を追加 → 合計 150 MiB > 128 MiB なので、非保護の b が解放され a と c が残る
+    let (cc, can_c) = operations.register("evict-c", &input_c).unwrap();
+    let path_c = operations
+        .finish_memory_session_success(
+            "evict-c",
+            &cc,
+            ExternalPreviewFormat::Html,
+            chunk_50m(),
+            Some((hash_input_file(&can_c).unwrap(), cfg)),
+            Some(&path_a),
+        )
+        .unwrap();
+
+    assert!(operations.get_memory_output(&path_a).is_some(), "protected output must remain");
+    assert!(operations.get_memory_output(&path_b).is_none(), "oldest unprotected output must be evicted");
+    assert!(operations.get_memory_output(&path_c).is_some(), "newest output must remain");
 }

@@ -1,7 +1,27 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
-import { createGitPreviewController } from "./viewer-git";
-import type { GitHistory } from "./api";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createGitPreviewController, resetGitDiffPreviewViewState } from "./viewer-git";
+import { createDiffPreviewController, resetDiffPreviewViewState } from "./viewer-diff";
+import type { GitHistory, TextDiffResult } from "./api";
+
+function makeAddedDiff(line: string, extra?: Partial<TextDiffResult>): TextDiffResult {
+  return {
+    status: "ok",
+    message: null,
+    addedLines: 1,
+    removedLines: 0,
+    changeCount: 1,
+    fallback: false,
+    hunks: [{
+      leftStart: 1,
+      leftCount: 0,
+      rightStart: 1,
+      rightCount: 1,
+      rows: [{ kind: "added", leftLine: null, rightLine: 1, text: line, changeGroup: 0 }],
+    }],
+    ...extra,
+  };
+}
 
 const commitA = "a".repeat(40);
 const commitB = "b".repeat(40);
@@ -11,10 +31,10 @@ function history(ids = [commitA], branch: string | null = "main"): GitHistory {
 function mount(overrides: Partial<Parameters<typeof createGitPreviewController>[3]> = {}) {
   const host = document.createElement("div");
   const ports = {
-    branches: vi.fn(async () => []), worktreeFiles: vi.fn(async () => []), worktreeDiff: vi.fn(async () => ({ text: "+saved\n", binary: false, truncated: false })),
+    branches: vi.fn(async () => []), worktreeFiles: vi.fn(async () => []), worktreeDiff: vi.fn(async () => makeAddedDiff("saved")),
     history: vi.fn(async () => history()),
     files: vi.fn(async () => [{ path: "one.txt", oldPath: null, status: "M" }, { path: "two.txt", oldPath: null, status: "A" }]),
-    diff: vi.fn(async (_path: string, _commit: string, file: string) => ({ text: `+${file}\n`, binary: false, truncated: false })),
+    diff: vi.fn(async (_path: string, _commit: string, file: string, _fullContext: boolean) => makeAddedDiff(file)),
     getRatio: () => 0.4, saveRatio: vi.fn(), ...overrides,
   };
   const controller = createGitPreviewController(host, document.createElement("span"), "C:/repo/.git", ports);
@@ -23,6 +43,10 @@ function mount(overrides: Partial<Parameters<typeof createGitPreviewController>[
 const fileButton = (host: HTMLElement, file: string) => host.querySelector<HTMLButtonElement>(`button[data-file="${file}"]`)!;
 
 describe("Feature: Git履歴プレビュー画面", () => {
+  beforeEach(() => {
+    resetGitDiffPreviewViewState();
+    resetDiffPreviewViewState();
+  });
   // Given: detached HEADから別ブランチの履歴を閲覧した
   // When: ブランチ一覧の現在の作業HEADを選ぶ
   // Then: detached HEADの履歴へ戻れる
@@ -153,19 +177,19 @@ describe("Feature: Git履歴プレビュー画面", () => {
   // When: 閉じてから読取が完了し、再び開く
   // Then: 閉じた後の結果を反映せず、再表示で選択ファイルを読み直す
   it("Scenario: 閉じると読取を失効し再表示で閲覧を再開する", async () => {
-    let resolve!: (value: { text: string; binary: boolean; truncated: boolean }) => void;
+    let resolve!: (value: TextDiffResult) => void;
     let pending = false;
-    const { host, controller } = mount({ diff: async () => pending ? new Promise(done => { resolve = done; }) : { text: "+current", binary: false, truncated: false } });
+    const { host, controller } = mount({ diff: async () => pending ? new Promise(done => { resolve = done; }) : makeAddedDiff("current") });
     await controller.load();
     pending = true;
     fileButton(host, "two.txt").click();
     controller.setVisible(false);
-    resolve({ text: "+late result", binary: false, truncated: false });
+    resolve(makeAddedDiff("late result"));
     await Promise.resolve();
-    expect(host.querySelector(".git-diff")!.textContent).not.toContain("+late result");
+    expect(host.querySelector(".git-diff")!.textContent).not.toContain("late result");
     pending = false;
     controller.setVisible(true);
-    await vi.waitFor(() => expect(host.querySelector(".git-diff")!.textContent).toContain("+current"));
+    await vi.waitFor(() => expect(host.querySelector(".git-diff")!.textContent).toContain("current"));
     expect(fileButton(host, "one.txt").getAttribute("aria-pressed")).toBe("true");
     controller.dispose();
   });
@@ -194,9 +218,9 @@ describe("Feature: Git履歴プレビュー画面", () => {
     const { host, controller } = mount();
     await controller.load();
     fileButton(host, "two.txt").click();
-    await vi.waitFor(() => expect(host.querySelector(".git-diff")!.textContent).toContain("+two.txt"));
+    await vi.waitFor(() => expect(host.querySelector(".git-diff")!.textContent).toContain("two.txt"));
     const upper = host.querySelector<HTMLElement>(".git-history")!;
-    const lower = host.querySelector<HTMLElement>(".git-diff")!;
+    const lower = host.querySelector<HTMLElement>(".git-diff .diff-body")!;
     upper.scrollTop = 75;
     lower.scrollTop = 120;
     upper.dispatchEvent(new Event("scroll"));
@@ -209,7 +233,7 @@ describe("Feature: Git履歴プレビュー画面", () => {
     const restored = mount();
     await restored.controller.load();
     expect(fileButton(restored.host, "one.txt").getAttribute("aria-pressed")).toBe("true");
-    expect(restored.host.querySelector<HTMLElement>(".git-diff")!.scrollTop).toBe(0);
+    expect(restored.host.querySelector<HTMLElement>(".git-diff .diff-body")!.scrollTop).toBe(0);
     restored.controller.dispose();
   });
 
@@ -234,32 +258,32 @@ describe("Feature: Git履歴プレビュー画面", () => {
   // When: ファイルを再選択して古い読取が最後に完了する
   // Then: 最後に選んだファイルの差分が維持される
   it("Scenario: 連続選択で古い差分を反映しない", async () => {
-    let resolveOld!: (value: { text: string; binary: boolean; truncated: boolean }) => void;
+    let resolveOld!: (value: TextDiffResult) => void;
     let delay = false;
     const { host, controller } = mount({ diff: async (_path, _commit, file) => delay && file === "one.txt"
-      ? new Promise(resolve => { resolveOld = resolve; }) : { text: `+${file}`, binary: false, truncated: false } });
+      ? new Promise(resolve => { resolveOld = resolve; }) : makeAddedDiff(file) });
     await controller.load();
     delay = true;
     fileButton(host, "one.txt").click();
     fileButton(host, "two.txt").click();
-    await vi.waitFor(() => expect(host.querySelector(".git-diff")!.textContent).toContain("+two.txt"));
-    resolveOld({ text: "+old", binary: false, truncated: false });
+    await vi.waitFor(() => expect(host.querySelector(".git-diff")!.textContent).toContain("two.txt"));
+    resolveOld(makeAddedDiff("old"));
     await Promise.resolve();
-    expect(host.querySelector(".git-diff")!.textContent).not.toContain("+old");
+    expect(host.querySelector(".git-diff")!.textContent).not.toContain("old");
     controller.dispose();
   });
 
   // Given: 閲覧中のバイナリ・大きな差分・空履歴・Git未導入
   // When: 表示を要求する
-  // Then: 内容を推測せず理由または省略を明示する
+  // Then: 内容を推測せず理由またはフォールバックを明示する
   it("Scenario: バイナリ・省略・空・エラーを明示する", async () => {
-    const binary = mount({ diff: async () => ({ text: "Binary files", binary: true, truncated: false }) });
+    const binary = mount({ diff: async () => ({ status: "notText", message: "バイナリファイルが変更されています。", addedLines: 0, removedLines: 0, changeCount: 0, fallback: false, hunks: [] }) });
     await binary.controller.load();
     expect(binary.host.textContent).toContain("バイナリファイルが変更");
     binary.controller.dispose();
-    const large = mount({ diff: async () => ({ text: "+some", binary: false, truncated: true }) });
+    const large = mount({ diff: async () => makeAddedDiff("some", { fallback: true }) });
     await large.controller.load();
-    expect(large.host.textContent).toContain("差分の一部を省略");
+    expect(large.host.textContent).toContain("簡易比較");
     large.controller.dispose();
     const empty = mount({ history: async () => history([]) });
     await empty.controller.load();
@@ -287,18 +311,72 @@ describe("Feature: Git履歴プレビュー画面", () => {
   it("Scenario: 初回は最新コミットの最初の変更ファイルを上下分割で表示する", async () => {
     const host = document.createElement("div");
     const controller = createGitPreviewController(host, document.createElement("span"), "C:/repo/.git", {
-      branches: async () => [], worktreeFiles: async () => [], worktreeDiff: async () => ({ text: "", binary: false, truncated: false }),
+      branches: async () => [], worktreeFiles: async () => [], worktreeDiff: async () => makeAddedDiff(""),
       history: async () => ({ head: "a".repeat(40), branch: "main", commits: [{ oid: "a".repeat(40), author: "Author", date: "2026-10-04T12:00:00+09:00", message: "first" }], hasMore: false }),
       files: async () => [{ path: "note.txt", oldPath: null, status: "A" }],
-      diff: async () => ({ text: "@@ -0,0 +1 @@\n+hello\n", binary: false, truncated: false }),
+      diff: async () => makeAddedDiff("hello"),
       getRatio: () => 0.4, saveRatio: vi.fn(),
     });
     await controller.load();
     expect(host.querySelector(".git-history")?.textContent).toContain("main");
     expect(host.querySelector<HTMLDetailsElement>(".git-commits details[data-commit]")?.open).toBe(true);
-    expect(host.querySelector(".git-diff")?.textContent).toContain("+hello");
-    expect(host.querySelector(".git-diff .git-added")?.textContent).toBe("+hello\n");
+    expect(host.querySelector(".git-diff")?.textContent).toContain("hello");
+    expect(host.querySelector(".git-diff .diff-line.is-added .diff-text")?.textContent).toBe("hello");
     expect(host.querySelector("[role=separator]")).not.toBeNull();
+    controller.dispose();
+  });
+
+  // Feature: Git履歴プレビュー下側差分の差分プレビュー機能統一
+  // Scenario: Unified/Side by Side切替、差分のみ/全文切替、▲▼ジャンプが使え、左右入替はなく、表示状態は差分プレビューと独立する
+  // Given: 変更箇所が2つあるGit履歴プレビュー
+  // When: Side by Side切替・全文切替・▼ジャンプを行い、別で標準差分プレビューを開く
+  // Then: 左右入替ボタンはなく、Side by Side描画・fullContext=true再取得・変更箇所ハイライトが動作し、標準差分プレビューはUnified・差分のみのまま独立する
+  it("Scenario: Git下側差分でDiff同等機能が動作し表示状態が差分プレビューと独立する", async () => {
+    const twoChanges: TextDiffResult = {
+      status: "ok",
+      message: null,
+      addedLines: 2,
+      removedLines: 1,
+      changeCount: 2,
+      fallback: false,
+      hunks: [{
+        leftStart: 1,
+        leftCount: 2,
+        rightStart: 1,
+        rightCount: 3,
+        rows: [
+          { kind: "removed", leftLine: 1, rightLine: null, text: "old1", changeGroup: 0 },
+          { kind: "added", leftLine: null, rightLine: 1, text: "new1", changeGroup: 0 },
+          { kind: "context", leftLine: 2, rightLine: 2, text: "same", changeGroup: null },
+          { kind: "added", leftLine: null, rightLine: 3, text: "new2", changeGroup: 1 },
+        ],
+      }],
+    };
+    const { host, ports, controller } = mount({ diff: vi.fn(async () => twoChanges) });
+    await controller.load();
+
+    expect(host.querySelector('[data-diff-action="swap"]')).toBeNull();
+    expect(host.querySelector('[data-diff-summary]')?.textContent).toBe("+2 -1 (2箇所)");
+
+    host.querySelector<HTMLButtonElement>('[data-diff-action="layout-sbs"]')!.click();
+    expect(host.querySelector(".git-diff .diff-table.is-sbs")).not.toBeNull();
+
+    host.querySelector<HTMLButtonElement>('[data-diff-action="toggle-context"]')!.click();
+    await vi.waitFor(() => expect(ports.diff).toHaveBeenLastCalledWith("C:/repo/.git", commitA, "one.txt", true));
+
+    host.querySelector<HTMLButtonElement>('[data-diff-action="next"]')!.click();
+    expect(host.querySelector('[data-change-group="0"]')?.classList.contains("is-active-change")).toBe(true);
+    host.querySelector<HTMLButtonElement>('[data-diff-action="next"]')!.click();
+    expect(host.querySelector('[data-change-group="1"]')?.classList.contains("is-active-change")).toBe(true);
+
+    const diffHost = document.createElement("div");
+    const diffCtrl = createDiffPreviewController(diffHost, document.createElement("span"), {
+      pickTargetFile: async () => null,
+      computeDiff: async () => twoChanges,
+    }, { docText: "a", docLabel: "a.txt", defaultDir: null });
+    expect(diffHost.querySelector<HTMLButtonElement>('[data-diff-action="layout-unified"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(diffHost.querySelector<HTMLButtonElement>('[data-diff-action="toggle-context"]')?.getAttribute("aria-pressed")).toBe("false");
+    diffCtrl.dispose();
     controller.dispose();
   });
 });

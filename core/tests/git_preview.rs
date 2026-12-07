@@ -5,8 +5,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 use wasabipad_core::{
-    read_git_branches, read_git_diff, read_git_files, read_git_history, read_git_worktree_diff,
-    read_git_worktree_files, resolve_git_worktree_file,
+    read_git_branches, read_git_diff, read_git_files, read_git_history, read_git_text_diff,
+    read_git_worktree_diff, read_git_worktree_files, read_git_worktree_text_diff,
+    resolve_git_worktree_file, DiffLineKind, DiffPreviewStatus,
 };
 
 // Feature: Gitの変更ファイルを通常タブで開く
@@ -560,4 +561,46 @@ fn local_git_config_filters_and_fsmonitor_are_never_executed() {
     let diff = read_git_worktree_diff(&repo.path(), "note.txt").unwrap();
     assert!(diff.text.contains("+changed"));
     assert!(!marker.exists(), "ローカル .git/config のコマンドが実行されてはならない");
+}
+
+// Feature: Git履歴プレビューの構造化テキスト差分 (差分プレビュー共通エンジン)
+// Scenario: コミット差分・未コミット差分ともに full_context 切替とバイナリ判定が機能する
+// Given: 複数行のテキスト変更コミット・未コミット変更・バイナリ変更を含むリポジトリ
+// When: read_git_text_diff と read_git_worktree_text_diff を full_context=false/true で呼ぶ
+// Then: 差分のみ時は前後3行に絞られ、全文時は全行が返り、バイナリは NotText になる
+#[test]
+fn structured_git_text_diff_supports_full_context_and_binary() {
+    let repo = Repo::new();
+    let initial = (1..=12).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n") + "\n";
+    repo.commit(&initial, "init");
+    let modified = (1..=12)
+        .map(|i| if i == 10 { "line10-edited".to_string() } else { format!("line{i}") })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let commit = repo.commit(&modified, "edit line 10");
+
+    let compact = read_git_text_diff(&repo.path(), &commit, "note.txt", false).unwrap();
+    assert_eq!(compact.status, DiffPreviewStatus::Ok);
+    assert_eq!(compact.added_lines, 1);
+    assert_eq!(compact.removed_lines, 1);
+    assert_eq!(compact.change_count, 1);
+    assert!(compact.hunks[0].rows.len() < 12);
+
+    let full = read_git_text_diff(&repo.path(), &commit, "note.txt", true).unwrap();
+    assert_eq!(full.status, DiffPreviewStatus::Ok);
+    assert_eq!(full.hunks.len(), 1);
+    assert_eq!(full.hunks[0].rows.len(), 13); // 11 context + 1 removed + 1 added
+    assert!(full.hunks[0].rows.iter().any(|r| r.kind == DiffLineKind::Added && r.text == "line10-edited"));
+
+    // 未コミット変更
+    fs::write(repo.0.join("note.txt"), modified.replace("line1", "line1-wt")).unwrap();
+    let wt = read_git_worktree_text_diff(&repo.path(), "note.txt", false).unwrap();
+    assert_eq!(wt.status, DiffPreviewStatus::Ok);
+    assert!(wt.hunks.iter().flat_map(|h| &h.rows).any(|r| r.kind == DiffLineKind::Added && r.text == "line1-wt"));
+
+    // バイナリファイル
+    fs::write(repo.0.join("bin.dat"), b"\x00\x01\x02binary").unwrap();
+    let wt_bin = read_git_worktree_text_diff(&repo.path(), "bin.dat", false).unwrap();
+    assert_eq!(wt_bin.status, DiffPreviewStatus::NotText);
 }

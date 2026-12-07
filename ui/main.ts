@@ -34,7 +34,7 @@ import { confirmMessage, confirmSaveDiscard, promptFields, showLog } from "./pro
 import { promptSaveFormat, saveFormatFields, saveFormatFromValues } from "./save-format";
 import { isPasswordCancelled, withArchivePassword } from "./archive-password";
 import { archiveRelOf } from "./archive-path";
-import { basename, joinWindowsRoot } from "./path";
+import { basename, comparablePath, joinWindowsRoot, parentDirectory } from "./path";
 import { createCommandRegistry, globalCommandForEvent, runFindForTarget } from "./commands";
 import { TabManager } from "./tabs";
 import {
@@ -65,6 +65,7 @@ import type { CommandValueKind, RegisteredCommand } from "./registered-commands"
 import { promptExternalPreviewAdapter } from "./external-preview-adapter-dialog";
 import {
   externalPreviewAdapterForPath,
+  externalPreviewOutputMode,
   parseExternalPreviewArguments,
   previewSelectionForAdapter,
   type ExternalPreviewAdapter,
@@ -73,6 +74,7 @@ import { promptAndSaveRegisteredString } from "./registered-string-dialog";
 import { openSearchSettings as openSearchSettingsDialog } from "./search-settings-dialog";
 import {
   isAssetViewerFormat,
+  isStandardPreviewAutoOpenEnabled,
   isStandardPreviewEnabled,
   resolvePreviewToggleTarget,
   resolveSqlitePreviewAction,
@@ -82,6 +84,7 @@ import {
   type EnabledStandardPreviews,
   type SqlitePreviewFallback,
 } from "./viewer-formats";
+import { isArchiveFormat } from "./generated/Protocol";
 import { classificationPathOf, documentPathOf, isFolderDraftInfo, type DocumentSession } from "./session";
 import {
   effectivePreviewFormat,
@@ -732,6 +735,7 @@ function openPreviewFormat(
             executable: externalAdapter.command,
             args: parsedArgs,
             outputFormat: externalAdapter.outputFormat,
+            outputMode: externalPreviewOutputMode(externalAdapter),
           });
         if (!isCurrentRequest()) return;
         if (resolved) {
@@ -814,6 +818,7 @@ function openPreviewFormat(
               executable: externalAdapter.command,
               args: parsedArgs,
               outputFormat: externalAdapter.outputFormat,
+              outputMode: externalPreviewOutputMode(externalAdapter),
               requestId,
               workRoot: getSetting("externalPreviewTemporaryDirectory"),
             },
@@ -990,7 +995,8 @@ function sqlitePreviewSourcePath(session: Readonly<DocumentSession>): string | n
 }
 
 async function openGitPreview(relPath: string) {
-  if (!isStandardPreviewEnabled("git", getSetting("enabledStandardPreviews"))) {
+  const enabledStandardPreviews = getSetting("enabledStandardPreviews");
+  if (!isStandardPreviewEnabled("git", enabledStandardPreviews)) {
     editingStatusbar.notify(`${viewerFormatSpec("git").settingsLabel} プレビューは設定で無効になっています`);
     return;
   }
@@ -1001,6 +1007,18 @@ async function openGitPreview(relPath: string) {
   const documentPath = documentPathOf(session);
   const path = await joinPath(session.folderRoot, relPath);
   if (generation !== gitSelectionGeneration || tabs.state.activeId !== owner || documentPathOf(doc.current) !== documentPath) return;
+  const autoOpen = isStandardPreviewAutoOpenEnabled(
+    "git",
+    enabledStandardPreviews,
+    getSetting("autoOpenStandardPreviews"),
+  );
+  if (!autoOpen) {
+    gitPreviewTarget = { path, documentPath, collapsed: true, token: window.crypto.randomUUID() };
+    clearPreview(session);
+    previewCollapsed = true;
+    updatePreviewVisibility();
+    return;
+  }
   if (gitPreviewTarget?.path === path) {
     gitPreviewTarget.collapsed = false;
     if (!paneVisibilityAt(measuredMainWidth()).previewShown) openPreview();
@@ -1026,11 +1044,12 @@ function syncPreviewDocument(session: Readonly<DocumentSession>, force = false, 
   const path = documentPathOf(session);
   const activeTabId = tabs?.state.activeId ?? null;
   const enabledStandardPreviews = getSetting("enabledStandardPreviews");
+  const autoOpenStandardPreviews = getSetting("autoOpenStandardPreviews");
   if (gitPreviewTarget) {
     if (!isStandardPreviewEnabled("git", enabledStandardPreviews)) {
       gitPreviewTarget = null;
     } else if (gitPreviewTarget.documentPath === path) {
-      if (!isCurrentPreviewDocument(previewDocument, activeTabId, gitPreviewTarget.path)) {
+      if (!gitPreviewTarget.collapsed && !isCurrentPreviewDocument(previewDocument, activeTabId, gitPreviewTarget.path)) {
         openPreviewFormat(session, gitPreviewTarget.path, "git");
       }
       return;
@@ -1042,11 +1061,20 @@ function syncPreviewDocument(session: Readonly<DocumentSession>, force = false, 
     inlinePreview.setVisibility(false, true);
   }
   const classificationPath = classificationPathOf(session);
-  const standardFormat = viewerFormatForAutomaticPreview(
+  const enabledStandardFormat = viewerFormatForAutomaticPreview(
     classificationPath,
     enabledStandardPreviews,
     session.isBinary,
   );
+  const explicitFormatOpen = session.effectiveExtension !== null && !isArchiveFormat(session.effectiveExtension);
+  const standardFormat = explicitFormatOpen
+    ? enabledStandardFormat
+    : viewerFormatForAutomaticPreview(
+      classificationPath,
+      enabledStandardPreviews,
+      session.isBinary,
+      autoOpenStandardPreviews,
+    );
   if (
     (standardFormat === "csv" || standardFormat === "markdown" || standardFormat === "html")
     && (session.isHuge || session.byteLen > 10 * 1024 * 1024)
@@ -1063,7 +1091,7 @@ function syncPreviewDocument(session: Readonly<DocumentSession>, force = false, 
     getSetting("externalPreviewAdapters"),
     getSetting("externalPreviewAdapterSelections"),
   );
-  const externalSelection = previewSelectionForAdapter(externalAdapter, standardFormat !== null);
+  const externalSelection = previewSelectionForAdapter(externalAdapter, enabledStandardFormat !== null);
   if (previewAvailable
     && externalAdapter
     && externalSelection === "external"
@@ -1176,7 +1204,11 @@ function openExternalPreviewAdapterSettings(current?: ExternalPreviewAdapter, on
       }
       setSetting("externalPreviewAdapterSelections", selections);
     }
-    if (current && (current.command !== value.command || current.args !== value.args)) {
+    if (current && (
+      current.command !== value.command
+      || current.args !== value.args
+      || externalPreviewOutputMode(current) !== externalPreviewOutputMode(value)
+    )) {
       setSetting("trustedExternalPreviewAdapterIds",
         getSetting("trustedExternalPreviewAdapterIds").filter((id) => id !== current.id));
     }
@@ -1502,6 +1534,26 @@ const openSettings = createSettingsOpener((onClose) => {
   }, initialState);
 });
 
+function currentAddressBarBaseDir(): string | null {
+  if (doc.current.folderRoot) return doc.current.folderRoot;
+  if (doc.current.savePath) return parentDirectory(doc.current.savePath);
+  if (doc.current.draftSavePath) return parentDirectory(doc.current.draftSavePath);
+  return null;
+}
+
+async function openFromAddressBar(rawPath: string, newTab?: boolean): Promise<boolean> {
+  let target = rawPath;
+  if (newTab === undefined) {
+    const resolved = await api.resolveAddressBarPath(rawPath, currentAddressBarBaseDir());
+    if (!resolved) return false;
+    if (doc.current.draftSavePath && comparablePath(resolved) === comparablePath(doc.current.draftSavePath)) {
+      return false;
+    }
+    target = resolved;
+  }
+  return openPathInTabs(tabs, target, newTab);
+}
+
 const workspaceHost = new WorkspaceHost(
   {
     topbar: $("topbar"),
@@ -1511,7 +1563,7 @@ const workspaceHost = new WorkspaceHost(
   },
   {
     addressbar: {
-      onOpen: (path, newTab) => runBackground("開けませんでした", () => openPathInTabs(tabs, path, newTab)),
+      onOpen: (path, newTab) => runBackground("開けませんでした", () => openFromAddressBar(path, newTab)),
       onSave: () => runBackground("保存できませんでした", () => saveCurrentDocument()),
       onSaveAs: () => runBackground("名前を付けて保存できませんでした", () => saveCurrentDocument(true)),
       onNew: () => runBackground("新規ウィンドウを開けませんでした", launchNewWindow),
@@ -2171,8 +2223,15 @@ await runAppStartup({
           sidebar.fitWidth();
           if (owner !== tabs.state.activeId) return;
           if (state?.gitPreviewPath && isStandardPreviewEnabled("git", getSetting("enabledStandardPreviews"))) {
-            gitPreviewTarget = { path: state.gitPreviewPath, documentPath: documentPathOf(doc.current), collapsed: false, token: window.crypto.randomUUID() };
-            openPreviewFormat(doc.current, gitPreviewTarget.path, "git");
+            const autoOpenGit = isStandardPreviewAutoOpenEnabled(
+              "git",
+              getSetting("enabledStandardPreviews"),
+              getSetting("autoOpenStandardPreviews"),
+            );
+            gitPreviewTarget = { path: state.gitPreviewPath, documentPath: documentPathOf(doc.current), collapsed: !autoOpenGit, token: window.crypto.randomUUID() };
+            if (autoOpenGit) {
+              openPreviewFormat(doc.current, gitPreviewTarget.path, "git");
+            }
           }
         },
       },

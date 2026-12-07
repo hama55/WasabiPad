@@ -278,12 +278,20 @@ fn format_name(format: ExternalPreviewFormat) -> &'static str {
     }
 }
 
+fn output_mode_name(mode: crate::external_preview_runner::ExternalPreviewOutputMode) -> &'static str {
+    match mode {
+        crate::external_preview_runner::ExternalPreviewOutputMode::File => "file",
+        crate::external_preview_runner::ExternalPreviewOutputMode::Memory => "memory",
+    }
+}
+
 pub(crate) fn validate_external_preview_adapter_against_settings(
     settings_json: &str,
     adapter_id: &str,
     executable: &str,
     args: &[String],
     output_format: ExternalPreviewFormat,
+    output_mode: crate::external_preview_runner::ExternalPreviewOutputMode,
     require_trusted: bool,
 ) -> Result<Value, String> {
     let root: Value = serde_json::from_str(settings_json)
@@ -335,10 +343,15 @@ pub(crate) fn validate_external_preview_adapter_against_settings(
         .get("outputFormat")
         .and_then(Value::as_str)
         .ok_or_else(|| "外部プレビューの出力形式設定が不正です".to_string())?;
+    let expected_mode = adapter
+        .get("outputMode")
+        .and_then(Value::as_str)
+        .unwrap_or("file");
 
     if executable.trim() != expected_command
         || args != expected_args.as_slice()
         || format_name(output_format) != expected_format
+        || output_mode_name(output_mode) != expected_mode
     {
         return Err("外部プレビューの実行内容が設定と一致しません".to_string());
     }
@@ -356,6 +369,7 @@ pub(crate) fn validate_external_preview_request_against_settings(
         &request.executable,
         &request.args,
         request.output_format,
+        request.output_mode,
         true,
     )?;
     let object = root
@@ -597,6 +611,7 @@ mod tests {
             executable: r"C:\tools\render.exe".into(),
             args: vec!["--in".into(), "{file}".into(), "--out".into(), "{output}".into()],
             output_format: ExternalPreviewFormat::Html,
+            output_mode: crate::external_preview_runner::ExternalPreviewOutputMode::File,
             request_id: "req-1".into(),
             work_root: Some(r"C:\temp\preview".into()),
         };
@@ -633,6 +648,7 @@ mod tests {
             executable: r"C:\tools\render.exe".into(),
             args: vec!["{file}".into(), "{output}".into()],
             output_format: ExternalPreviewFormat::Html,
+            output_mode: crate::external_preview_runner::ExternalPreviewOutputMode::File,
             request_id: "req-2".into(),
             work_root: None,
         };
@@ -937,6 +953,7 @@ mod tests {
             "C:/Tools/abc.exe",
             &args,
             ExternalPreviewFormat::Html,
+            crate::external_preview_runner::ExternalPreviewOutputMode::File,
             false,
         )
         .is_err());
@@ -953,6 +970,7 @@ mod tests {
             "C:/Tools/abc.exe",
             &valid_args,
             ExternalPreviewFormat::Html,
+            crate::external_preview_runner::ExternalPreviewOutputMode::File,
             false,
         )
         .is_ok());
@@ -962,6 +980,7 @@ mod tests {
             "C:/Tools/abc.exe",
             &valid_args,
             ExternalPreviewFormat::Html,
+            crate::external_preview_runner::ExternalPreviewOutputMode::File,
             true,
         )
         .is_err());

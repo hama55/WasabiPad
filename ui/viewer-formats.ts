@@ -150,14 +150,27 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
 };
 
 export type EnabledStandardPreviews = Readonly<Record<ViewerFormat, boolean>>;
+export type AutoOpenStandardPreviewFormat = Exclude<ViewerFormat, "diff">;
+export type AutoOpenStandardPreviews = Readonly<Record<AutoOpenStandardPreviewFormat, boolean>>;
 
 export const STANDARD_PREVIEW_FORMATS: readonly ViewerFormat[] = Object.values(VIEWER_FORMATS)
   .sort((left, right) => left.previewOrder - right.previewOrder)
   .map((spec) => spec.id);
 
+export const AUTO_OPEN_STANDARD_PREVIEW_FORMATS: readonly AutoOpenStandardPreviewFormat[] =
+  STANDARD_PREVIEW_FORMATS.filter((format): format is AutoOpenStandardPreviewFormat => format !== "diff");
+
 export const DEFAULT_ENABLED_STANDARD_PREVIEWS: EnabledStandardPreviews = Object.fromEntries(
   STANDARD_PREVIEW_FORMATS.map((format) => [format, true]),
 ) as EnabledStandardPreviews;
+
+export const DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS: AutoOpenStandardPreviews = Object.fromEntries(
+  AUTO_OPEN_STANDARD_PREVIEW_FORMATS.map((format) => [format, true]),
+) as AutoOpenStandardPreviews;
+
+export function supportsAutoOpenStandardPreview(format: ViewerFormat): format is AutoOpenStandardPreviewFormat {
+  return format !== "diff";
+}
 
 export function isStandardPreviewEnabled(
   format: ViewerFormat | null,
@@ -166,6 +179,17 @@ export function isStandardPreviewEnabled(
   if (format === null) return false;
   if (!enabled) return true;
   return enabled[format] !== false;
+}
+
+export function isStandardPreviewAutoOpenEnabled(
+  format: ViewerFormat | null,
+  enabled?: EnabledStandardPreviews,
+  autoOpen?: AutoOpenStandardPreviews,
+): boolean {
+  if (format === null || !supportsAutoOpenStandardPreview(format)) return false;
+  if (!isStandardPreviewEnabled(format, enabled)) return false;
+  if (!autoOpen) return true;
+  return autoOpen[format] !== false;
 }
 
 export function viewerFormatSpec(format: ViewerFormat): ViewerFormatSpec {
@@ -216,13 +240,14 @@ export function viewerFormatForAutomaticPreview(
   path: string,
   enabled?: EnabledStandardPreviews,
   isBinary = false,
+  autoOpen?: AutoOpenStandardPreviews,
 ): ViewerFormat | null {
   const handled = isSqliteCandidatePath(path) ? "sqlite" : viewerFormatForPath(path);
   if (handled !== null) {
-    return isStandardPreviewEnabled(handled, enabled) ? handled : null;
+    return isStandardPreviewAutoOpenEnabled(handled, enabled, autoOpen) ? handled : null;
   }
   if (isBinary) {
-    return isStandardPreviewEnabled("binary", enabled) ? "binary" : null;
+    return isStandardPreviewAutoOpenEnabled("binary", enabled, autoOpen) ? "binary" : null;
   }
   return null;
 }

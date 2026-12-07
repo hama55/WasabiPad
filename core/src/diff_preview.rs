@@ -63,7 +63,7 @@ pub struct TextDiffResult {
 }
 
 impl TextDiffResult {
-    fn error(status: DiffPreviewStatus, message: impl Into<String>) -> Self {
+    pub(crate) fn error(status: DiffPreviewStatus, message: impl Into<String>) -> Self {
         Self {
             status,
             message: Some(message.into()),
@@ -282,6 +282,32 @@ pub fn compute_text_diff(left_text: &str, right_text: &str, full_context: bool) 
         fallback,
         hunks,
     }
+}
+
+pub fn diff_byte_slices(
+    left: &[u8],
+    right: &[u8],
+    full_context: bool,
+    max_bytes: u64,
+) -> TextDiffResult {
+    if left.len() as u64 > max_bytes || right.len() as u64 > max_bytes {
+        return TextDiffResult::error(
+            DiffPreviewStatus::TooLarge,
+            format!(
+                "ファイルが上限 ({} MiB) を超えているため比較できません。",
+                max_bytes / (1024 * 1024)
+            ),
+        );
+    }
+    if fileio::is_binary_bytes(left) || fileio::is_binary_bytes(right) {
+        return TextDiffResult::error(
+            DiffPreviewStatus::NotText,
+            "バイナリファイルが変更されています。",
+        );
+    }
+    let (left_text, _) = fileio::decode(left);
+    let (right_text, _) = fileio::decode(right);
+    compute_text_diff(&left_text, &right_text, full_context)
 }
 
 pub fn diff_document_with_file(

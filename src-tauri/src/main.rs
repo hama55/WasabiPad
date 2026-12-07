@@ -313,6 +313,24 @@ async fn folder_metadata(
 }
 
 #[tauri::command]
+async fn resolve_address_bar_path(
+    raw_path: String,
+    base_dir: Option<String>,
+    window: tauri::WebviewWindow,
+) -> Result<String, String> {
+    access::require_main_window(&window)?;
+    let base = base_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    Ok(wasabipad_core::resolve_address_bar_path(
+        &raw_path,
+        base.as_deref(),
+    ))
+}
+
+#[tauri::command]
 async fn resolve_workspace_path(
     rel_path: String,
     window: tauri::WebviewWindow,
@@ -848,8 +866,32 @@ async fn register_external_html_preview(
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        let candidate = PathBuf::from(&entry_path);
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
+        if external_preview_runner::is_memory_output_path(&entry_path) {
+            if !access::is_main_window_label(&label) {
+                let store = app.state::<ViewerStore>();
+                let map = store.0.lock().map_err(|error| error.to_string())?;
+                let payload = map
+                    .get(&label)
+                    .ok_or_else(|| "Viewer window is not registered.".to_owned())?;
+                if payload.external_output_path.as_deref() != Some(entry_path.as_str()) {
+                    return Err("External memory preview path is not authorized.".to_owned());
+                }
+            }
+            let (format, bytes) = operations
+                .get_memory_output(&entry_path)
+                .ok_or_else(|| "External memory preview output is no longer available.".to_owned())?;
+            return app
+                .state::<external_html_preview::ExternalHtmlPreviews>()
+                .register_memory(
+                    id,
+                    format!("index.{}", format.extension()),
+                    format.mime_type(),
+                    bytes,
+                    label,
+                );
+        }
+        let candidate = PathBuf::from(&entry_path);
         let canonical = if access::is_main_window_label(&label) {
             let current_doc_path = {
                 let doc_state = app.state::<Mutex<DocState>>();
@@ -949,6 +991,7 @@ async fn external_preview_resolve(
         &request.executable,
         &request.args,
         request.output_format,
+        request.output_mode,
         false,
     )?;
     let operations = operations.inner().clone();
@@ -958,13 +1001,16 @@ async fn external_preview_resolve(
             &request.executable,
             &request.args,
             request.output_format,
+            request.output_mode,
         )?;
         if request.output_format == external_preview_runner::ExternalPreviewFormat::Svg {
             if let Some(ref resolved) = resolved {
-                access::allow_asset_scope_for_file(
-                    &app,
-                    std::path::Path::new(&resolved.output_path),
-                );
+                if !external_preview_runner::is_memory_output_path(&resolved.output_path) {
+                    access::allow_asset_scope_for_file(
+                        &app,
+                        std::path::Path::new(&resolved.output_path),
+                    );
+                }
             }
         }
         Ok(resolved)
@@ -1005,6 +1051,35 @@ async fn external_preview_generate(
         let _guard = guard;
         let pre_sha256 = external_preview_runner::hash_input_file(&input_path)?;
         let executable = PathBuf::from(&request.executable);
+        if request.output_mode == external_preview_runner::ExternalPreviewOutputMode::Memory {
+            let bytes = external_preview_runner::run_external_preview_in_memory_with_runtime(
+                &executable,
+                &request.args,
+                &input_path,
+                &cancelled,
+                runtime.as_ref(),
+            )?;
+            let post_sha256 = external_preview_runner::hash_input_file(&input_path).ok();
+            let session_record = (post_sha256 == Some(pre_sha256)).then(|| {
+                (
+                    pre_sha256,
+                    external_preview_runner::ExternalPreviewConfigKey::normalized(
+                        &request.executable,
+                        &request.args,
+                        request.output_format,
+                        request.output_mode,
+                    ),
+                )
+            });
+            return operations.finish_memory_session_success(
+                &request.request_id,
+                &cancelled,
+                request.output_format,
+                bytes,
+                session_record,
+                displayed_output_path.as_deref(),
+            );
+        }
         let result = external_preview_runner::run_external_preview_with_runtime(
             &executable,
             &request.args,
@@ -1022,6 +1097,7 @@ async fn external_preview_generate(
                     &request.executable,
                     &request.args,
                     request.output_format,
+                    request.output_mode,
                 ),
             )
         });
@@ -2453,6 +2529,35 @@ async fn read_git_worktree_diff(
 }
 
 #[tauri::command]
+async fn read_git_worktree_text_diff(
+    path: String,
+    file: String,
+    full_context: bool,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<wasabipad_core::TextDiffResult, String> {
+    spawn_git_preview(path, window, app, move |authorized| {
+        wasabipad_core::read_git_worktree_text_diff(authorized, &file, full_context)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_git_text_diff(
+    path: String,
+    commit: String,
+    file: String,
+    full_context: bool,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<wasabipad_core::TextDiffResult, String> {
+    spawn_git_preview(path, window, app, move |authorized| {
+        wasabipad_core::read_git_text_diff(authorized, &commit, &file, full_context)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn read_git_files(
     path: String,
     commit: String,
@@ -2580,6 +2685,7 @@ fn main() {
             set_archive_password,
             list_folder_entries,
             folder_metadata,
+            resolve_address_bar_path,
             resolve_workspace_path,
             workspace_search,
             workspace_search_cancel,
@@ -2675,6 +2781,8 @@ fn main() {
             resolve_git_worktree_file,
             read_git_worktree_files,
             read_git_worktree_diff,
+            read_git_worktree_text_diff,
+            read_git_text_diff,
             read_git_files,
             read_git_diff,
         ])

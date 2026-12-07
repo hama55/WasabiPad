@@ -193,7 +193,7 @@ mod win_lnk {
         String::from_utf16_lossy(&buf[..len])
     }
 
-    fn expand_env_vars(raw: &str) -> String {
+    pub(crate) fn expand_env_vars(raw: &str) -> String {
         if !raw.contains('%') {
             return raw.to_string();
         }
@@ -305,6 +305,16 @@ mod win_lnk {
             .map_err(|e| io::Error::other(format!("Save失敗: {e}")))?;
         Ok(())
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn expand_env_vars(raw: &str) -> String {
+    win_lnk::expand_env_vars(raw)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn expand_env_vars(raw: &str) -> String {
+    raw.to_string()
 }
 
 #[cfg(not(windows))]

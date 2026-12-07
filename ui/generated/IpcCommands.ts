@@ -12,6 +12,7 @@ export const IPC_COMMANDS = {
   setArchivePassword: "set_archive_password",
   listFolderEntries: "list_folder_entries",
   folderMetadata: "folder_metadata",
+  resolveAddressBarPath: "resolve_address_bar_path",
   resolveWorkspacePath: "resolve_workspace_path",
   workspaceSearch: "workspace_search",
   workspaceSearchCancel: "workspace_search_cancel",
@@ -107,6 +108,8 @@ export const IPC_COMMANDS = {
   resolveGitWorktreeFile: "resolve_git_worktree_file",
   readGitWorktreeFiles: "read_git_worktree_files",
   readGitWorktreeDiff: "read_git_worktree_diff",
+  readGitWorktreeTextDiff: "read_git_worktree_text_diff",
+  readGitTextDiff: "read_git_text_diff",
   readGitFiles: "read_git_files",
   readGitDiff: "read_git_diff",
 } as const;

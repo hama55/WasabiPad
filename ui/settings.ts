@@ -11,7 +11,13 @@ import { DEFAULT_INDENT_SIZE, INDENT_SIZES, isValidFontSize } from "./font-contr
 import { isRegisteredCommand, normalizeRegisteredCommand, type RegisteredCommand } from "./registered-command-model";
 import { GIT_PREVIEW_MIN_RATIO, GIT_PREVIEW_MAX_RATIO, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, isPreviewPlacement, type PreviewPlacement, type PreviewOpenPlacement } from "./preview-layout";
 import { parseExternalPreviewAdapters, type ExternalPreviewAdapter } from "./external-preview-adapter-model";
-import { DEFAULT_ENABLED_STANDARD_PREVIEWS, STANDARD_PREVIEW_FORMATS } from "./viewer-formats";
+import {
+  AUTO_OPEN_STANDARD_PREVIEW_FORMATS,
+  DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS,
+  DEFAULT_ENABLED_STANDARD_PREVIEWS,
+  STANDARD_PREVIEW_FORMATS,
+  type AutoOpenStandardPreviewFormat,
+} from "./viewer-formats";
 
 export type { RegisteredCommand } from "./registered-command-model";
 export type { ExternalPreviewAdapter } from "./external-preview-adapter-model";
@@ -56,6 +62,7 @@ export interface Settings {
   sqlitePreviewRows: number;
   gitPreviewRatio: number;
   enabledStandardPreviews: Record<ViewerFormat, boolean>;
+  autoOpenStandardPreviews: Record<AutoOpenStandardPreviewFormat, boolean>;
   previewCacheDirectory: string | null;
   externalPreviewTemporaryDirectory: string | null;
   externalPreviewTemporaryDirectories: string[];
@@ -94,6 +101,7 @@ const DEFAULT_USER_SETTINGS: Pick<Settings, UserSettingKey> = {
   sqlitePreviewRows: DEFAULT_SQLITE_PREVIEW_ROWS,
   gitPreviewRatio: 0.4,
   enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
+  autoOpenStandardPreviews: { ...DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS },
   previewCacheDirectory: null,
   externalPreviewTemporaryDirectory: null,
   externalPreviewTemporaryDirectories: [],
@@ -234,6 +242,7 @@ export function parseSettingsResult(text: string): SettingsParseResult {
       ? value.sqlitePreviewRows
       : DEFAULTS.sqlitePreviewRows,
     enabledStandardPreviews: parseEnabledStandardPreviews(value.enabledStandardPreviews),
+    autoOpenStandardPreviews: parseAutoOpenStandardPreviews(value.autoOpenStandardPreviews),
     previewCacheDirectory: typeof value.previewCacheDirectory === "string" && value.previewCacheDirectory.trim().length > 0
       ? value.previewCacheDirectory
       : DEFAULTS.previewCacheDirectory,
@@ -273,6 +282,18 @@ function parseEnabledStandardPreviews(value: unknown): Record<ViewerFormat, bool
   if (typeof value !== "object" || value === null || Array.isArray(value)) return result;
   const record = value as Record<string, unknown>;
   for (const format of STANDARD_PREVIEW_FORMATS) {
+    if (typeof record[format] === "boolean") {
+      result[format] = record[format];
+    }
+  }
+  return result;
+}
+
+function parseAutoOpenStandardPreviews(value: unknown): Record<AutoOpenStandardPreviewFormat, boolean> {
+  const result = { ...DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS } as Record<AutoOpenStandardPreviewFormat, boolean>;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return result;
+  const record = value as Record<string, unknown>;
+  for (const format of AUTO_OPEN_STANDARD_PREVIEW_FORMATS) {
     if (typeof record[format] === "boolean") {
       result[format] = record[format];
     }

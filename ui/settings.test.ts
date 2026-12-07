@@ -632,4 +632,24 @@ describe("Feature: settings", () => {
     expect("unknown" in partial.enabledStandardPreviews).toBe(false);
   });
 
+  // Feature: 標準プレビュー自動表示設定の永続化と後方互換
+  // Scenario: autoOpenStandardPreviews の欠損や不正値を既定値 true で補完し diff を含めない
+  // Given: autoOpenStandardPreviews が未指定または部分欠損・不正型を含む設定JSON
+  // When: parseSettings を呼ぶ
+  // Then: 10種すべてが復元され、未指定・不正型は true、diff や未知キーは除外される
+  it("Scenario: autoOpenStandardPreviewsの欠損と不正値を既定値trueで補完する", () => {
+    const empty = parseSettings("{}");
+    expect(Object.values(empty.autoOpenStandardPreviews).every((v) => v === true)).toBe(true);
+    expect(Object.keys(empty.autoOpenStandardPreviews)).toHaveLength(10);
+    expect("diff" in empty.autoOpenStandardPreviews).toBe(false);
+
+    const partial = parseSettings(JSON.stringify({
+      autoOpenStandardPreviews: { markdown: false, git: false, binary: "bad", diff: false },
+    }));
+    expect(partial.autoOpenStandardPreviews.markdown).toBe(false);
+    expect(partial.autoOpenStandardPreviews.git).toBe(false);
+    expect(partial.autoOpenStandardPreviews.binary).toBe(true);
+    expect("diff" in partial.autoOpenStandardPreviews).toBe(false);
+  });
+
 });

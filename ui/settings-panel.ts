@@ -33,6 +33,7 @@ import type { ViewerFormat } from "./api";
 import {
   isStandardPreviewEnabled,
   STANDARD_PREVIEW_FORMATS,
+  supportsAutoOpenStandardPreview,
   viewerFormatForAutomaticPreview,
   viewerFormatSpec,
   type EnabledStandardPreviews,
@@ -671,27 +672,72 @@ function standardPreviewTogglesField(
   title.className = "settings-group-title";
   title.textContent = "使用する標準プレビュー";
   const grid = document.createElement("div");
-  grid.className = "settings-standard-preview-grid";
+  grid.className = "settings-standard-preview-table";
+
+  const header = document.createElement("div");
+  header.className = "settings-standard-preview-row settings-standard-preview-header";
+  for (const heading of ["プレビュー", "使用", "自動で開く"]) {
+    const cell = document.createElement("span");
+    cell.textContent = heading;
+    header.append(cell);
+  }
+  grid.append(header);
+
   for (const format of STANDARD_PREVIEW_FORMATS) {
     const spec = viewerFormatSpec(format);
-    const row = document.createElement("label");
-    row.className = "settings-checkbox-item";
+    const row = document.createElement("div");
+    row.className = "settings-standard-preview-row";
+
+    const name = document.createElement("span");
+    name.className = "settings-standard-preview-name";
+    name.textContent = spec.settingsLabel;
+
+    const enableCell = document.createElement("label");
+    enableCell.className = "settings-standard-preview-check";
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.dataset.setting = `standard-preview-${format}`;
+    checkbox.setAttribute("aria-label", `${spec.settingsLabel} を使用する`);
     checkbox.checked = isStandardPreviewEnabled(format, ports.getSetting("enabledStandardPreviews"));
+    enableCell.append(checkbox);
+
+    let autoCheckbox: HTMLInputElement | null = null;
+    const autoCell = document.createElement("label");
+    autoCell.className = "settings-standard-preview-check";
+    if (supportsAutoOpenStandardPreview(format)) {
+      autoCheckbox = document.createElement("input");
+      autoCheckbox.type = "checkbox";
+      autoCheckbox.dataset.setting = `auto-open-standard-preview-${format}`;
+      autoCheckbox.setAttribute("aria-label", `${spec.settingsLabel} を自動で開く`);
+      autoCheckbox.checked = ports.getSetting("autoOpenStandardPreviews")?.[format] !== false;
+      autoCheckbox.disabled = !checkbox.checked;
+      autoCheckbox.addEventListener("change", () => {
+        const next = {
+          ...ports.getSetting("autoOpenStandardPreviews"),
+          [format]: autoCheckbox!.checked,
+        };
+        ports.setSetting("autoOpenStandardPreviews", next);
+      });
+      autoCell.append(autoCheckbox);
+    } else {
+      const dash = document.createElement("span");
+      dash.className = "settings-standard-preview-na";
+      dash.textContent = "—";
+      autoCell.append(dash);
+    }
+
     checkbox.addEventListener("change", () => {
       const next = {
         ...ports.getSetting("enabledStandardPreviews"),
         [format]: checkbox.checked,
       };
+      if (autoCheckbox) autoCheckbox.disabled = !checkbox.checked;
       ports.setSetting("enabledStandardPreviews", next);
       ports.applyEnabledStandardPreviews?.(next);
       onChanged();
     });
-    const text = document.createElement("span");
-    text.textContent = spec.settingsLabel;
-    row.append(checkbox, text);
+
+    row.append(name, enableCell, autoCell);
     grid.append(row);
   }
   group.append(title, grid);

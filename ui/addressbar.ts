@@ -22,6 +22,15 @@ export interface BreadcrumbSegment {
   openInNewTab?: boolean;
 }
 
+// 前後空白をトリムし、両端が `"` で囲われている場合のみ1組取り除いて再トリムする。
+export function stripSurroundingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 // ドライブ文字は "C:\" で1区切り、以降は各フォルダ名。パンくずの各項目が
 // そのまま「開く対象の絶対パス」になるよう、累積したパスを持たせる。
 export function pathSegments(path: string): BreadcrumbSegment[] {
@@ -54,8 +63,11 @@ export class AddressBar {
     this.breadcrumb = this.pick("addressbar-breadcrumb");
 
     this.input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && this.path && !this.isDraftPath(this.path)) this.ports.onOpen(this.path);
-      else if (e.key === "Escape") this.restoreBreadcrumb();
+      if (e.key === "Enter") {
+        const raw = this.path;
+        const normalized = stripSurroundingQuotes(raw);
+        if (normalized && !this.isDraftPath(normalized)) this.ports.onOpen(raw);
+      } else if (e.key === "Escape") this.restoreBreadcrumb();
     });
     this.input.addEventListener("blur", () => this.restoreBreadcrumb());
     this.breadcrumb.addEventListener("click", () => this.edit());

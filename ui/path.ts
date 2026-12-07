@@ -20,6 +20,16 @@ export function dirname(relativePath: string): string | null {
   return index < 0 ? null : relativePath.slice(0, index);
 }
 
+export function parentDirectory(absolutePath: string): string | null {
+  const normalized = absolutePath.replace(/\//g, "\\").replace(/\\+$/, "");
+  if (!normalized || /^[A-Za-z]:$/.test(normalized)) return null;
+  const index = normalized.lastIndexOf("\\");
+  if (index < 0) return null;
+  const parent = normalized.slice(0, index);
+  if (/^[A-Za-z]:$/.test(parent)) return `${parent}\\`;
+  return parent || null;
+}
+
 export function joinWindowsRoot(root: string, relativePath: string): string {
   return `${root}\\${relativePath.replace(/\//g, "\\")}`;
 }

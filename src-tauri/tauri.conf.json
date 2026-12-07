@@ -32,7 +32,7 @@
         "connect-src": "ipc: http://ipc.localhost",
         "worker-src": "'self'",
         "media-src": "'self' customprotocol: asset: http://asset.localhost",
-        "img-src": "'self' asset: http://asset.localhost blob: data:",
+        "img-src": "'self' asset: http://asset.localhost wasabi-ext: http://wasabi-ext.localhost blob: data:",
         "frame-src": "'self' wasabi-html: http://wasabi-html.localhost wasabi-ext: http://wasabi-ext.localhost wasabi-pdf: http://wasabi-pdf.localhost blob:",
         "style-src": "'self' 'unsafe-inline'"
       },
@@ -42,7 +42,7 @@
         "connect-src": "ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173",
         "worker-src": "'self'",
         "media-src": "'self' http://localhost:5173 asset: http://asset.localhost",
-        "img-src": "'self' asset: http://asset.localhost blob: data:",
+        "img-src": "'self' asset: http://asset.localhost wasabi-ext: http://wasabi-ext.localhost blob: data:",
         "frame-src": "'self' wasabi-html: http://wasabi-html.localhost wasabi-ext: http://wasabi-ext.localhost wasabi-pdf: http://wasabi-pdf.localhost blob:",
         "style-src": "'self' 'unsafe-inline'"
       }

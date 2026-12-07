@@ -11,8 +11,17 @@ use crate::html_preview::MAX_HTML_PREVIEW_ASSET_BYTES;
 #[derive(Default)]
 pub(crate) struct ExternalHtmlPreviews(Mutex<HashMap<String, Arc<ExternalHtmlPreview>>>);
 
+enum ExternalHtmlPreviewSource {
+    Directory(PathBuf),
+    Memory {
+        file_name: String,
+        mime: &'static str,
+        bytes: Arc<Vec<u8>>,
+    },
+}
+
 struct ExternalHtmlPreview {
-    root: PathBuf,
+    source: ExternalHtmlPreviewSource,
     owner_label: String,
 }
 
@@ -67,7 +76,45 @@ impl ExternalHtmlPreviews {
         self.0
             .lock()
             .map_err(|error| error.to_string())?
-            .insert(id, Arc::new(ExternalHtmlPreview { root, owner_label }));
+            .insert(
+                id,
+                Arc::new(ExternalHtmlPreview {
+                    source: ExternalHtmlPreviewSource::Directory(root),
+                    owner_label,
+                }),
+            );
+        Ok(())
+    }
+
+    pub(crate) fn register_memory(
+        &self,
+        id: String,
+        file_name: String,
+        mime: &'static str,
+        bytes: Arc<Vec<u8>>,
+        owner_label: String,
+    ) -> Result<(), String> {
+        validate_preview_id(&id)?;
+        if file_name.is_empty() || file_name.contains(['/', '\\', ':', '\0']) {
+            return Err("Invalid external memory preview file name".into());
+        }
+        if bytes.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
+            return Err("External memory preview exceeds asset size limit".into());
+        }
+        self.0
+            .lock()
+            .map_err(|error| error.to_string())?
+            .insert(
+                id,
+                Arc::new(ExternalHtmlPreview {
+                    source: ExternalHtmlPreviewSource::Memory {
+                        file_name,
+                        mime,
+                        bytes,
+                    },
+                    owner_label,
+                }),
+            );
         Ok(())
     }
 
@@ -103,29 +150,50 @@ impl ExternalHtmlPreviews {
             let decoded = percent_encoding::percent_decode_str(raw_path)
                 .decode_utf8()
                 .ok()?;
-            let path = scoped_asset(&preview.root, &decoded)?;
-            let file = std::fs::File::open(&path).ok()?;
-            let meta = file.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
-            let len = meta.len();
-            if len > MAX_HTML_PREVIEW_ASSET_BYTES {
-                return None;
-            }
-            let bytes = if method == Method::HEAD {
-                Vec::new()
-            } else {
-                let mut buf = Vec::with_capacity(len.min(1024 * 1024) as usize);
-                file.take(MAX_HTML_PREVIEW_ASSET_BYTES + 1)
-                    .read_to_end(&mut buf)
-                    .ok()?;
-                if buf.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
-                    return None;
+            let (mime, len, bytes) = match &preview.source {
+                ExternalHtmlPreviewSource::Directory(root) => {
+                    let path = scoped_asset(root, &decoded)?;
+                    let file = std::fs::File::open(&path).ok()?;
+                    let meta = file.metadata().ok()?;
+                    if !meta.is_file() {
+                        return None;
+                    }
+                    let len = meta.len();
+                    if len > MAX_HTML_PREVIEW_ASSET_BYTES {
+                        return None;
+                    }
+                    let bytes = if method == Method::HEAD {
+                        Vec::new()
+                    } else {
+                        let mut buf = Vec::with_capacity(len.min(1024 * 1024) as usize);
+                        file.take(MAX_HTML_PREVIEW_ASSET_BYTES + 1)
+                            .read_to_end(&mut buf)
+                            .ok()?;
+                        if buf.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
+                            return None;
+                        }
+                        buf
+                    };
+                    let mime = external_asset_type(&path)?;
+                    (mime, len, bytes)
                 }
-                buf
+                ExternalHtmlPreviewSource::Memory {
+                    file_name,
+                    mime,
+                    bytes: mem_bytes,
+                } => {
+                    if decoded != *file_name {
+                        return None;
+                    }
+                    let len = mem_bytes.len() as u64;
+                    let bytes = if method == Method::HEAD {
+                        Vec::new()
+                    } else {
+                        mem_bytes.as_ref().clone()
+                    };
+                    (*mime, len, bytes)
+                }
             };
-            let mime = external_asset_type(&path)?;
             #[cfg(target_os = "windows")]
             let local = format!("http://wasabi-ext.localhost/{id}/");
             #[cfg(not(target_os = "windows"))]
@@ -505,5 +573,64 @@ mod tests {
         assert_eq!(previews.serve(req(".env")).status(), 404);
         assert_eq!(previews.serve(req("secret.key")).status(), 404);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Feature: 外部プレビューのメモリ直接配信 (ADR-0035)
+    // Scenario: メモリ登録したHTMLおよびSVGをストレージを経由せず wasabi-ext: で配信し別パスは404にする
+    // Given: register_memory で HTML と SVG のバイト列を登録した ExternalHtmlPreviews
+    // When: 一致するファイル名と別ファイル名を serve で要求する
+    // Then: 一致するファイル名は 200・正しいContent-Type・CSP付きで返り、別ファイル名は404になる
+    #[test]
+    fn serves_in_memory_html_and_svg_without_disk_files() {
+        let previews = ExternalHtmlPreviews::default();
+        let html_id = "835b41d8-d3a4-40af-979c-e9feb50e9ee7";
+        let svg_id = "835b41d8-d3a4-40af-979c-e9feb50e9ee8";
+        previews
+            .register_memory(
+                html_id.into(),
+                "index.html".into(),
+                "text/html; charset=utf-8",
+                Arc::new(b"<!doctype html><p>mem</p>".to_vec()),
+                "main".into(),
+            )
+            .unwrap();
+        previews
+            .register_memory(
+                svg_id.into(),
+                "index.svg".into(),
+                "image/svg+xml",
+                Arc::new(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>".to_vec()),
+                "main".into(),
+            )
+            .unwrap();
+
+        let html_res = previews.serve(
+            Request::builder()
+                .uri(format!("/{html_id}/index.html"))
+                .body(Vec::new())
+                .unwrap(),
+        );
+        assert_eq!(html_res.status(), 200);
+        assert_eq!(html_res.headers().get("Content-Type").unwrap(), "text/html; charset=utf-8");
+        assert_eq!(html_res.body(), b"<!doctype html><p>mem</p>");
+        assert!(html_res.headers().contains_key("Content-Security-Policy"));
+
+        let missing_res = previews.serve(
+            Request::builder()
+                .uri(format!("/{html_id}/other.js"))
+                .body(Vec::new())
+                .unwrap(),
+        );
+        assert_eq!(missing_res.status(), 404);
+
+        let svg_res = previews.serve(
+            Request::builder()
+                .uri(format!("/{svg_id}/index.svg"))
+                .body(Vec::new())
+                .unwrap(),
+        );
+        assert_eq!(svg_res.status(), 200);
+        assert_eq!(svg_res.headers().get("Content-Type").unwrap(), "image/svg+xml");
+        assert_eq!(svg_res.body(), b"<svg xmlns='http://www.w3.org/2000/svg'></svg>");
     }
 }

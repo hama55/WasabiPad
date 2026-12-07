@@ -220,6 +220,94 @@ fn parse_changed_files(bytes: &[u8]) -> Result<Vec<GitChangedFile>, String> {
     Ok(files)
 }
 
+fn read_rev_blob_bytes(
+    dir: &Path,
+    rev: &str,
+    file: &str,
+    max_bytes: usize,
+) -> Result<Option<(Vec<u8>, bool)>, String> {
+    let (listed, _) = run(dir, &["ls-tree", "-z", rev, "--", file], MAX_OUTPUT)?;
+    if listed.is_empty() {
+        return Ok(None);
+    }
+    let record = String::from_utf8_lossy(&listed);
+    let mut parts = record.split_whitespace();
+    let _mode = parts.next();
+    let kind = parts.next();
+    let value = parts.next().ok_or("比較対象を読み込めません")?;
+    if kind != Some("blob") {
+        return Ok(None);
+    }
+    let blob_oid = oid(value)?;
+    Ok(Some(run(dir, &["cat-file", "blob", blob_oid], max_bytes)?))
+}
+
+fn read_rev_blob_or_too_large(
+    dir: &Path,
+    rev: &str,
+    file: &str,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Result<Vec<u8>, crate::diff_preview::TextDiffResult>, String> {
+    use crate::diff_preview::{DiffPreviewStatus, TextDiffResult, MAX_DIFF_FILE_BYTES};
+
+    match read_rev_blob_bytes(dir, rev, file, max_bytes)? {
+        Some((_, true)) => Ok(Err(TextDiffResult::error(
+            DiffPreviewStatus::TooLarge,
+            format!(
+                "{label}が上限 ({} MiB) を超えているため比較できません。",
+                MAX_DIFF_FILE_BYTES / (1024 * 1024)
+            ),
+        ))),
+        Some((bytes, false)) => Ok(Ok(bytes)),
+        None => Ok(Ok(Vec::new())),
+    }
+}
+
+pub fn read_git_text_diff(
+    path: &str,
+    commit: &str,
+    file: &str,
+    full_context: bool,
+) -> Result<crate::diff_preview::TextDiffResult, String> {
+    use crate::diff_preview::{diff_byte_slices, MAX_DIFF_FILE_BYTES};
+
+    let files = read_git_files(path, commit)?;
+    let selected = files
+        .iter()
+        .find(|item| item.path == file)
+        .ok_or("選択ファイルはこのコミットの変更に含まれません")?;
+    let dir = git_dir(path)?;
+    let max_bytes = MAX_DIFF_FILE_BYTES as usize;
+    let cmp = comparison(&dir, commit)?;
+    let parent_rev = (cmp.len() == 2 && cmp[0] != "--root").then(|| cmp[0].as_str());
+
+    let before = if let Some(parent) = parent_rev {
+        if selected.status == "A" {
+            Vec::new()
+        } else {
+            let old_file = selected.old_path.as_deref().unwrap_or(selected.path.as_str());
+            match read_rev_blob_or_too_large(&dir, parent, old_file, max_bytes, "変更前ファイル")? {
+                Ok(bytes) => bytes,
+                Err(too_large) => return Ok(too_large),
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let after = if selected.status == "D" {
+        Vec::new()
+    } else {
+        match read_rev_blob_or_too_large(&dir, commit, &selected.path, max_bytes, "変更後ファイル")? {
+            Ok(bytes) => bytes,
+            Err(too_large) => return Ok(too_large),
+        }
+    };
+
+    Ok(diff_byte_slices(&before, &after, full_context, MAX_DIFF_FILE_BYTES))
+}
+
 pub fn read_git_diff(path: &str, commit: &str, file: &str) -> Result<GitFileDiff, String> {
     let files = read_git_files(path, commit)?;
     let selected = files
@@ -520,6 +608,71 @@ fn paths_as_added(bytes: &[u8]) -> Result<Vec<GitChangedFile>, String> {
             })
         })
         .collect()
+}
+
+pub fn read_git_worktree_text_diff(
+    path: &str,
+    file: &str,
+    full_context: bool,
+) -> Result<crate::diff_preview::TextDiffResult, String> {
+    use crate::diff_preview::{diff_byte_slices, DiffPreviewStatus, TextDiffResult, MAX_DIFF_FILE_BYTES};
+
+    let ctx = WorktreeContext::new(path)?;
+    let (head, _) = resolve_head_and_branch(&ctx.dir, None)?;
+    let files = read_git_worktree_files_with_context(path, &ctx, head.as_deref())?;
+    let selected = files
+        .binary_search_by(|f| f.path.as_str().cmp(file))
+        .ok()
+        .map(|index| &files[index])
+        .ok_or("現在の未コミット変更に含まれません")?;
+    let max_bytes = MAX_DIFF_FILE_BYTES as usize;
+
+    let before = if let Some(head_oid) = head.as_deref() {
+        let old_file = selected.old_path.as_deref().unwrap_or(file);
+        match read_rev_blob_or_too_large(&ctx.dir, head_oid, old_file, max_bytes, "変更前ファイル")? {
+            Ok(bytes) => bytes,
+            Err(too_large) => return Ok(too_large),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let target = ctx.root.join(file);
+    let after = match std::fs::symlink_metadata(&target) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err.to_string()),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                std::fs::read_link(&target)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .as_bytes()
+                    .to_vec()
+            } else {
+                let real = target.canonicalize().map_err(|e| e.to_string())?;
+                let real_root = ctx.root.canonicalize().map_err(|e| e.to_string())?;
+                if !real.starts_with(&real_root) {
+                    return Err("作業フォルダ外のファイルは表示できません".into());
+                }
+                let opened = crate::fileio::open_shared(&real).map_err(|e| e.to_string())?;
+                match crate::fileio::read_locked_limit(&opened, MAX_DIFF_FILE_BYTES, "too large") {
+                    Ok(bytes) => bytes,
+                    Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => {
+                        return Ok(TextDiffResult::error(
+                            DiffPreviewStatus::TooLarge,
+                            format!(
+                                "変更後ファイルが上限 ({} MiB) を超えているため比較できません。",
+                                MAX_DIFF_FILE_BYTES / (1024 * 1024)
+                            ),
+                        ));
+                    }
+                    Err(err) => return Err(err.to_string()),
+                }
+            }
+        }
+    };
+
+    Ok(diff_byte_slices(&before, &after, full_context, MAX_DIFF_FILE_BYTES))
 }
 
 pub fn read_git_worktree_diff(path: &str, file: &str) -> Result<GitFileDiff, String> {

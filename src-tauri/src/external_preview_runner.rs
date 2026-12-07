@@ -17,9 +17,30 @@ const JOB_MARKER: &str = ".wasabipad-external-preview-job";
 const MAX_CAPTURED_STREAM_BYTES: usize = 64 * 1024;
 const STDOUT_CAPTURE_FILE: &str = ".wasabipad-stdout.log";
 const STDERR_CAPTURE_FILE: &str = ".wasabipad-stderr.log";
+pub(crate) const MEMORY_OUTPUT_PREFIX: &str = "wasabi-mem://";
+pub(crate) const MAX_MEMORY_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_MEMORY_CACHE_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn is_memory_output_path(path: &str) -> bool {
+    path.starts_with(MEMORY_OUTPUT_PREFIX)
+}
+
+pub(crate) fn memory_output_path(request_id: &str, format: ExternalPreviewFormat) -> String {
+    format!("{MEMORY_OUTPUT_PREFIX}{request_id}/index.{}", format.extension())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(rename_all = "lowercase")]
+#[ts(export)]
+pub enum ExternalPreviewOutputMode {
+    #[default]
+    File,
+    Memory,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +56,7 @@ pub struct ExternalPreviewConfigKey {
     pub executable: String,
     pub args: Vec<String>,
     pub output_format: ExternalPreviewFormat,
+    pub output_mode: ExternalPreviewOutputMode,
 }
 
 impl ExternalPreviewConfigKey {
@@ -42,11 +64,13 @@ impl ExternalPreviewConfigKey {
         executable: &str,
         args: &[String],
         output_format: ExternalPreviewFormat,
+        output_mode: ExternalPreviewOutputMode,
     ) -> Self {
         Self {
             executable: executable.trim().to_owned(),
             args: args.to_vec(),
             output_format,
+            output_mode,
         }
     }
 }
@@ -72,10 +96,18 @@ pub fn hash_input_file(path: &Path) -> Result<[u8; 32], String> {
 }
 
 impl ExternalPreviewFormat {
-    fn extension(self) -> &'static str {
+    pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Html => "html",
             Self::Svg => "svg",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn mime_type(self) -> &'static str {
+        match self {
+            Self::Html => "text/html; charset=utf-8",
+            Self::Svg => "image/svg+xml",
         }
     }
 }
@@ -101,6 +133,8 @@ pub struct ExternalPreviewResolveRequest {
     pub executable: String,
     pub args: Vec<String>,
     pub output_format: ExternalPreviewFormat,
+    #[serde(default)]
+    pub output_mode: ExternalPreviewOutputMode,
 }
 
 #[allow(dead_code)]
@@ -215,6 +249,8 @@ pub struct ExternalPreviewRequest {
     pub executable: String,
     pub args: Vec<String>,
     pub output_format: ExternalPreviewFormat,
+    #[serde(default)]
+    pub output_mode: ExternalPreviewOutputMode,
     pub request_id: String,
     pub work_root: Option<String>,
 }
@@ -420,6 +456,10 @@ impl ExternalPreviewOperations {
 
     #[allow(dead_code)]
     pub(crate) fn cleanup_retired_output(&self, output_path: &Path) -> Result<(), String> {
+        let raw = output_path.to_string_lossy();
+        if is_memory_output_path(&raw) {
+            return Ok(());
+        }
         let canonical_target = fs::canonicalize(output_path).ok();
         let is_session_retained = {
             let jobs = self
@@ -441,6 +481,15 @@ impl ExternalPreviewOperations {
 
     #[allow(dead_code)]
     pub(crate) fn discard_output(&self, output_path: &Path) -> Result<(), String> {
+        let raw = output_path.to_string_lossy();
+        if is_memory_output_path(&raw) {
+            let mut jobs = self
+                .jobs
+                .lock()
+                .map_err(|_| "External preview job registry is unavailable.".to_owned())?;
+            jobs.memory_outputs.remove(raw.as_ref());
+            return Ok(());
+        }
         let canonical_target = fs::canonicalize(output_path).ok();
         {
             let mut jobs = self
@@ -481,6 +530,7 @@ impl ExternalPreviewOperations {
                     collected.push((session.output_path, session.work_root));
                 }
             }
+            jobs.memory_outputs.clear();
             jobs.latest_by_input.clear();
             jobs.cancelled_before_start.clear();
             (runtimes, collected)
@@ -523,9 +573,34 @@ impl ExternalPreviewOperations {
         executable: &str,
         args: &[String],
         output_format: ExternalPreviewFormat,
+        output_mode: ExternalPreviewOutputMode,
     ) -> Result<Option<PathBuf>, String> {
         let canonical_input = validate_input_path(input_path)?;
         let key = input_key(&canonical_input);
+        let requested_config = ExternalPreviewConfigKey::normalized(
+            executable,
+            args,
+            output_format,
+            output_mode,
+        );
+        if output_mode == ExternalPreviewOutputMode::Memory {
+            let current_sha256 = hash_input_file(&canonical_input)?;
+            let mut jobs = self
+                .jobs
+                .lock()
+                .map_err(|_| "External preview job registry is unavailable.".to_owned())?;
+            jobs.memory_access_seq = jobs.memory_access_seq.wrapping_add(1);
+            let seq = jobs.memory_access_seq;
+            if let Some(entry) = jobs.memory_outputs.values_mut().find(|entry| {
+                entry.input_key == key
+                    && entry.config == requested_config
+                    && entry.input_sha256 == current_sha256
+            }) {
+                entry.last_used = seq;
+                return Ok(Some(PathBuf::from(&entry.output_path)));
+            }
+            return Ok(None);
+        }
         let candidate = {
             let jobs = self
                 .jobs
@@ -536,7 +611,6 @@ impl ExternalPreviewOperations {
         let Some(entry) = candidate else {
             return Ok(None);
         };
-        let requested_config = ExternalPreviewConfigKey::normalized(executable, args, output_format);
         if entry.config != requested_config {
             return Ok(None);
         }
@@ -576,6 +650,7 @@ impl ExternalPreviewOperations {
         executable: &str,
         args: &[String],
         output_format: ExternalPreviewFormat,
+        output_mode: ExternalPreviewOutputMode,
     ) -> Result<Option<ExternalPreviewResolved>, String> {
         if let Some(path) = saved_output(input_path, output_format)? {
             return Ok(Some(ExternalPreviewResolved {
@@ -591,13 +666,32 @@ impl ExternalPreviewOperations {
                     .into_owned(),
             }));
         }
-        if let Some(path) = self.lookup_session_output(input_path, executable, args, output_format)? {
+        if let Some(path) = self.lookup_session_output(
+            input_path,
+            executable,
+            args,
+            output_format,
+            output_mode,
+        )? {
             return Ok(Some(ExternalPreviewResolved {
                 kind: ExternalPreviewSourceKind::Temporary,
                 output_path: path.to_string_lossy().into_owned(),
             }));
         }
         Ok(None)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn get_memory_output(
+        &self,
+        virtual_path: &str,
+    ) -> Option<(ExternalPreviewFormat, Arc<Vec<u8>>)> {
+        let mut jobs = self.jobs.lock().ok()?;
+        jobs.memory_access_seq = jobs.memory_access_seq.wrapping_add(1);
+        let seq = jobs.memory_access_seq;
+        let entry = jobs.memory_outputs.get_mut(virtual_path)?;
+        entry.last_used = seq;
+        Some((entry.format, entry.bytes.clone()))
     }
 
     #[allow(dead_code)]
@@ -614,36 +708,58 @@ impl ExternalPreviewOperations {
             .parent()
             .ok_or_else(|| "External preview input has no parent directory".to_owned())?;
         let canonical_parent = canonical_directory(parent, "external preview parent directory")?;
-        let canonical_source = fs::canonicalize(source_output_path)
-            .map_err(|error| format!("保存元の外部プレビューが見つかりません: {error}"))?;
-
-        let (managed_output, _work_root) = {
+        let expected_name = format!("index.{}", output_format.extension());
+        let raw_source = source_output_path.to_string_lossy();
+        let memory_bytes = if is_memory_output_path(&raw_source) {
             let jobs = self
                 .jobs
                 .lock()
                 .map_err(|_| "External preview job registry is unavailable.".to_owned())?;
-            jobs.completed
-                .values()
-                .find(|completed| {
-                    completed.input_key == key
-                        && (completed.output_path == source_output_path
-                            || completed.canonical_output_path == canonical_source)
-                })
-                .map(|completed| (completed.output_path.clone(), completed.work_root.clone()))
-                .ok_or_else(|| "保存対象の一時外部プレビューが見つかりません".to_owned())?
+            let entry = jobs
+                .memory_outputs
+                .get(raw_source.as_ref())
+                .filter(|entry| entry.input_key == key)
+                .ok_or_else(|| "保存対象の一時外部プレビューが見つかりません".to_owned())?;
+            if entry.format != output_format {
+                return Err("保存対象の出力形式が一致しません".to_owned());
+            }
+            Some(entry.bytes.clone())
+        } else {
+            None
         };
 
-        let expected_name = format!("index.{}", output_format.extension());
-        if managed_output.file_name().and_then(|n| n.to_str()) != Some(expected_name.as_str()) {
-            return Err("保存対象の出力形式が一致しません".to_owned());
-        }
-        let source_job_dir = managed_output
-            .parent()
-            .ok_or_else(|| "保存元のジョブフォルダが見つかりません".to_owned())?;
-        let canonical_source_dir =
-            canonical_directory(source_job_dir, "external preview job directory")?;
-        validate_output_tree(source_job_dir, &canonical_source_dir, &AtomicBool::new(false))?;
-        let _ = verify_output(&managed_output, &canonical_source_dir)?;
+        let canonical_source_dir = if memory_bytes.is_none() {
+            let canonical_source = fs::canonicalize(source_output_path)
+                .map_err(|error| format!("保存元の外部プレビューが見つかりません: {error}"))?;
+            let (managed_output, _work_root) = {
+                let jobs = self
+                    .jobs
+                    .lock()
+                    .map_err(|_| "External preview job registry is unavailable.".to_owned())?;
+                jobs.completed
+                    .values()
+                    .find(|completed| {
+                        completed.input_key == key
+                            && (completed.output_path == source_output_path
+                                || completed.canonical_output_path == canonical_source)
+                    })
+                    .map(|completed| (completed.output_path.clone(), completed.work_root.clone()))
+                    .ok_or_else(|| "保存対象の一時外部プレビューが見つかりません".to_owned())?
+            };
+
+            if managed_output.file_name().and_then(|n| n.to_str()) != Some(expected_name.as_str()) {
+                return Err("保存対象の出力形式が一致しません".to_owned());
+            }
+            let source_job_dir = managed_output
+                .parent()
+                .ok_or_else(|| "保存元のジョブフォルダが見つかりません".to_owned())?;
+            let dir = canonical_directory(source_job_dir, "external preview job directory")?;
+            validate_output_tree(source_job_dir, &dir, &AtomicBool::new(false))?;
+            let _ = verify_output(&managed_output, &dir)?;
+            Some(dir)
+        } else {
+            None
+        };
 
         let target_dir = saved_preview_dir(input_path)
             .ok_or_else(|| "保存先フォルダ名を決定できませんでした".to_owned())?;
@@ -680,7 +796,12 @@ impl ExternalPreviewOperations {
             path: staging_dir.clone(),
             keep: false,
         };
-        copy_output_tree(&canonical_source_dir, &staging_dir)?;
+        if let Some(bytes) = memory_bytes {
+            fs::write(staging_dir.join(&expected_name), bytes.as_ref())
+                .map_err(|error| format!("保存済み外部プレビューの書き出しに失敗しました: {error}"))?;
+        } else if let Some(ref source_dir) = canonical_source_dir {
+            copy_output_tree(source_dir, &staging_dir)?;
+        }
         let canonical_staging =
             canonical_directory(&staging_dir, "external preview staging directory")?;
         validate_output_tree_with_marker(
@@ -813,6 +934,7 @@ impl ExternalPreviewOperations {
                             &config.executable,
                             &config.args,
                             config.output_format,
+                            config.output_mode,
                         );
                         jobs.session_outputs.insert(
                             input_key,
@@ -848,6 +970,103 @@ impl ExternalPreviewOperations {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn finish_memory_session_success(
+        &self,
+        request_id: &str,
+        cancelled: &Arc<AtomicBool>,
+        output_format: ExternalPreviewFormat,
+        bytes: Arc<Vec<u8>>,
+        session_record: Option<([u8; 32], ExternalPreviewConfigKey)>,
+        protected_displayed_output: Option<&str>,
+    ) -> Result<String, String> {
+        let virtual_path = memory_output_path(request_id, output_format);
+        let mut jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| "External preview job registry is unavailable.".to_owned())?;
+        if !jobs
+            .active
+            .get(request_id)
+            .is_some_and(|active| Arc::ptr_eq(&active.cancelled, cancelled))
+        {
+            return Err("External preview generation was cancelled or superseded".to_owned());
+        }
+        let active = jobs
+            .active
+            .remove(request_id)
+            .expect("active job was checked");
+        let current = jobs
+            .latest_by_input
+            .get(&active.input_key)
+            .is_some_and(|id| id == request_id);
+        if cancelled.load(Ordering::Acquire) || !current {
+            if current {
+                jobs.latest_by_input.remove(&active.input_key);
+            }
+            return Err(if cancelled.load(Ordering::Acquire) {
+                "External preview cancelled".to_owned()
+            } else {
+                "External preview generation was superseded".to_owned()
+            });
+        }
+        let input_key = active.input_key;
+        // 同じ入力ファイルの古いメモリ生成物を削除（現在表示中のものは保護）
+        jobs.memory_outputs.retain(|path, entry| {
+            entry.input_key != input_key
+                || protected_displayed_output.is_some_and(|p| p == path)
+        });
+        jobs.memory_access_seq = jobs.memory_access_seq.wrapping_add(1);
+        let seq = jobs.memory_access_seq;
+        let (input_sha256, config) = session_record.unwrap_or_else(|| {
+            (
+                [0u8; 32],
+                ExternalPreviewConfigKey::normalized(
+                    "",
+                    &[],
+                    output_format,
+                    ExternalPreviewOutputMode::Memory,
+                ),
+            )
+        });
+        jobs.memory_outputs.insert(
+            virtual_path.clone(),
+            MemoryOutputEntry {
+                input_key,
+                input_sha256,
+                config,
+                format: output_format,
+                output_path: virtual_path.clone(),
+                bytes,
+                last_used: seq,
+            },
+        );
+        // 合計メモリ保持上限 (128 MiB) を超えた場合、現在表示中・新規生成以外を古い順に解放
+        loop {
+            let total_bytes: usize = jobs
+                .memory_outputs
+                .values()
+                .map(|entry| entry.bytes.len())
+                .sum();
+            if total_bytes <= MAX_MEMORY_CACHE_TOTAL_BYTES {
+                break;
+            }
+            let oldest_key = jobs
+                .memory_outputs
+                .iter()
+                .filter(|(path, _)| {
+                    path.as_str() != virtual_path.as_str()
+                        && protected_displayed_output != Some(path.as_str())
+                })
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(path, _)| path.clone());
+            let Some(evict_key) = oldest_key else {
+                break;
+            };
+            jobs.memory_outputs.remove(&evict_key);
+        }
+        Ok(virtual_path)
     }
 
     pub(crate) fn release_output(&self, output_path: &Path) {
@@ -907,6 +1126,19 @@ struct JobRegistry {
     latest_by_input: HashMap<String, String>,
     completed: HashMap<String, CompletedJob>,
     session_outputs: HashMap<String, SessionOutput>,
+    memory_outputs: HashMap<String, MemoryOutputEntry>,
+    memory_access_seq: u64,
+}
+
+#[derive(Clone)]
+struct MemoryOutputEntry {
+    input_key: String,
+    input_sha256: [u8; 32],
+    config: ExternalPreviewConfigKey,
+    format: ExternalPreviewFormat,
+    output_path: String,
+    bytes: Arc<Vec<u8>>,
+    last_used: u64,
 }
 
 #[derive(Default)]
@@ -1168,6 +1400,235 @@ pub fn run_external_preview_with_timeout(
         timeout,
         None,
     )
+}
+
+#[allow(dead_code)]
+pub(crate) fn run_external_preview_in_memory_with_limit(
+    executable: &Path,
+    args: &[String],
+    input_path: &Path,
+    cancelled: &AtomicBool,
+    max_output_bytes: usize,
+) -> Result<Arc<Vec<u8>>, String> {
+    run_external_preview_in_memory_internal(
+        executable,
+        args,
+        input_path,
+        cancelled,
+        DEFAULT_EXECUTION_TIMEOUT,
+        None,
+        max_output_bytes,
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn run_external_preview_in_memory_with_runtime(
+    executable: &Path,
+    args: &[String],
+    input_path: &Path,
+    cancelled: &AtomicBool,
+    runtime: Option<&Arc<Mutex<ActiveRuntime>>>,
+) -> Result<Arc<Vec<u8>>, String> {
+    run_external_preview_in_memory_internal(
+        executable,
+        args,
+        input_path,
+        cancelled,
+        DEFAULT_EXECUTION_TIMEOUT,
+        runtime,
+        MAX_MEMORY_OUTPUT_BYTES,
+    )
+}
+
+fn read_bounded_stderr<R: Read>(mut reader: R) -> CapturedStream {
+    let mut ring = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 8192];
+    let mut read_error = None;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                ring.extend_from_slice(&buf[..n]);
+                if ring.len() > MAX_CAPTURED_STREAM_BYTES {
+                    let excess = ring.len() - MAX_CAPTURED_STREAM_BYTES;
+                    ring.drain(..excess);
+                    truncated = true;
+                }
+            }
+            Err(error) => {
+                read_error = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    CapturedStream {
+        bytes: ring,
+        truncated,
+        error: read_error,
+    }
+}
+
+fn run_external_preview_in_memory_internal(
+    executable: &Path,
+    args: &[String],
+    input_path: &Path,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+    runtime: Option<&Arc<Mutex<ActiveRuntime>>>,
+    max_output_bytes: usize,
+) -> Result<Arc<Vec<u8>>, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("External preview cancelled".to_owned());
+    }
+    validate_executable(executable)?;
+    if !args.iter().any(|arg| arg.contains("{file}")) {
+        return Err("External preview arguments must include {file}".to_owned());
+    }
+    if args.iter().any(|arg| arg.contains("{output}")) {
+        return Err("メモリ出力方式の外部プレビュー引数に {output} は指定できません".to_owned());
+    }
+    let input_path = validate_input_path(input_path)?;
+    let working_dir = input_path
+        .parent()
+        .ok_or_else(|| "External preview input has no parent directory".to_owned())?;
+    let empty_output = PathBuf::new();
+    let resolved_args = args
+        .iter()
+        .map(|arg| replace_template(arg, &input_path, &empty_output))
+        .collect::<Vec<_>>();
+
+    let mut command = Command::new(executable);
+    command
+        .args(resolved_args)
+        .current_dir(working_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    if cancelled.load(Ordering::Acquire) {
+        return Err("External preview cancelled".to_owned());
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start external preview: {error}"))?;
+    let _pid_guard = ChildPidGuard::new(runtime, child.id());
+
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Could not capture external preview stdout pipe".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Could not capture external preview stderr pipe".to_owned())?;
+
+    let stdout_exceeded = Arc::new(AtomicBool::new(false));
+    let stdout_exceeded_reader = stdout_exceeded.clone();
+    let stdout_handle = thread::spawn(move || -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        let mut reader = stdout_pipe.take((max_output_bytes as u64).saturating_add(1));
+        reader
+            .read_to_end(&mut out)
+            .map_err(|error| format!("Could not read external preview stdout: {error}"))?;
+        if out.len() > max_output_bytes {
+            stdout_exceeded_reader.store(true, Ordering::Release);
+            out.clear();
+        }
+        Ok(out)
+    });
+    let stderr_handle = thread::spawn(move || read_bounded_stderr(stderr_pipe));
+
+    let started_at = Instant::now();
+    let status = loop {
+        if cancelled.load(Ordering::Acquire) {
+            let message = stop_child(&mut child, "External preview cancelled".to_owned());
+            let _ = stdout_handle.join();
+            let stderr = stderr_handle.join().ok();
+            return Err(external_preview_error_with_output(message, (None, stderr)));
+        }
+        if stdout_exceeded.load(Ordering::Acquire) {
+            let message = stop_child(
+                &mut child,
+                format!(
+                    "外部プレビューの出力が上限 ({} MiB) を超えました",
+                    (max_output_bytes / (1024 * 1024)).max(1)
+                ),
+            );
+            let _ = stdout_handle.join();
+            let stderr = stderr_handle.join().ok();
+            return Err(external_preview_error_with_output(message, (None, stderr)));
+        }
+        if started_at.elapsed() >= timeout {
+            let message = stop_child(
+                &mut child,
+                format!(
+                    "External preview timed out after {} seconds",
+                    timeout.as_secs().max(1)
+                ),
+            );
+            let _ = stdout_handle.join();
+            let stderr = stderr_handle.join().ok();
+            return Err(external_preview_error_with_output(message, (None, stderr)));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(POLL_INTERVAL),
+            Err(error) => {
+                let message = stop_child(
+                    &mut child,
+                    format!("Could not wait for external preview: {error}"),
+                );
+                let _ = stdout_handle.join();
+                let stderr = stderr_handle.join().ok();
+                return Err(external_preview_error_with_output(message, (None, stderr)));
+            }
+        }
+    };
+    drop(_pid_guard);
+
+    let stdout_result = stdout_handle
+        .join()
+        .map_err(|_| "External preview stdout reader panicked".to_owned())?;
+    let stderr_captured = stderr_handle.join().ok();
+
+    if cancelled.load(Ordering::Acquire) {
+        return Err("External preview cancelled".to_owned());
+    }
+    if stdout_exceeded.load(Ordering::Acquire) {
+        return Err(external_preview_error_with_output(
+            format!(
+                "外部プレビューの出力が上限 ({} MiB) を超えました",
+                (max_output_bytes / (1024 * 1024)).max(1)
+            ),
+            (None, stderr_captured),
+        ));
+    }
+    if !status.success() {
+        return Err(external_preview_error_with_output(
+            format!("External preview exited with {status}"),
+            (None, stderr_captured),
+        ));
+    }
+    let bytes = stdout_result.map_err(|error| {
+        external_preview_error_with_output(error, (None, stderr_captured.as_ref().map(|s| CapturedStream {
+            bytes: s.bytes.clone(),
+            truncated: s.truncated,
+            error: s.error.clone(),
+        })))
+    })?;
+    if bytes.is_empty() {
+        return Err(external_preview_error_with_output(
+            "外部プレビューが標準出力へ結果を出力しませんでした。".to_owned(),
+            (None, stderr_captured),
+        ));
+    }
+    Ok(Arc::new(bytes))
 }
 
 #[allow(dead_code)]

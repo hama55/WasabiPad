@@ -1,6 +1,7 @@
 // WasabiPad コア: UI非依存の文書モデルと編集エンジン。
 // buffer/hugebuf/fileio が mmap+overlay の省メモリ文書を、undo が編集履歴を、
 // doc が Tauri/GUI から叩く高レベルAPI(可視行取得・編集・検索・保存)を提供する。
+mod address_path;
 mod archive;
 mod archive_port;
 mod atomic_file;
@@ -35,6 +36,7 @@ mod workspace_search;
 mod xlstext;
 mod ziptext;
 
+pub use address_path::{resolve_address_bar_path, strip_surrounding_quotes};
 pub use atomic_file::atomic_write;
 pub use binary_preview::{
     probe_file_binary, read_file_binary_chunk, search_bytes_binary, search_file_binary,
@@ -43,8 +45,8 @@ pub use binary_preview::{
 };
 pub use bookmarks::{load as load_bookmarks, save as save_bookmarks, Node as BookmarkNode};
 pub use diff_preview::{
-    compute_text_diff, diff_document_with_file, DiffHunk, DiffLineKind, DiffPreviewStatus, DiffRow,
-    TextDiffResult, MAX_DIFF_FILE_BYTES,
+    compute_text_diff, diff_byte_slices, diff_document_with_file, DiffHunk, DiffLineKind,
+    DiffPreviewStatus, DiffRow, TextDiffResult, MAX_DIFF_FILE_BYTES,
 };
 pub use doc::{
     ArchiveAssetReadPlan, Doc, DocInfo, EditManyItem, EditManyResult, EditResult, ExternalCheck,
@@ -63,7 +65,11 @@ pub use fileio::{is_load_cancelled, Encoding, EncodingId, Eol, LOAD_CANCELLED_ER
 pub use filename::{next_available_path, validate_windows_file_name};
 pub use folder::{tree_metadata, TreeMetadata};
 pub use link::{resolve_workspace_entry_path, resolve_workspace_path_string};
-pub use git_preview::{resolve_git_worktree_file, read_git_worktree_files, read_git_worktree_diff, read_git_branches, read_git_history, read_git_files, read_git_diff, GitBranch, GitCommit, GitHistory, GitChangedFile, GitFileDiff};
+pub use git_preview::{
+    read_git_branches, read_git_diff, read_git_files, read_git_history, read_git_text_diff,
+    read_git_worktree_diff, read_git_worktree_files, read_git_worktree_text_diff,
+    resolve_git_worktree_file, GitBranch, GitChangedFile, GitCommit, GitFileDiff, GitHistory,
+};
 pub use office_preview::{
     office_kind_for_extension, office_kind_for_path, parse_office_document, ExcelCell,
     ExcelMergeRange, ExcelRow, ExcelSheetMeta, ExcelSheetVisibility, OfficeBlock, OfficeContent,

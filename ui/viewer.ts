@@ -18,10 +18,10 @@ import {
   releaseOfficeSession,
   readGitHistory,
   readGitFiles,
-  readGitDiff,
+  readGitTextDiff,
   readGitBranches,
   readGitWorktreeFiles,
-  readGitWorktreeDiff,
+  readGitWorktreeTextDiff,
   takeViewerPayload,
   readDiagramAsset,
   readArchiveAsset,
@@ -119,6 +119,7 @@ import {
   commitTrustedExternalHtmlPreview,
   createTrustedExternalHtmlPreview,
   externalOutputFormatOf,
+  isMemoryExternalOutputPath,
   resolveExternalOutputSource,
 } from "./viewer-external-output";
 import { createSqlitePreviewController, type SqlitePreviewController } from "./viewer-sqlite";
@@ -1395,7 +1396,24 @@ async function renderExternalOutput(
           postToParent, externalSourceNavigationController.signal);
       }
     } else {
-      const source = resolveExternalOutputSource(outputPath);
+      let memoryPreviewId: string | undefined;
+      if (isMemoryExternalOutputPath(outputPath)) {
+        const id = window.crypto.randomUUID();
+        await registerExternalHtmlPreview(id, outputPath);
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          void releaseExternalHtmlPreview(id).catch((error) =>
+            console.warn("外部メモリSVGプレビューを解放できませんでした", error));
+        };
+        pendingExternalHtmlRelease = release;
+        if (generation !== renderGeneration || renderSignal.aborted) {
+          return false;
+        }
+        memoryPreviewId = id;
+      }
+      const source = resolveExternalOutputSource(outputPath, memoryPreviewId);
       const preview = createImagePreview(basename(outputPath));
       wrapper = preview.wrapper;
       dispose = bindImagePan(preview.image, content);
@@ -1416,7 +1434,8 @@ async function renderExternalOutput(
       }
       wrapper.classList.remove("viewer-pending");
       content.replaceChildren(wrapper);
-      replaceActiveScopedPreviews(null, null);
+      replaceActiveScopedPreviews(pendingExternalHtmlRelease, null);
+      if (pendingExternalHtmlRelease) adoptedExternalHtmlRelease = true;
       disposeImagePan = dispose;
     }
     currentRows = [];
@@ -1612,8 +1631,8 @@ async function renderGit(text: string, state: ViewerRenderState): Promise<boolea
     const input = JSON.parse(text);
     if (typeof input.token !== "string") throw new Error("Git履歴の表示データが不正です");
     controller = createGitPreviewController(content, summary, state.sourcePath, {
-      history: readGitHistory, files: readGitFiles, diff: readGitDiff,
-      branches: readGitBranches, worktreeFiles: readGitWorktreeFiles, worktreeDiff: readGitWorktreeDiff,
+      history: readGitHistory, files: readGitFiles, diff: readGitTextDiff,
+      branches: readGitBranches, worktreeFiles: readGitWorktreeFiles, worktreeDiff: readGitWorktreeTextDiff,
       getRatio: () => getSetting("gitPreviewRatio"),
       saveRatio: ratio => setSetting("gitPreviewRatio", ratio),
     });

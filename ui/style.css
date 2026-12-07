@@ -803,11 +803,38 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
   max-width: 360px;
 }
 
-.settings-standard-preview-grid {
+.settings-standard-preview-table {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-  gap: 6px 12px;
+  gap: 4px;
   padding-top: 4px;
+}
+
+.settings-standard-preview-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) 72px 88px;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.settings-standard-preview-header {
+  font-size: 12px;
+  color: var(--fg-dim);
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-standard-preview-header > span:nth-child(n+2),
+.settings-standard-preview-check {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  cursor: pointer;
+}
+
+.settings-standard-preview-na {
+  color: var(--fg-dim);
+  cursor: default;
 }
 
 .settings-checkbox-item {

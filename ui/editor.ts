@@ -18,7 +18,7 @@ import { MENU_ICON } from "./menu-icons";
 import { MENU_LABELS } from "./menu-labels";
 import { REGISTERED_COMMAND_LABELS } from "./registered-command-model";
 import { createOpenAsMenu } from "./open-as-menu";
-import { isStandardPreviewEnabled, viewerFormatForPath } from "./viewer-formats";
+import { isStandardPreviewAutoOpenEnabled, viewerFormatForPath } from "./viewer-formats";
 import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
 import { EditorMutationController } from "./editor-mutation";
 import { LiveViewers } from "./live-viewers";
@@ -2134,7 +2134,7 @@ export class VirtualEditor {
     if (generation !== this.documentGeneration || this.readOnly) return;
     await this.insertText(`<img src="${src}" alt="貼り付け画像"${widthAttribute}>\n`);
     if (generation !== this.documentGeneration) return;
-    if (!this.liveViewers.has("markdown") && isStandardPreviewEnabled("markdown", getSetting("enabledStandardPreviews"))) {
+    if (!this.liveViewers.has("markdown") && isStandardPreviewAutoOpenEnabled("markdown", getSetting("enabledStandardPreviews"), getSetting("autoOpenStandardPreviews"))) {
       await this.openTextViewer("markdown");
     }
   }
@@ -2214,7 +2214,7 @@ export class VirtualEditor {
           try {
             await this.renderAfterEdit();
             if (generation !== this.documentGeneration) return;
-            if (!this.liveViewers.has("markdown") && isStandardPreviewEnabled("markdown", getSetting("enabledStandardPreviews"))) {
+            if (!this.liveViewers.has("markdown") && isStandardPreviewAutoOpenEnabled("markdown", getSetting("enabledStandardPreviews"), getSetting("autoOpenStandardPreviews"))) {
               await this.openTextViewer("markdown");
             }
           } catch (error) { await this.reportActionError("図は反映しましたが、プレビューを更新できませんでした", error); }

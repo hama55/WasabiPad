@@ -1,15 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  AUTO_OPEN_STANDARD_PREVIEW_FORMATS,
   createViewerFormatHandlers,
   canRenderViewerFormat,
+  DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS,
   DEFAULT_ENABLED_STANDARD_PREVIEWS,
   isAssetViewerFormat,
   isSqliteCandidatePath,
+  isStandardPreviewAutoOpenEnabled,
   isViewerFormat,
   resolvePreviewToggleTarget,
   resolveSqlitePreviewAction,
   sourcePathForViewer,
   STANDARD_PREVIEW_FORMATS,
+  supportsAutoOpenStandardPreview,
   viewerFormatForAutomaticPreview,
   viewerFormatForPreviewToggle,
   viewerFormatForPath,
@@ -275,5 +279,29 @@ describe("Feature: viewer formats", () => {
     });
     expect(viewerFormatSpec("binary").title).toBe("Binary");
     expect(viewerFormatSpec("git").title).toBe("Git History");
+  });
+
+  // Feature: 標準プレビューの自動表示ON/OFF判定
+  // Scenario: 自動表示OFFにした種別は自動プレビュー対象から外れ、使用OFF時は自動表示も無効になる
+  // Given: markdown と binary と git の自動表示を OFF にした設定
+  // When: 自動プレビュー判定と isStandardPreviewAutoOpenEnabled を呼ぶ
+  // Then: diffは対象外、markdown/binary/gitは自動表示不可、手動トグル対象は維持される
+  it("Scenario: 標準プレビューの自動表示設定に従って自動起動可否を判定する", () => {
+    expect(AUTO_OPEN_STANDARD_PREVIEW_FORMATS).toHaveLength(10);
+    expect(supportsAutoOpenStandardPreview("git")).toBe(true);
+    expect(supportsAutoOpenStandardPreview("diff")).toBe(false);
+
+    const autoOpen = {
+      ...DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS,
+      markdown: false,
+      binary: false,
+      git: false,
+    };
+    expect(viewerFormatForAutomaticPreview("readme.md", DEFAULT_ENABLED_STANDARD_PREVIEWS, false, autoOpen)).toBeNull();
+    expect(viewerFormatForAutomaticPreview("dump.bin", DEFAULT_ENABLED_STANDARD_PREVIEWS, true, autoOpen)).toBeNull();
+    expect(viewerFormatForAutomaticPreview("doc.pdf", DEFAULT_ENABLED_STANDARD_PREVIEWS, false, autoOpen)).toBe("pdf");
+    expect(resolvePreviewToggleTarget("readme.md", DEFAULT_ENABLED_STANDARD_PREVIEWS, false).format).toBe("markdown");
+    expect(isStandardPreviewAutoOpenEnabled("git", DEFAULT_ENABLED_STANDARD_PREVIEWS, autoOpen)).toBe(false);
+    expect(isStandardPreviewAutoOpenEnabled("pdf", { ...DEFAULT_ENABLED_STANDARD_PREVIEWS, pdf: false }, DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS)).toBe(false);
   });
 });
