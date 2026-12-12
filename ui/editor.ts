@@ -111,6 +111,7 @@ export class VirtualEditor {
   private static readonly LARGE_PREVIEW_LINES = 2_000;
   private replacementSelection: { start: Pos; end: Pos; backwards: boolean } | null = null;
   private pendingRevealCaret = false;
+  private previewFocused = false;
   private previewImmediateDepth = 0;
   private nextPreviewScrollMode: PreviewScrollMode | null = null;
   private gutter: HTMLElement;
@@ -385,7 +386,9 @@ export class VirtualEditor {
       this.imeBlurTimer = undefined;
       this.imeBlurPending = false;
       if (this.composing || this.input.value) this.finishComposition();
-      this.caretEl.classList.remove("on");
+      const showInactive = this.previewFocused && this.dragCaret === null;
+      this.caretEl.classList.toggle("on", showInactive);
+      this.caretEl.classList.toggle("is-inactive", showInactive);
       this.secondaryCaretEls.forEach((caret) => caret.classList.remove("on"));
     });
     this.input.addEventListener("focus", () => this.render());
@@ -556,6 +559,24 @@ export class VirtualEditor {
       void this.selectAll();
     }
     this.schedule();
+  }
+
+  setPreviewFocused(focused: boolean) {
+    if (this.previewFocused === focused) return;
+    this.previewFocused = focused;
+    this.render();
+  }
+
+  private isEditorFocused(): boolean {
+    return document.activeElement === this.input;
+  }
+
+  private shouldShowCaret(): boolean {
+    return (this.isEditorFocused() || this.previewFocused) && this.dragCaret === null;
+  }
+
+  private isInactiveCaret(): boolean {
+    return !this.isEditorFocused() && this.previewFocused;
   }
 
   setReadOnly(on: boolean) {
@@ -1431,7 +1452,8 @@ export class VirtualEditor {
       this.placeSecondaryCarets();
       return;
     }
-    this.caretEl.classList.toggle("on", document.activeElement === this.input && this.dragCaret === null);
+    this.caretEl.classList.toggle("on", this.shouldShowCaret());
+    this.caretEl.classList.toggle("is-inactive", this.isInactiveCaret());
     const x = point?.x ?? (lineEl ? this.colToX(lineEl, s, this.sel.caret.col) : this.paddingLeft);
     this.caretEl.style.top = `${caretY}px`;
     this.caretEl.style.left = `${x}px`;
@@ -1806,11 +1828,12 @@ export class VirtualEditor {
   }
 
   private syncCaretVisibility() {
-    const carets = [this.caretEl, ...this.secondaryCaretEls.slice(0, this.sel.secondary.length)];
-    carets.forEach((caret) => caret.classList.remove("on"));
-    if (document.activeElement === this.input && this.dragCaret === null) {
-      carets.forEach((caret) => caret.classList.add("on"));
-    }
+    this.caretEl.classList.toggle("on", this.shouldShowCaret());
+    this.caretEl.classList.toggle("is-inactive", this.isInactiveCaret());
+    const showSecondary = this.isEditorFocused() && this.dragCaret === null;
+    this.secondaryCaretEls.slice(0, this.sel.secondary.length).forEach((caret) => {
+      caret.classList.toggle("on", showSecondary);
+    });
   }
 
   private async addCaretVert(delta: -1 | 1) {

@@ -563,6 +563,7 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
 }
 .ve-drag-caret { background: var(--accent); }
 .ve-caret.on { display: block; }
+.ve-caret.is-inactive { opacity: 0.45; }
 .ve-input {
   position: absolute; z-index: 3;
   width: 4px; height: var(--line-h); padding: 0; margin: 0; border: 0;

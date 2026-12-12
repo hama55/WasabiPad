@@ -505,6 +505,7 @@ const inlinePreviewPorts = {
     runBackground("編集を反映できませんでした", () => editor.executePreviewCommand(command)),
   onMarkdownSave: (saveAs) =>
     runBackground("保存できませんでした", () => saveCurrentDocument(saveAs)),
+  onFocusChange: (focused) => editor.setPreviewFocused(focused),
   onFontFamilyChange: (family) => editor.setFont(family, getSetting("fontSize"), "family"),
   onSelectionChange: (selection) =>
     runBackground("エディタの位置を同期できませんでした", () =>

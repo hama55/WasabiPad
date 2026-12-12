@@ -3723,6 +3723,38 @@ describe("Feature: VirtualEditor", () => {
     expect(doc.text()).toBe("# Title!\n- [x] task");
     focusSentinel.remove();
   });
+
+  // Feature: プレビューフォーカス中のエディタ側非アクティブキャレット同期表示
+  // Scenario: プレビューにフォーカスがある間はエディタ側にも同じ位置へ非アクティブキャレットを表示し、フォーカス解除で隠す
+  // Given: エディタにフォーカスがなく、プレビューがフォーカスされている
+  // When: applyPreviewSelection で位置同期し、その後 setPreviewFocused(false) を呼ぶ
+  // Then: プレビューフォーカス中は .ve-caret.on.is-inactive が表示され、フォーカス解除後は .on が外れる
+  it("Scenario: プレビューフォーカス中はエディタ側にも非アクティブキャレットを表示する", async () => {
+    const { editor, host } = mount("# Title\nhello", undefined, {
+      openViewer: vi.fn(async () => "preview"),
+    });
+    editor.open(2, false);
+    await settle();
+    await editor.openTextViewer("markdown");
+
+    const focusSentinel = document.createElement("button");
+    document.body.append(focusSentinel);
+    focusSentinel.focus();
+
+    editor.setPreviewFocused(true);
+    await editor.applyPreviewSelection({
+      start: { line: 1, col: 3 },
+      end: { line: 1, col: 3 },
+    });
+
+    const caret = host.querySelector<HTMLElement>(".ve-caret")!;
+    expect(caret.classList.contains("on")).toBe(true);
+    expect(caret.classList.contains("is-inactive")).toBe(true);
+
+    editor.setPreviewFocused(false);
+    expect(caret.classList.contains("on")).toBe(false);
+    focusSentinel.remove();
+  });
 });
 
 // Feature: 外部プレビューから元ソースへのキャレット移動

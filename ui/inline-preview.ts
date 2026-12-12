@@ -72,6 +72,7 @@ export interface InlinePreviewPorts {
   onMarkdownLink?: (href: string, newTab: boolean) => void | Promise<void>;
   onExternalOutputReleased?: (path: string) => void | Promise<void>;
   onExternalPreference?: (key: string, value: boolean | undefined, isCurrent: () => boolean) => Promise<boolean | null>;
+  onFocusChange?: (focused: boolean) => void;
   onError?: (error: unknown) => void | Promise<void>;
 }
 
@@ -736,6 +737,7 @@ export class InlinePreview {
     if (this.previewFocused === focused) return;
     this.previewFocused = focused;
     this.notifyPort(() => setInlinePreviewFocus(focused));
+    this.notifyPort(() => this.ports.onFocusChange?.(focused));
   }
 
   private createPayload(
