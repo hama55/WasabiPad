@@ -2821,6 +2821,73 @@ describe("Feature: VirtualEditor", () => {
     expect(doc.calls.filter((call) => call.startsWith("edit"))).toEqual([]);
   });
 
+  // Feature: 全て検索パネルの複数選択による「選択のみ」置換
+  // Scenario: パネル選択があるときは本文選択より優先して「選択のみ」で一括置換し1回のUndoで戻す
+  // Given: "foo foo foo foo" の本文で1つ目を本文選択し、全て検索パネルで2・4件目をCtrl+クリックで選択する
+  // When: 置換欄に "bar" を入力して「選択のみ」をクリックし、続けて Ctrl+Z を押す
+  // Then: パネル選択の2・4件目のみが1回のeditManyで置換され、パネル選択は全解除され、Ctrl+Z 1回で元に戻る
+  it("Scenario: パネル複数選択を本文選択より優先して「選択のみ」で一括置換し1回のUndoで戻せる", async () => {
+    const { editor, doc, host, press } = mount("foo foo foo foo");
+    editor.open(1, false);
+    await settle();
+    await editor.selectRange(0, 0, 3);
+
+    editor.openSearch();
+    const findInput = host.querySelector<HTMLInputElement>(".ve-find-in")!;
+    findInput.value = "foo";
+    findInput.dispatchEvent(new Event("input"));
+    await settle();
+
+    host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(4));
+
+    const rows = [...document.querySelectorAll<HTMLButtonElement>(".editor-search-result")];
+    rows[1].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    rows[3].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+
+    const replaceButton = host.querySelector<HTMLButtonElement>(".ve-rep-selection")!;
+    expect(replaceButton.disabled).toBe(false);
+    host.querySelector<HTMLInputElement>(".ve-rep-in")!.value = "bar";
+    replaceButton.click();
+
+    await vi.waitFor(() => expect(doc.text()).toBe("foo bar foo bar"));
+    expect(doc.calls.filter((call) => call.startsWith("editMany"))).toEqual(["editMany(2)"]);
+    await vi.waitFor(() => expect(document.querySelector<HTMLElement>(".editor-search-results-selection")!.hidden).toBe(true));
+
+    press("z", { ctrlKey: true });
+    await vi.waitFor(() => expect(doc.text()).toBe("foo foo foo foo"));
+  });
+
+  // Feature: 全て検索パネルの複数選択による「選択のみ」置換
+  // Scenario: 閲覧専用文書ではパネルで複数選択しても「選択のみ」が無効で置換しない
+  // Given: 閲覧専用文書で全て検索パネルから2件選択している
+  // When: 置換欄に入力し「選択のみ」ボタンを確認する
+  // Then: ボタンは無効のままで編集は発生しない
+  it("Scenario: 閲覧専用文書ではパネル複数選択しても選択のみを無効にする", async () => {
+    const { editor, doc, host } = mount("foo foo");
+    editor.open(1, true);
+    await settle();
+
+    editor.openSearch();
+    const findInput = host.querySelector<HTMLInputElement>(".ve-find-in")!;
+    findInput.value = "foo";
+    findInput.dispatchEvent(new Event("input"));
+    await settle();
+
+    host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(2));
+
+    const rows = [...document.querySelectorAll<HTMLButtonElement>(".editor-search-result")];
+    rows[0].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    rows[1].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+
+    const replaceButton = host.querySelector<HTMLButtonElement>(".ve-rep-selection")!;
+    expect(replaceButton.disabled).toBe(true);
+    replaceButton.click();
+    await settle();
+    expect(doc.text()).toBe("foo foo");
+  });
+
   // Scenario: 可視範囲の強調検索が一度だけ失敗する
   // Given: 初回のfindAllInRangeが失敗し、次回はneedleの一致を返す
   // When: 同じ検索語・表示範囲のままスクロールして再描画する
@@ -3609,6 +3676,52 @@ describe("Feature: VirtualEditor", () => {
     expect(scroll.scrollTop).toBe(360);
     expect(scroll.scrollLeft).toBeGreaterThan(0);
     rect.mockRestore();
+  });
+
+  // Feature: インラインMarkdownプレビュー直接編集（全画面非表示時の裏エディタ同期）
+  // Scenario: 全画面表示でeditorhostが非表示（0x0）でもプレビューからの選択・編集・Undo・チェックボックス切替が動作する
+  // Given: Markdown文書を開き、scroll要素が clientHeight=0, clientWidth=0 の非表示状態
+  // When: applyPreviewSelection、insertText、enter、undo、redo、toggleTask を順に実行する
+  // Then: フォーカスを奪わず生Markdownが更新され、topLineFも末尾へ暴走しない
+  it("Scenario: 全画面非表示中でもプレビューからの編集・Undo・チェックボックス切替が動作する", async () => {
+    const updateViewer = vi.fn(async () => true);
+    const { editor, doc, host } = mount("# Title\n- [ ] task", undefined, {
+      openViewer: vi.fn(async () => "preview"),
+      updateViewer,
+    });
+    const scroll = host.querySelector<HTMLElement>(".ve-scroll")!;
+    Object.defineProperties(scroll, {
+      clientHeight: { configurable: true, value: 0 },
+      clientWidth: { configurable: true, value: 0 },
+    });
+    editor.open(2, false);
+    editor.setExternalFilePath("C:\\work\\memo.md", true);
+    await settle();
+    await editor.openTextViewer("markdown");
+
+    const focusSentinel = document.createElement("button");
+    document.body.append(focusSentinel);
+    focusSentinel.focus();
+
+    await editor.applyPreviewSelection({
+      start: { line: 0, col: 7 },
+      end: { line: 0, col: 7 },
+    });
+    expect(document.activeElement).toBe(focusSentinel);
+
+    await editor.executePreviewCommand({ kind: "insertText", text: "!" });
+    expect(doc.text()).toBe("# Title!\n- [ ] task");
+    expect(editor.captureViewState().topLine).toBe(0);
+
+    await editor.executePreviewCommand({ kind: "undo" });
+    expect(doc.text()).toBe("# Title\n- [ ] task");
+
+    await editor.executePreviewCommand({ kind: "redo" });
+    expect(doc.text()).toBe("# Title!\n- [ ] task");
+
+    await editor.executePreviewCommand({ kind: "toggleTask", line: 1, col: 3, checked: true });
+    expect(doc.text()).toBe("# Title!\n- [x] task");
+    focusSentinel.remove();
   });
 });
 

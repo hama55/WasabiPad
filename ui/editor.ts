@@ -45,8 +45,10 @@ import {
   wordBounds,
 } from "./editor-math";
 import type { EditorViewState } from "./editor-view-state";
-import { selectedLineRange } from "./editor-edit-plan";
+import { planMatchReplaceEdits, selectedLineRange } from "./editor-edit-plan";
 import { transformTrackedRange } from "./viewer-range";
+import type { PreviewEditCommand, PreviewScrollMode } from "./inline-preview-protocol";
+import type { ViewerSelectionWithCaret } from "./viewer-selection";
 import type { SearchHighlightQuery } from "./workspace-search-options";
 import { readDiagramSvg, writeDiagramSvg, validateStandaloneSvg, type Diagram } from "./diagram";
 import { imageDataUrl } from "./diagram-assets";
@@ -91,7 +93,12 @@ export interface EditorPorts {
     externalOutputPath?: string | null,
     isCurrentRequest?: () => boolean,
   ) => Promise<string | null>;
-  updateViewer: (label: string, text: string, selection: api.ViewerSelection | null) => Promise<boolean>;
+  updateViewer: (
+    label: string,
+    text: string,
+    selection: api.ViewerSelection | null,
+    scrollMode?: PreviewScrollMode,
+  ) => Promise<boolean>;
   closeViewer: (label: string) => Promise<void>;
   saveImage?: (bytes: number[], mimeType: string) => Promise<string>;
   prepareDiagram?: () => Promise<DiagramAssetSession | null>;
@@ -100,7 +107,12 @@ export interface EditorPorts {
 // 全ファイル共通の仮想スクロールエディタ。文書は backend(mmap/overlay)が所有し、
 // ここは可視スライスの描画と入力の中継のみを行う (全文を持たない)。
 export class VirtualEditor {
+  private static readonly LARGE_PREVIEW_BYTES = 100_000;
+  private static readonly LARGE_PREVIEW_LINES = 2_000;
   private replacementSelection: { start: Pos; end: Pos; backwards: boolean } | null = null;
+  private pendingRevealCaret = false;
+  private previewImmediateDepth = 0;
+  private nextPreviewScrollMode: PreviewScrollMode | null = null;
   private gutter: HTMLElement;
   private scroll: HTMLElement;
   private hScroll: HTMLElement;
@@ -219,6 +231,7 @@ export class VirtualEditor {
       cancelPendingOpen: () => ports.cancelPendingViewerOpen?.() ?? Promise.resolve(),
       updateViewer: ports.updateViewer,
       closeViewer: ports.closeViewer,
+      shouldDebounceRefresh: () => this.shouldDebouncePreviewRefresh(),
       wholeRange: async () => {
         const last = this.lineCount - 1;
         return { start: { line: 0, col: 0 }, end: { line: last, col: await this.lineCache.lineLength(last) } };
@@ -306,6 +319,7 @@ export class VirtualEditor {
         this.lastFindMatch = { ...match, ...query };
         this.focus();
       },
+      onSelectionChange: () => this.syncSelectionReplaceAvailability(),
     });
     this.findBar = new FindBar(
       this.host,
@@ -331,6 +345,12 @@ export class VirtualEditor {
       },
       () => this.cancelActiveDocFind(),
       (open) => this.onSearchVisibilityChange?.(open),
+      (query) => {
+        if (this.isHuge) {
+          this.setFindHighlightQuery(query.pat, query.matchCase, query.useRegex, query.wholeWord);
+          this.findResults.refresh(query, 350);
+        }
+      },
     );
 
     this.scroll.addEventListener("scroll", () => {
@@ -412,6 +432,10 @@ export class VirtualEditor {
       if (this.wrap) this.setWrapAnchor(nextTopLine, nextTopLine === topLine ? intraLinePx : 0);
       else this.setTopLine(nextTopLine);
       if (this.pendingCenterLine !== null) this.centerLine(this.pendingCenterLine);
+      else if (this.pendingRevealCaret) {
+        this.pendingRevealCaret = false;
+        this.ensureVisible();
+      }
       this.syncImeAnchorAfterLayout();
       this.schedule();
     }).observe(this.scroll);
@@ -536,7 +560,7 @@ export class VirtualEditor {
 
   setReadOnly(on: boolean) {
     this.readOnly = on;
-    this.findBar.setSelectionAvailable(!this.readOnly && this.replacementSelection !== null);
+    this.syncSelectionReplaceAvailability();
   }
 
   setExternalFilePath(
@@ -634,6 +658,7 @@ export class VirtualEditor {
 
   goTo(line: number, col: number) {
     const pos = { line: Math.max(0, Math.min(this.lineCount - 1, line)), col: Math.max(0, col) };
+    this.nextPreviewScrollMode = "center";
     this.moveTo(pos, false);
     this.centerLine(pos.line);
     this.render();
@@ -658,6 +683,167 @@ export class VirtualEditor {
       await this.goToPreview({ start, end }, { focus: false, absolute: true, select: request.end_offset !== undefined, isCurrent: current });
       return current() ? null : "元の文書が変更されています。プレビューを更新してください。";
     };
+  }
+
+  private shouldDebouncePreviewRefresh(): boolean {
+    return this.isHuge
+      || this.docByteLen > VirtualEditor.LARGE_PREVIEW_BYTES
+      || this.lineCount > VirtualEditor.LARGE_PREVIEW_LINES;
+  }
+
+  async applyPreviewSelection(selection: ViewerSelectionWithCaret): Promise<void> {
+    const generation = this.documentGeneration;
+    const rawStart = this.liveViewers.positionInDocument(selection.start);
+    const rawEnd = this.liveViewers.positionInDocument(selection.end);
+    const rawCaret = selection.caret ? this.liveViewers.positionInDocument(selection.caret) : rawEnd;
+    const clampPos = async (pos: Pos): Promise<Pos | null> => {
+      const line = Math.max(0, Math.min(this.lineCount - 1, pos.line));
+      const text = await this.lineCache.line(line);
+      if (generation !== this.documentGeneration) return null;
+      return { line, col: Math.max(0, Math.min(charLen(text), pos.col)) };
+    };
+    const start = await clampPos(rawStart);
+    const end = await clampPos(rawEnd);
+    const caret = await clampPos(rawCaret);
+    if (!start || !end || !caret || generation !== this.documentGeneration) return;
+    const backwards = cmp(caret, start) === 0 && cmp(start, end) !== 0;
+    this.sel.anchor = backwards ? end : start;
+    this.sel.caret = backwards ? start : end;
+    this.sel.secondary = [];
+    this.sel.block = null;
+    this.sel.goalX = null;
+    this.sel.multiCaretX = null;
+    if (this.hasUsableViewport()) {
+      this.ensureVisible();
+      this.render();
+    } else {
+      this.pendingRevealCaret = true;
+    }
+    this.nextPreviewScrollMode = "none";
+    this.previewImmediateDepth++;
+    try {
+      this.notifyCursor();
+    } finally {
+      this.previewImmediateDepth--;
+    }
+  }
+
+  async executePreviewCommand(command: PreviewEditCommand): Promise<void> {
+    if (this.busy) return;
+    this.previewImmediateDepth++;
+    try {
+      switch (command.kind) {
+        case "insertText":
+          await this.insertText(command.text);
+          return;
+        case "pasteText":
+          await this.insertText(normalizeClipboardText(command.text));
+          return;
+        case "pasteImage":
+          await this.insertImage(command.bytes, command.mimeType);
+          return;
+        case "pasteFromClipboard":
+          await this.paste();
+          return;
+        case "backspace":
+          await this.backspace();
+          return;
+        case "delete":
+          await this.deleteForward();
+          return;
+        case "enter":
+          await this.insertNewlineWithIndent();
+          return;
+        case "tab":
+          if (command.shift) await this.unindentSelection();
+          else await this.indentSelection();
+          return;
+        case "undo":
+          await this.doUndo(false);
+          return;
+        case "redo":
+          await this.doUndo(true);
+          return;
+        case "copy":
+          await this.copy(false);
+          return;
+        case "cut":
+          await this.copy(true);
+          return;
+        case "selectAll": {
+          const range = this.liveViewers.previewRange();
+          if (range) {
+            this.sel.anchor = { ...range.start };
+            this.moveTo({ ...range.end }, true, false, false, true, false);
+          } else {
+            await this.selectAll();
+          }
+          return;
+        }
+        case "move": {
+          const ext = command.extend === true;
+          switch (command.direction) {
+            case "left":
+              if (command.word) await this.wordMove(-1, ext);
+              else await this.horiz(-1, ext);
+              return;
+            case "right":
+              if (command.word) await this.wordMove(1, ext);
+              else await this.horiz(1, ext);
+              return;
+            case "up":
+              await this.vert(-1, ext);
+              return;
+            case "down":
+              await this.vert(1, ext);
+              return;
+            case "pageUp":
+              await this.vert(-Math.max(1, this.pageRows()), ext);
+              return;
+            case "pageDown":
+              await this.vert(Math.max(1, this.pageRows()), ext);
+              return;
+            case "lineStart":
+              await this.home(ext);
+              return;
+            case "lineEnd":
+              await this.end(ext);
+              return;
+            case "docStart":
+              this.moveTo({ line: 0, col: 0 }, ext);
+              return;
+            case "docEnd":
+              await this.gotoEnd(ext);
+              return;
+          }
+          return;
+        }
+        case "toggleTask": {
+          if (this.readOnly) return;
+          await this.mutation.enqueue(async (isCurrent) => {
+            if (!isCurrent() || this.readOnly) return;
+            const target = this.liveViewers.positionInDocument({ line: command.line, col: command.col });
+            const lineText = await this.lineCache.line(target.line);
+            if (!isCurrent()) return;
+            const chars = [...lineText];
+            if (target.col <= 0 || target.col >= chars.length) return;
+            if (chars[target.col - 1] !== "[" || chars[target.col + 1] !== "]") return;
+            const nextChar = command.checked ? "x" : " ";
+            if (chars[target.col] === nextChar) return;
+            const start = { line: target.line, col: target.col };
+            const end = { line: target.line, col: target.col + 1 };
+            const caretAfter = { line: target.line, col: Math.min(chars.length, target.col + 3) };
+            const result = await this.doc.edit(start, end, caretAfter, nextChar, false);
+            if (!isCurrent()) return;
+            this.applyResult(result, target.line, [{ start, end, text: nextChar }]);
+            await this.renderAfterEdit();
+          }, undefined);
+          return;
+        }
+      }
+    } finally {
+      this.previewImmediateDepth--;
+    }
   }
 
   async goToPreview(selection: api.ViewerSelection, options: { focus?: boolean; absolute?: boolean; select?: boolean; isCurrent?: () => boolean } = {}) {
@@ -685,6 +871,7 @@ export class VirtualEditor {
       }
     }
     this.render();
+    this.nextPreviewScrollMode = "center";
     this.notifyCursor();
     if (options.focus !== false) this.focus();
   }
@@ -884,6 +1071,7 @@ export class VirtualEditor {
   }
 
   private selectAndCenter(start: Pos, end: Pos, updateReplacementSelection = true) {
+    this.nextPreviewScrollMode = "center";
     this.sel.anchor = start;
     this.moveTo(end, true, false, false, updateReplacementSelection);
     // moveTo() の描画後に横方向の可視性を確定し、行高を反映した中央配置を
@@ -1568,6 +1756,18 @@ export class VirtualEditor {
     }
   }
 
+  private hasPanelSelection(): boolean {
+    return this.findResults.showing && this.findResults.selectionCount > 0;
+  }
+
+  private canReplaceSelection(): boolean {
+    return !this.readOnly && (this.hasPanelSelection() || this.replacementSelection !== null);
+  }
+
+  private syncSelectionReplaceAvailability() {
+    this.findBar.setSelectionAvailable(this.canReplaceSelection());
+  }
+
   // ---- カーソル移動 ----
   private notifyCursor(updateReplacementSelection = true) {
     const [start, end] = this.sel.norm();
@@ -1576,8 +1776,18 @@ export class VirtualEditor {
         ? { start: { ...start }, end: { ...end }, backwards: cmp(this.sel.anchor, this.sel.caret) > 0 }
         : null;
     }
-    this.findBar.setSelectionAvailable(!this.readOnly && this.replacementSelection !== null);
-    this.liveViewers.setSelection({ start, end }, this.sel.caret);
+    this.syncSelectionReplaceAvailability();
+    const scrollMode = this.nextPreviewScrollMode ?? "nearest";
+    this.nextPreviewScrollMode = null;
+    if (this.previewImmediateDepth > 0 || scrollMode !== "nearest") {
+      this.liveViewers.setSelection(
+        { start, end },
+        this.sel.caret,
+        { immediate: this.previewImmediateDepth > 0, scrollMode },
+      );
+    } else {
+      this.liveViewers.setSelection({ start, end }, this.sel.caret);
+    }
     this.onCursor(this.sel.caret.line + 1, this.sel.caret.col + 1);
   }
 
@@ -1640,6 +1850,10 @@ export class VirtualEditor {
   }
 
   private ensureVisible() {
+    if (!this.hasUsableViewport()) {
+      this.pendingRevealCaret = true;
+      return;
+    }
     if (this.wrap) {
       const lineEl = this.lineElem(this.sel.caret.line);
       if (!lineEl) {
@@ -1836,26 +2050,32 @@ export class VirtualEditor {
   // ---- 編集 (backend へ委譲・順序保証) ----
   private applyResult(r: api.EditResult, fromLine: number, edits: api.EditManyItem[] = []) {
     this.contentRevision += 1;
+    const usableViewport = this.hasUsableViewport();
     const oldScrollTop = this.scroll.scrollTop;
     const oldTopLine = this.wrap || this.metrics.scaleMode ? this.topLineF : this.pxToLine(oldScrollTop);
     const oldIntraLinePx = this.wrapIntraLinePx;
     const oldMaxScroll = Math.max(0, this.metrics.scrollHeight - this.scroll.clientHeight);
-    const wasAtBottom = this.wrap || this.metrics.scaleMode
+    const wasAtBottom = usableViewport && (this.wrap || this.metrics.scaleMode
       ? oldTopLine >= this.maxTopLine()
-      : oldScrollTop >= oldMaxScroll;
+      : oldScrollTop >= oldMaxScroll);
     const oldLineCount = this.lineCount;
     this.lineCount = Math.max(1, r.line_count);
     this.resetWrapHeights();
     this.updateMetrics();
-    // 行数変更前後の座標系を混在させない。末尾表示中は新しい末尾へ追従し、
-    // それ以外は同じ先頭行を維持する。
-    const nextTopLine = wasAtBottom ? this.maxTopLine() : oldTopLine;
-    if (this.wrap) this.setWrapAnchor(nextTopLine, nextTopLine === oldTopLine ? oldIntraLinePx : 0);
-    else if (this.metrics.scaleMode || wasAtBottom) this.setTopLine(nextTopLine);
-    else {
-      // 通常モードでは行途中のスクロール位置を編集前のまま保持する。
-      this.scroll.scrollTop = Math.min(oldScrollTop, Math.max(0, this.metrics.scrollHeight - this.scroll.clientHeight));
-      this.topLineF = this.pxToLine(this.scroll.scrollTop);
+    if (!usableViewport) {
+      this.topLineF = Math.min(oldTopLine, Math.max(0, this.lineCount - 1));
+      this.pendingRevealCaret = true;
+    } else {
+      // 行数変更前後の座標系を混在させない。末尾表示中は新しい末尾へ追従し、
+      // それ以外は同じ先頭行を維持する。
+      const nextTopLine = wasAtBottom ? this.maxTopLine() : oldTopLine;
+      if (this.wrap) this.setWrapAnchor(nextTopLine, nextTopLine === oldTopLine ? oldIntraLinePx : 0);
+      else if (this.metrics.scaleMode || wasAtBottom) this.setTopLine(nextTopLine);
+      else {
+        // 通常モードでは行途中のスクロール位置を編集前のまま保持する。
+        this.scroll.scrollTop = Math.min(oldScrollTop, Math.max(0, this.metrics.scrollHeight - this.scroll.clientHeight));
+        this.topLineF = this.pxToLine(this.scroll.scrollTop);
+      }
     }
     const cached = oldLineCount === this.lineCount
       && edits.length === 1
@@ -1872,12 +2092,24 @@ export class VirtualEditor {
     this.sel.block = null;
     this.sel.goalX = null;
     this.onDocChange(this.lineCount, edits);
-    this.liveViewers.scheduleRefresh();
+    if (this.previewImmediateDepth > 0) {
+      this.liveViewers.scheduleRefresh({ immediate: true, scrollMode: "nearest" });
+    } else {
+      this.liveViewers.scheduleRefresh();
+    }
   }
 
   private async renderAfterEdit() {
     const generation = this.documentGeneration;
     const revision = this.contentRevision;
+    if (!this.hasUsableViewport()) {
+      const chunk = LineCache.chunkOf(this.sel.caret.line);
+      await this.lineCache.fetch(chunk);
+      if (generation !== this.documentGeneration || revision !== this.contentRevision) return;
+      this.pendingRevealCaret = true;
+      this.notifyCursor();
+      return;
+    }
     const previousScrollLeft = this.scroll.scrollLeft;
     const visibleRows = Math.ceil(this.scroll.clientHeight / this.metrics.lineHeight) + OVERSCAN;
     const topLine = this.metrics.scaleMode ? Math.round(this.topLineF) : this.pxToLine(this.scroll.scrollTop);
@@ -1982,6 +2214,7 @@ export class VirtualEditor {
       || format === "git"
       || format === "office"
       || (format === "binary" && !binaryMemorySource)
+      || (format === "diff" && (this.isHuge || this.docByteLen > MAX_TEXT_IN_RANGE_BYTES))
     ) {
       const opened = isCurrentRequest
         ? await this.openViewer(format, "", null, sqliteHeaderChecked, undefined, isCurrentRequest)
@@ -3020,7 +3253,9 @@ export class VirtualEditor {
   }
 
   private async doReplaceSelection(pat: string, rep: string, matchCase: boolean, useRegex = false, wholeWord = false): Promise<number> {
-    if (this.readOnly || this.busy || !this.replacementSelection) return 0;
+    if (this.readOnly || this.busy) return 0;
+    const usePanel = this.hasPanelSelection();
+    if (!usePanel && !this.replacementSelection) return 0;
     const p = useRegex ? pat : unescapePattern(pat);
     if (!p) return 0;
     const r = unescapePattern(rep);
@@ -3028,10 +3263,47 @@ export class VirtualEditor {
 
     return this.mutation.enqueue(async (isCurrent) => {
       if (!isCurrent() || this.readOnly || this.busy) return 0;
+      const maxSelectionReplaceMatches = 50_000;
+      if (this.hasPanelSelection()) {
+        const panelQuery = this.findResults.currentQuery;
+        if (
+          !panelQuery
+          || panelQuery.pat !== p
+          || panelQuery.matchCase !== matchCase
+          || panelQuery.useRegex !== useRegex
+          || panelQuery.wholeWord !== wholeWord
+        ) {
+          return 0;
+        }
+        const selectedMatches = this.findResults.selectedMatches();
+        if (selectedMatches.length > maxSelectionReplaceMatches) {
+          await this.onError(
+            "選択範囲の置換を実行できませんでした",
+            "選択範囲内の一致件数が上限（50,000件）を超えています。すべて置換を使用してください",
+          );
+          return 0;
+        }
+        const edits = planMatchReplaceEdits(selectedMatches, r);
+        if (edits.length === 0) return 0;
+        this.busy = true;
+        try {
+          const primaryIndex = edits.length - 1;
+          const result = await this.doc.editMany(edits, this.sel.caret, primaryIndex);
+          if (!isCurrent()) return 0;
+          this.findResults.clearSelection();
+          this.applyResult({ caret: result.carets[primaryIndex] ?? this.sel.caret, line_count: result.line_count }, edits[0].start.line, edits);
+          this.ensureVisible();
+          this.render();
+          this.notifyCursor();
+          return edits.length;
+        } finally {
+          this.busy = false;
+        }
+      }
+      if (usePanel || !selection) return 0;
       const { start, end, backwards } = selection;
       this.busy = true;
       try {
-        const maxSelectionReplaceMatches = 50_000;
         const matches = await this.doc.findAllInRange(
           p,
           start.line,
@@ -3049,9 +3321,10 @@ export class VirtualEditor {
           );
           return 0;
         }
-        const edits = matches
-          .filter(match => cmp(match.start, start) >= 0 && cmp(match.end, end) <= 0)
-          .map(({ start, end }) => ({ start, end, text: r }));
+        const edits = planMatchReplaceEdits(
+          matches.filter(match => cmp(match.start, start) >= 0 && cmp(match.end, end) <= 0),
+          r,
+        );
         if (edits.length === 0) return 0;
         const primaryIndex = edits.length - 1;
         const result = await this.doc.editMany(edits, this.sel.caret, primaryIndex);

@@ -891,39 +891,61 @@ export class Sidebar {
     }
   }
 
-  // 新規作成/リネーム後、相対パスからそのファイル行を再選択する (無ければ何もしない)。
+  private async ensureParentFoldersExpanded(relPath: string, request: number): Promise<boolean> {
+    const parts = relPath.split("/");
+    for (let depth = 1; depth < parts.length; depth++) {
+      if (request !== this.selectionRequest) return false;
+      const parent = parts.slice(0, depth).join("/");
+      const row = this.rows.find((candidate) => candidate.kind === "dir" && candidate.relPath === parent);
+      if (!row) return false;
+      if (!row.childrenLoaded) await this.expandFolderRow(row, request);
+      else if (!row.expanded) {
+        if (request !== this.selectionRequest) return false;
+        row.expanded = true;
+        this.treeStructureGeneration++;
+        this.render();
+      }
+    }
+    return request === this.selectionRequest;
+  }
+
+  // 新規作成/リネーム/複製後、相対パスから対象ファイル行を再選択する (無ければ何もしない)。
   // タブ復帰時は深い階層がまだ展開されていないため、必要な親だけ非同期で開く。
   async selectByRelPath(relPath: string) {
+    return this.selectByRelPaths([relPath]);
+  }
+
+  async selectByRelPaths(relPaths: readonly string[]) {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const relPath of relPaths) {
+      if (!relPath || seen.has(relPath)) continue;
+      seen.add(relPath);
+      unique.push(relPath);
+    }
+    if (!unique.length) return;
     this.renamingRelPath = null;
     const request = ++this.selectionRequest;
     if (this.panel.showing) {
-      this.sel = relPath;
-      this.selected = new Set([relPath]);
-      this.selectionAnchor = relPath;
+      this.sel = unique[0];
+      this.selected = new Set(unique);
+      this.selectionAnchor = unique[unique.length - 1];
       return;
     }
     this.activeTreeOps++;
     try {
-      const parts = relPath.split("/");
-      for (let depth = 1; depth < parts.length; depth++) {
-        if (request !== this.selectionRequest) return;
-        const parent = parts.slice(0, depth).join("/");
-        const row = this.rows.find((candidate) => candidate.kind === "dir" && candidate.relPath === parent);
-        if (!row) return;
-        if (!row.childrenLoaded) await this.expandFolderRow(row, request);
-        else if (!row.expanded) {
+      for (const relPath of unique) {
+        if (!await this.ensureParentFoldersExpanded(relPath, request)) {
           if (request !== this.selectionRequest) return;
-          row.expanded = true;
-          this.treeStructureGeneration++;
-          this.render();
         }
       }
       if (request !== this.selectionRequest) return;
-      const row = this.rows.find((candidate) => candidate.kind !== "dir" && candidate.relPath === relPath);
-      if (!row) return;
-      this.sel = row.relPath;
-      this.selected = new Set([row.relPath]);
-      this.selectionAnchor = row.relPath;
+      const targetSet = new Set(unique);
+      const matched = this.rows.filter((candidate) => candidate.kind !== "dir" && targetSet.has(candidate.relPath));
+      if (!matched.length) return;
+      this.sel = matched[0].relPath;
+      this.selected = new Set(matched.map((row) => row.relPath));
+      this.selectionAnchor = matched[matched.length - 1].relPath;
       this.render();
     } finally {
       this.activeTreeOps--;
@@ -1386,6 +1408,12 @@ export class Sidebar {
       .map((row) => ({ relPath: row.relPath, isDir: row.kind === "dir" }));
   }
 
+  private contextMenuTargets(): ContextTarget[] {
+    return this.rows
+      .filter((row) => this.selected.has(row.relPath))
+      .map((row) => ({ relPath: row.relPath, isDir: row.kind === "dir" || row.kind === "archiveDir" }));
+  }
+
   private dragSources(row: Row): string[] {
     const candidates = this.selected.has(row.relPath)
       ? this.selectedTargets()
@@ -1798,7 +1826,7 @@ export class Sidebar {
             e.clientX,
             e.clientY,
             { relPath: r.relPath, isDir: r.kind === "dir" },
-            this.selectedTargets(),
+            this.contextMenuTargets(),
           );
         });
       }

@@ -31,6 +31,7 @@ import {
   releaseExternalHtmlPreview,
   registerPdfPreview,
   releasePdfPreview,
+  type TextDiffResult,
   type ViewerFormat,
   type ViewerPayload,
   type ViewerSelection,
@@ -69,8 +70,11 @@ import {
   applyMarkdownHeadingUnderlinesMessage,
   applyMarkdownHeadingUnderlinesToRoot,
   handleMarkdownLinkClick,
+  markdownPositionFromPoint,
+  renderMarkdownOverlay,
   scrollMarkdownFragment,
-  scrollMarkdownCaret,
+  scrollMarkdownOverlayCaret,
+  type MarkdownOverlayCaretRect,
 } from "./viewer-markdown";
 import { scrollViewerCaret, scrollViewerCell } from "./viewer-scroll";
 import {
@@ -86,6 +90,8 @@ import { openViewerDelimiterDialog } from "./viewer-delimiter-dialog";
 import {
   INLINE_PREVIEW_MESSAGES,
   type ExternalPreviewHeaderSourceKind,
+  type PreviewEditCommand,
+  type PreviewScrollMode,
   type PreviewStatus,
 } from "./inline-preview-protocol";
 import { isViewerPayload } from "./viewer-payload";
@@ -287,6 +293,20 @@ let csvColumnWidths: number[] = [];
 let editableCsv = false;
 let csvEditToken: number | undefined;
 let selectedCsvCell: HTMLTableCellElement | null = null;
+let editableMarkdown = false;
+let markdownEditToken: number | undefined;
+let markdownComposing = false;
+let markdownOverlayEl: HTMLDivElement | null = null;
+let markdownCaretRect: MarkdownOverlayCaretRect | null = null;
+let markdownFocused = false;
+let markdownDragging = false;
+const markdownInput = document.createElement("textarea");
+markdownInput.className = "viewer-markdown-input";
+markdownInput.spellcheck = false;
+markdownInput.setAttribute("autocapitalize", "off");
+markdownInput.setAttribute("aria-label", "Markdown編集入力");
+markdownInput.hidden = true;
+content.parentElement?.append(markdownInput);
 
 function selectCsvCell(cell: HTMLTableCellElement | null) {
   selectedCsvCell?.classList.remove("viewer-csv-cell-active");
@@ -321,6 +341,9 @@ interface ViewerRenderState {
   archiveEntry: string | null;
   externalOutputPath: string | null;
   dynamicHtml: boolean;
+  diffTargetPath?: string | null;
+  diffDocError?: TextDiffResult | null;
+  scrollMode?: PreviewScrollMode;
 }
 
 function archiveFormatExtension(extension: string | null, archiveEntry: string | null): boolean {
@@ -346,6 +369,9 @@ function viewerRenderStateOf(
   payload: ViewerPayload,
   renderId?: string,
   nextDynamicHtml = false,
+  diffTargetPath?: string | null,
+  diffDocError?: TextDiffResult | null,
+  scrollMode?: PreviewScrollMode,
 ): ViewerRenderState {
   return {
     format: payload.format,
@@ -358,6 +384,9 @@ function viewerRenderStateOf(
     externalOutputPath: payload.external_output_path ?? null,
     renderId,
     dynamicHtml: nextDynamicHtml,
+    diffTargetPath,
+    diffDocError,
+    scrollMode,
   };
 }
 
@@ -437,8 +466,75 @@ function scrollCsvRows(rows: HTMLElement[], selection: ViewerSelection | null) {
   });
 }
 
+function isInlineMarkdownEditable(): boolean {
+  return isInlineViewer && currentFormat === "markdown" && !currentExternalOutputPath && editableMarkdown;
+}
+
+function sendMarkdownCommand(command: PreviewEditCommand) {
+  if (!isInlineMarkdownEditable() || markdownEditToken === undefined) return;
+  postToParent({
+    type: INLINE_PREVIEW_MESSAGES.MARKDOWN_COMMAND_MESSAGE,
+    token: markdownEditToken,
+    command,
+  });
+}
+
+function syncMarkdownImeAnchor() {
+  if (!isInlineMarkdownEditable() || !markdownCaretRect) {
+    markdownInput.hidden = true;
+    markdownInput.classList.remove("ime");
+    return;
+  }
+  markdownInput.hidden = false;
+  const x = markdownCaretRect.x - content.scrollLeft + content.offsetLeft;
+  const y = markdownCaretRect.y - content.scrollTop + content.offsetTop;
+  const maxLeft = Math.max(content.offsetLeft, content.offsetLeft + content.clientWidth - 24);
+  const maxTop = Math.max(content.offsetTop, content.offsetTop + content.clientHeight - markdownCaretRect.height);
+  const clampedX = Math.max(content.offsetLeft, Math.min(x, maxLeft));
+  const clampedY = Math.max(content.offsetTop, Math.min(y, maxTop));
+  markdownInput.style.left = `${clampedX}px`;
+  markdownInput.style.top = `${clampedY}px`;
+  markdownInput.style.height = `${markdownCaretRect.height}px`;
+  if (markdownComposing) {
+    const computed = window.getComputedStyle(markdownCaretRect.anchorElement);
+    markdownInput.style.fontFamily = computed.fontFamily;
+    markdownInput.style.fontSize = computed.fontSize;
+    markdownInput.style.fontWeight = computed.fontWeight;
+    markdownInput.style.lineHeight = computed.lineHeight;
+    const availWidth = Math.max(48, content.offsetLeft + content.clientWidth - clampedX - 8);
+    markdownInput.style.width = `${availWidth}px`;
+  } else {
+    markdownInput.style.width = "4px";
+  }
+}
+
+function updateMarkdownOverlayOnly(
+  article: HTMLElement,
+  text: string,
+  selection: ViewerSelectionWithCaret | null,
+  scrollMode: PreviewScrollMode,
+) {
+  if (!markdownOverlayEl || !content.contains(markdownOverlayEl)) {
+    markdownOverlayEl = document.createElement("div");
+    markdownOverlayEl.className = "viewer-markdown-overlay";
+    markdownOverlayEl.setAttribute("aria-hidden", "true");
+    content.append(markdownOverlayEl);
+  }
+  markdownCaretRect = renderMarkdownOverlay(
+    article,
+    markdownOverlayEl,
+    content,
+    text,
+    selection,
+    markdownFocused || document.activeElement === markdownInput,
+  );
+  scrollMarkdownOverlayCaret(content, markdownCaretRect, scrollMode);
+  syncMarkdownImeAnchor();
+}
+
 function notifyParentOfSelection(target?: EventTarget | null) {
   if (!isInlineViewer || content.classList.contains("viewer-loading")) return;
+  if (currentFormat === "markdown" && !currentExternalOutputPath && editableMarkdown) return;
   const selection = viewerSelectionFromDom(content, target);
   if (!selection) return;
   postToParent({
@@ -809,6 +905,210 @@ function bindViewerControls() {
   content.addEventListener("mouseup", notifySelection, { signal: viewerDomListeners.signal });
   content.addEventListener("keyup", notifySelection, { signal: viewerDomListeners.signal });
   content.addEventListener("click", notifyMarkdownLink, { signal: viewerDomListeners.signal });
+  content.addEventListener("scroll", () => {
+    if (currentFormat === "markdown") syncMarkdownImeAnchor();
+  }, { signal: viewerDomListeners.signal });
+  content.addEventListener("click", (event) => {
+    if (!isInlineMarkdownEditable() || !(event.target instanceof Element)) return;
+    const checkbox = event.target.closest<HTMLInputElement>("input.viewer-markdown-task");
+    if (!checkbox) return;
+    const line = Number(checkbox.dataset.taskLine);
+    const col = Number(checkbox.dataset.taskCol);
+    if (!Number.isInteger(line) || !Number.isInteger(col)) return;
+    event.preventDefault();
+    sendMarkdownCommand({ kind: "toggleTask", line, col, checked: checkbox.checked });
+  }, { signal: viewerDomListeners.signal });
+  content.addEventListener("mousedown", (event) => {
+    if (event.button !== 0 || !isInlineMarkdownEditable()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("input.viewer-markdown-task")) return;
+    if (target?.closest("a") && (event.ctrlKey || event.metaKey)) return;
+    const article = content.querySelector<HTMLElement>("article");
+    if (!article) return;
+    const rect = content.getBoundingClientRect();
+    if (event.clientX >= rect.left + content.clientWidth || event.clientY >= rect.top + content.clientHeight) return;
+    event.preventDefault();
+    markdownFocused = true;
+    markdownInput.hidden = false;
+    markdownInput.focus({ preventScroll: true });
+    const startPos = markdownPositionFromPoint(article, currentText, event.clientX, event.clientY);
+    if (!startPos) return;
+    const anchorPos = event.shiftKey && currentSelection
+      ? (currentSelection.caret && comparePos(currentSelection.caret, currentSelection.start) === 0
+        ? currentSelection.end
+        : currentSelection.start)
+      : startPos;
+    const applyDragPos = (pos: { line: number; col: number }) => {
+      const [s, e] = comparePos(anchorPos, pos) <= 0 ? [anchorPos, pos] : [pos, anchorPos];
+      const nextSel: ViewerSelectionWithCaret = comparePos(s, e) === 0
+        ? { start: s, end: e }
+        : { start: s, end: e, caret: pos };
+      currentSelection = nextSel;
+      updateMarkdownOverlayOnly(article, currentText, nextSel, "none");
+      postToParent({
+        type: INLINE_PREVIEW_MESSAGES.SELECTION_CHANGE_MESSAGE,
+        selection: nextSel,
+      });
+    };
+    applyDragPos(startPos);
+    markdownDragging = true;
+    const onMove = (moveEvent: MouseEvent) => {
+      if (!markdownDragging) return;
+      const pos = markdownPositionFromPoint(article, currentText, moveEvent.clientX, moveEvent.clientY);
+      if (pos) applyDragPos(pos);
+    };
+    const onUp = () => {
+      markdownDragging = false;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", onUp);
+  }, { signal: viewerDomListeners.signal });
+  markdownInput.addEventListener("focus", () => {
+    markdownFocused = true;
+    const article = content.querySelector<HTMLElement>("article");
+    if (article && currentFormat === "markdown") {
+      updateMarkdownOverlayOnly(article, currentText, currentSelection, "none");
+    }
+  }, { signal: viewerDomListeners.signal });
+  markdownInput.addEventListener("blur", () => {
+    markdownFocused = false;
+    markdownComposing = false;
+    markdownInput.classList.remove("ime");
+    markdownInput.value = "";
+    const article = content.querySelector<HTMLElement>("article");
+    if (article && currentFormat === "markdown") {
+      updateMarkdownOverlayOnly(article, currentText, currentSelection, "none");
+    }
+  }, { signal: viewerDomListeners.signal });
+  markdownInput.addEventListener("compositionstart", () => {
+    if (!isInlineMarkdownEditable()) return;
+    markdownComposing = true;
+    markdownInput.classList.add("ime");
+    syncMarkdownImeAnchor();
+  }, { signal: viewerDomListeners.signal });
+  markdownInput.addEventListener("compositionend", (event) => {
+    markdownComposing = false;
+    markdownInput.classList.remove("ime");
+    const text = markdownInput.value || event.data || "";
+    markdownInput.value = "";
+    syncMarkdownImeAnchor();
+    if (text) sendMarkdownCommand({ kind: "insertText", text });
+  }, { signal: viewerDomListeners.signal });
+  markdownInput.addEventListener("input", (event) => {
+    if (!isInlineMarkdownEditable()) {
+      markdownInput.value = "";
+      return;
+    }
+    if (markdownComposing || (event as InputEvent).isComposing) {
+      syncMarkdownImeAnchor();
+      return;
+    }
+    const text = markdownInput.value;
+    markdownInput.value = "";
+    if (text) sendMarkdownCommand({ kind: "insertText", text });
+  }, { signal: viewerDomListeners.signal });
+  markdownInput.addEventListener("paste", (event) => {
+    if (!isInlineMarkdownEditable()) return;
+    event.preventDefault();
+    const clipboard = event.clipboardData;
+    const text = clipboard?.getData("text/plain") ?? "";
+    if (text) {
+      sendMarkdownCommand({ kind: "pasteText", text });
+      return;
+    }
+    const imageItem = clipboard?.items
+      ? [...clipboard.items].find((item) => item.type.startsWith("image/"))
+      : undefined;
+    const file = imageItem?.getAsFile();
+    if (file) {
+      void file.arrayBuffer().then((buffer) => {
+        sendMarkdownCommand({
+          kind: "pasteImage",
+          bytes: Array.from(new Uint8Array(buffer)),
+          mimeType: file.type || "image/png",
+        });
+      });
+      return;
+    }
+    sendMarkdownCommand({ kind: "pasteFromClipboard" });
+  }, { signal: viewerDomListeners.signal });
+  markdownInput.addEventListener("keydown", (event) => {
+    if (!isInlineMarkdownEditable() || markdownComposing || event.isComposing) return;
+    const ctrl = event.ctrlKey || event.metaKey;
+    const shift = event.shiftKey;
+    if (ctrl && !event.altKey) {
+      switch (event.key.toLowerCase()) {
+        case "s":
+          event.preventDefault();
+          if (markdownEditToken !== undefined) {
+            postToParent({
+              type: INLINE_PREVIEW_MESSAGES.MARKDOWN_SAVE_MESSAGE,
+              token: markdownEditToken,
+              saveAs: shift,
+            });
+          }
+          return;
+        case "z":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: shift ? "redo" : "undo" });
+          return;
+        case "y":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: "redo" });
+          return;
+        case "a":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: "selectAll" });
+          return;
+        case "c":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: "copy" });
+          return;
+        case "x":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: "cut" });
+          return;
+        case "v":
+          return;
+        case "arrowleft":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: "move", direction: "left", extend: shift, word: true });
+          return;
+        case "arrowright":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: "move", direction: "right", extend: shift, word: true });
+          return;
+        case "home":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: "move", direction: "docStart", extend: shift });
+          return;
+        case "end":
+          event.preventDefault();
+          sendMarkdownCommand({ kind: "move", direction: "docEnd", extend: shift });
+          return;
+      }
+      return;
+    }
+    if (event.altKey) return;
+    switch (event.key) {
+      case "ArrowLeft": event.preventDefault(); sendMarkdownCommand({ kind: "move", direction: "left", extend: shift }); break;
+      case "ArrowRight": event.preventDefault(); sendMarkdownCommand({ kind: "move", direction: "right", extend: shift }); break;
+      case "ArrowUp": event.preventDefault(); sendMarkdownCommand({ kind: "move", direction: "up", extend: shift }); break;
+      case "ArrowDown": event.preventDefault(); sendMarkdownCommand({ kind: "move", direction: "down", extend: shift }); break;
+      case "Home": event.preventDefault(); sendMarkdownCommand({ kind: "move", direction: "lineStart", extend: shift }); break;
+      case "End": event.preventDefault(); sendMarkdownCommand({ kind: "move", direction: "lineEnd", extend: shift }); break;
+      case "PageUp": event.preventDefault(); sendMarkdownCommand({ kind: "move", direction: "pageUp", extend: shift }); break;
+      case "PageDown": event.preventDefault(); sendMarkdownCommand({ kind: "move", direction: "pageDown", extend: shift }); break;
+      case "Backspace": event.preventDefault(); sendMarkdownCommand({ kind: "backspace" }); break;
+      case "Delete": event.preventDefault(); sendMarkdownCommand({ kind: "delete" }); break;
+      case "Enter": event.preventDefault(); sendMarkdownCommand({ kind: "enter" }); break;
+      case "Tab": event.preventDefault(); sendMarkdownCommand({ kind: "tab", shift }); break;
+    }
+  }, { signal: viewerDomListeners.signal });
   content.addEventListener("click", (event) => {
     if (currentFormat !== "csv" || !(event.target instanceof Element)
       || event.target.closest(".viewer-column-resizer")) return;
@@ -1495,17 +1795,27 @@ async function renderMarkdown(
     markdownReadyForFragment = false;
     const initialFragment = pendingMarkdownFragment;
     pendingMarkdownFragment = null;
-    const { article, highlightTargets } = renderMarkdownDocument(text, selection, {
+    const prevScrollTop = content.scrollTop;
+    const prevScrollLeft = content.scrollLeft;
+    const { article } = renderMarkdownDocument(text, selection, {
       sourcePath,
       archivePath,
       breaks: markdownSoftBreaks,
+      isInlineViewer,
+      inlineEditable: isInlineViewer && editableMarkdown,
     });
     if (generation !== renderGeneration) {
       article.remove();
       return false;
     }
     article.classList.remove("viewer-pending");
-    content.replaceChildren(article);
+    const overlay = document.createElement("div");
+    overlay.className = "viewer-markdown-overlay";
+    overlay.setAttribute("aria-hidden", "true");
+    markdownOverlayEl = overlay;
+    content.replaceChildren(article, overlay);
+    content.scrollTop = prevScrollTop;
+    content.scrollLeft = prevScrollLeft;
     previousDisposeImagePan?.();
     disposeImagePan = null;
     currentRows = [];
@@ -1515,7 +1825,16 @@ async function renderMarkdown(
     summary.classList.remove("warning");
     summary.title = "";
     summary.textContent = `${text.length.toLocaleString()}文字`;
-    scrollMarkdownCaret(highlightTargets, selection);
+    markdownCaretRect = renderMarkdownOverlay(
+      article,
+      overlay,
+      content,
+      text,
+      selection,
+      markdownFocused || document.activeElement === markdownInput,
+    );
+    scrollMarkdownOverlayCaret(content, markdownCaretRect, state.scrollMode ?? "nearest");
+    syncMarkdownImeAnchor();
     const fragment = pendingMarkdownFragment ?? initialFragment;
     if (fragment !== null) {
       scrollMarkdownFragment(article, fragment);
@@ -1767,7 +2086,10 @@ function renderDiff(text: string, state: ViewerRenderState): boolean {
     ? basename(state.archiveEntry)
     : (state.sourcePath ? basename(state.sourcePath) : "無題");
   if (diffPreview) {
-    diffPreview.updateText(text, docLabel);
+    diffPreview.updateText(text, docLabel, state.diffDocError);
+    if (state.diffTargetPath) {
+      diffPreview.setTargetPath(state.diffTargetPath, state.diffDocError);
+    }
     return true;
   }
   const generation = beginRender();
@@ -1791,6 +2113,8 @@ function renderDiff(text: string, state: ViewerRenderState): boolean {
         docText: text,
         docLabel,
         defaultDir: state.sourcePath,
+        initialTargetPath: state.diffTargetPath ?? null,
+        initialDocError: state.diffDocError ?? null,
       },
     );
     return generation === renderGeneration;
@@ -1837,6 +2161,11 @@ async function renderPayload(
   renderId?: string,
   inlineHtmlMode?: boolean,
   nextCsvEditToken?: number,
+  diffTargetPath?: string | null,
+  diffDocError?: TextDiffResult | null,
+  nextMarkdownEditToken?: number,
+  nextMarkdownEditable?: boolean,
+  scrollMode?: PreviewScrollMode,
 ): Promise<boolean> {
   if (!isViewerPayload(payload)) throw new Error("ビューのデータが不正です");
   const previousState = currentViewerRenderState();
@@ -1850,8 +2179,29 @@ async function renderPayload(
     : sourceChanged
       ? false
       : previousState.dynamicHtml;
-  const nextState = viewerRenderStateOf(payload, renderId, nextDynamicHtml);
+  const nextState = viewerRenderStateOf(payload, renderId, nextDynamicHtml, diffTargetPath, diffDocError, scrollMode);
   const formatChanged = nextState.format !== previousState.format;
+  const prevMarkdownEditable = editableMarkdown;
+  if (nextMarkdownEditToken !== undefined) markdownEditToken = nextMarkdownEditToken;
+  if (nextMarkdownEditable !== undefined) editableMarkdown = nextMarkdownEditable;
+  if (nextState.format !== "markdown" || nextState.externalOutputPath) {
+    markdownOverlayEl = null;
+    markdownCaretRect = null;
+    markdownInput.hidden = true;
+    markdownInput.classList.remove("ime");
+  }
+  const existingArticle = !formatChanged && !sourceChanged
+    && nextState.format === "markdown"
+    && !nextState.externalOutputPath
+    && nextState.text === previousState.text
+    && prevMarkdownEditable === editableMarkdown
+    ? content.querySelector<HTMLElement>("article")
+    : null;
+  if (existingArticle) {
+    publishViewerRenderState(nextState, imageZoom);
+    updateMarkdownOverlayOnly(existingArticle, nextState.text, nextState.selection, scrollMode ?? "nearest");
+    return true;
+  }
   if (nextState.format !== "git") { gitPreview?.dispose(); gitPreview = null; }
   const nextImageZoom = sourceChanged ? DEFAULT_IMAGE_ZOOM : imageZoom;
   if (sourceChanged) archiveAssetSession.clearCachedAssets();
@@ -2062,6 +2412,15 @@ async function start() {
                   renderId,
                   event.data.dynamic_html === true,
                   nextCsvEditToken,
+                  typeof event.data.diff_target_path === "string" ? event.data.diff_target_path : undefined,
+                  event.data.diff_doc_error && typeof event.data.diff_doc_error === "object"
+                    ? event.data.diff_doc_error as TextDiffResult
+                    : undefined,
+                  typeof event.data.markdown_edit_token === "number" ? event.data.markdown_edit_token : undefined,
+                  typeof event.data.markdown_editable === "boolean" ? event.data.markdown_editable : undefined,
+                  event.data.scroll_mode === "nearest" || event.data.scroll_mode === "center" || event.data.scroll_mode === "none"
+                    ? event.data.scroll_mode
+                    : undefined,
                 );
                 postToParent({
                   type: rendered
@@ -2086,6 +2445,15 @@ async function start() {
               undefined,
               event.data.dynamic_html === true,
               nextCsvEditToken,
+              typeof event.data.diff_target_path === "string" ? event.data.diff_target_path : undefined,
+              event.data.diff_doc_error && typeof event.data.diff_doc_error === "object"
+                ? event.data.diff_doc_error as TextDiffResult
+                : undefined,
+              typeof event.data.markdown_edit_token === "number" ? event.data.markdown_edit_token : undefined,
+              typeof event.data.markdown_editable === "boolean" ? event.data.markdown_editable : undefined,
+              event.data.scroll_mode === "nearest" || event.data.scroll_mode === "center" || event.data.scroll_mode === "none"
+                ? event.data.scroll_mode
+                : undefined,
             ));
           return;
         }
@@ -2121,6 +2489,12 @@ async function start() {
           csvCellEditor.readOnly = true;
           csvEditToken = undefined;
           editableCsv = false;
+          markdownEditToken = undefined;
+          editableMarkdown = false;
+          markdownOverlayEl = null;
+          markdownCaretRect = null;
+          markdownInput.hidden = true;
+          markdownInput.classList.remove("ime");
           content.replaceChildren();
           previewRefreshButton.hidden = true;
           externalSourceKind = null;
@@ -2197,6 +2571,18 @@ async function start() {
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.CSV_EDIT_STATE_MESSAGE) {
           editableCsv = event.data.editable === true;
           csvCellEditor.readOnly = !editableCsv;
+          return;
+        }
+        if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_EDIT_STATE_MESSAGE) {
+          const nextEditable = event.data.editable === true;
+          if (editableMarkdown !== nextEditable) {
+            editableMarkdown = nextEditable;
+            if (currentFormat === "markdown" && !currentExternalOutputPath) {
+              runViewerOperation("ビューを更新できませんでした", renderCurrentViewer);
+            } else {
+              syncMarkdownImeAnchor();
+            }
+          }
           return;
         }
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.STANDARD_PREVIEWS_MESSAGE) {

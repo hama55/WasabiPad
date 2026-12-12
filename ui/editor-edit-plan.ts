@@ -11,6 +11,36 @@ export interface LineIndentPlan {
 const before = (left: Pos, right: Pos) =>
   left.line < right.line || (left.line === right.line && left.col <= right.col);
 
+const comparePos = (left: Pos, right: Pos) =>
+  left.line !== right.line ? left.line - right.line : left.col - right.col;
+
+export function planMatchReplaceEdits(
+  matches: readonly { start: Pos; end: Pos }[],
+  replacement: string,
+): EditManyItem[] {
+  const valid = matches
+    .filter((match) => comparePos(match.start, match.end) <= 0)
+    .sort((left, right) => {
+      const startDiff = comparePos(left.start, right.start);
+      return startDiff !== 0 ? startDiff : comparePos(left.end, right.end);
+    });
+  const edits: EditManyItem[] = [];
+  let lastStart: Pos | null = null;
+  let lastEnd: Pos | null = null;
+  for (const match of valid) {
+    if (lastEnd !== null && comparePos(match.start, lastEnd) < 0) continue;
+    if (lastStart !== null && comparePos(match.start, lastStart) === 0) continue;
+    edits.push({
+      start: { ...match.start },
+      end: { ...match.end },
+      text: replacement,
+    });
+    lastStart = match.start;
+    lastEnd = match.end;
+  }
+  return edits;
+}
+
 export function selectedLineRange(anchor: Pos, caret: Pos): { first: number; last: number } | null {
   if (anchor.line === caret.line && anchor.col === caret.col) return null;
   const [start, end] = before(anchor, caret) ? [anchor, caret] : [caret, anchor];

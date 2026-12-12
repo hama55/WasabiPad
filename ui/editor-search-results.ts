@@ -41,7 +41,9 @@ export class EditorSearchResults {
   private activeSearchId = 0;
   private timer: number | undefined;
   private query: SearchHighlightQuery | null = null;
-  private selected = -1;
+  private selectedIndices = new Set<number>();
+  private activeIndex = -1;
+  private anchorIndex = -1;
 
   constructor(private ports: {
     search: (query: SearchHighlightQuery) => Promise<FindResult[]>;
@@ -49,10 +51,12 @@ export class EditorSearchResults {
     cancelSearch?: (searchId: number) => void;
     line: (line: number) => Promise<string>;
     select: (match: FindResult, query: SearchHighlightQuery) => void;
+    onSelectionChange?: (count: number) => void;
   }) {
     this.panel = new FloatingSearchResultsPanel({
       classPrefix: "editor-search-results",
       ariaLabel: "エディタ検索結果",
+      multiSelect: true,
       onStop: () => {
         if (this.activeSearchId > 0) {
           this.ports.cancelSearch?.(this.activeSearchId);
@@ -65,19 +69,10 @@ export class EditorSearchResults {
         this.renderGeneration++;
         window.clearTimeout(this.timer);
         this.panel.setSearching(false);
+        this.clearSelection(true);
       },
       onScroll: () => { void this.renderRows(); },
-      onKeyDown: (event) => {
-        if (!this.matches.length || !["ArrowDown", "ArrowUp", "Home", "End", "Enter"].includes(event.key)) return;
-        event.preventDefault();
-        const index = event.key === "Home" ? 0 : event.key === "End" ? this.matches.length - 1
-          : event.key === "ArrowDown" ? Math.min(this.matches.length - 1, this.selected + 1)
-          : event.key === "ArrowUp" ? Math.max(0, this.selected - 1) : Math.max(0, this.selected);
-        this.selected = index;
-        this.panel.list.scrollTop = Math.max(0, index * ROW_HEIGHT - this.panel.list.clientHeight / 2);
-        void this.renderRows();
-        if (event.key === "Enter" && this.query) this.ports.select(this.matches[index], this.query);
-      },
+      onKeyDown: (event) => this.handleKeyDown(event),
     });
   }
 
@@ -88,8 +83,138 @@ export class EditorSearchResults {
 
   get showing() { return this.panel.showing; }
 
+  get selectionCount(): number { return this.selectedIndices.size; }
+
+  get currentQuery(): SearchHighlightQuery | null {
+    return this.query ? { ...this.query } : null;
+  }
+
+  selectedMatches(): FindResult[] {
+    return [...this.selectedIndices]
+      .filter((index) => index >= 0 && index < this.matches.length)
+      .sort((left, right) => left - right)
+      .map((index) => this.matches[index]);
+  }
+
+  clearSelection(notify = true) {
+    const had = this.selectedIndices.size > 0 || this.activeIndex !== -1 || this.anchorIndex !== -1;
+    this.selectedIndices.clear();
+    this.activeIndex = -1;
+    this.anchorIndex = -1;
+    this.panel.setSelectionCount(0);
+    this.syncRenderedRowSelection();
+    if (notify && had) this.ports.onSelectionChange?.(0);
+  }
+
   close() {
     this.panel.close();
+  }
+
+  private validIndex(index: number): number | null {
+    return index >= 0 && index < this.matches.length ? index : null;
+  }
+
+  private notifySelectionChange() {
+    this.panel.setSelectionCount(this.selectedIndices.size);
+    this.ports.onSelectionChange?.(this.selectedIndices.size);
+  }
+
+  private clampSelection() {
+    let changed = false;
+    for (const index of [...this.selectedIndices]) {
+      if (index < 0 || index >= this.matches.length) {
+        this.selectedIndices.delete(index);
+        changed = true;
+      }
+    }
+    if (this.activeIndex >= this.matches.length) {
+      this.activeIndex = this.matches.length - 1;
+      changed = true;
+    }
+    if (this.anchorIndex >= this.matches.length) {
+      this.anchorIndex = this.matches.length - 1;
+      changed = true;
+    }
+    if (changed) {
+      this.notifySelectionChange();
+      this.syncRenderedRowSelection();
+    }
+  }
+
+  private syncRenderedRowSelection() {
+    for (const row of this.panel.rows.querySelectorAll<HTMLElement>(".editor-search-result")) {
+      const index = Number(row.dataset.index);
+      if (Number.isNaN(index)) continue;
+      row.setAttribute("aria-selected", String(this.selectedIndices.has(index)));
+      if (index === this.activeIndex) row.dataset.active = "true";
+      else delete row.dataset.active;
+    }
+  }
+
+  private scrollIndexIntoView(index: number) {
+    this.panel.list.scrollTop = Math.max(0, index * ROW_HEIGHT - this.panel.list.clientHeight / 2);
+  }
+
+  private selectRangeTo(index: number, additive: boolean) {
+    const anchor = this.validIndex(this.anchorIndex) ?? this.validIndex(this.activeIndex) ?? index;
+    if (!additive) this.selectedIndices.clear();
+    const start = Math.min(anchor, index);
+    const end = Math.max(anchor, index);
+    for (let i = start; i <= end; i++) this.selectedIndices.add(i);
+    this.activeIndex = index;
+    this.anchorIndex = anchor;
+    this.notifySelectionChange();
+    this.syncRenderedRowSelection();
+  }
+
+  private handleKeyDown(event: KeyboardEvent) {
+    if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!this.matches.length) return;
+      this.selectedIndices = new Set(Array.from({ length: this.matches.length }, (_, i) => i));
+      if (this.validIndex(this.activeIndex) === null) this.activeIndex = 0;
+      if (this.validIndex(this.anchorIndex) === null) this.anchorIndex = this.activeIndex;
+      this.notifySelectionChange();
+      this.syncRenderedRowSelection();
+      void this.renderRows();
+      return;
+    }
+    if (!this.matches.length || event.altKey || event.metaKey) return;
+    if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey) {
+      if (!this.query) return;
+      event.preventDefault();
+      const index = this.validIndex(this.activeIndex) ?? 0;
+      if (this.selectedIndices.size === 0 || (this.selectedIndices.size === 1 && !this.selectedIndices.has(index))) {
+        this.selectedIndices = new Set([index]);
+        this.anchorIndex = index;
+        this.notifySelectionChange();
+      }
+      this.activeIndex = index;
+      this.scrollIndexIntoView(index);
+      this.syncRenderedRowSelection();
+      void this.renderRows();
+      this.ports.select(this.matches[index], this.query);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    if (event.ctrlKey && !event.shiftKey) return;
+    event.preventDefault();
+    const nextIndex = event.key === "Home" ? 0
+      : event.key === "End" ? this.matches.length - 1
+      : event.key === "ArrowDown" ? (this.activeIndex < 0 ? 0 : Math.min(this.matches.length - 1, this.activeIndex + 1))
+      : (this.activeIndex < 0 ? 0 : Math.max(0, this.activeIndex - 1));
+    if (event.shiftKey) {
+      this.selectRangeTo(nextIndex, event.ctrlKey);
+    } else {
+      this.selectedIndices = new Set([nextIndex]);
+      this.activeIndex = nextIndex;
+      this.anchorIndex = nextIndex;
+      this.notifySelectionChange();
+      this.syncRenderedRowSelection();
+    }
+    this.scrollIndexIntoView(nextIndex);
+    void this.renderRows();
   }
 
   private cancelActive() {
@@ -104,6 +229,7 @@ export class EditorSearchResults {
     if (!this.panel.showing || batch.search_id !== this.activeSearchId) return;
     if (batch.hits.length > 0) {
       this.matches = batch.hits;
+      this.clampSelection();
       this.panel.spacer.style.height = `${this.matches.length * ROW_HEIGHT}px`;
       void this.renderRows();
     }
@@ -121,7 +247,7 @@ export class EditorSearchResults {
     window.clearTimeout(this.timer);
     this.query = { ...query };
     this.matches = [];
-    this.selected = -1;
+    this.clearSelection(true);
     this.panel.rows.replaceChildren();
     this.panel.spacer.style.height = "0px";
     this.panel.status.textContent = query.pat ? "検索中…" : "";
@@ -140,6 +266,7 @@ export class EditorSearchResults {
             return;
           }
           this.matches = outcome.hits as DocSearchHit[];
+          this.clampSelection();
           this.panel.list.scrollTop = 0;
           const countText = `${outcome.total_found.toLocaleString()}件`;
           this.panel.status.textContent = outcome.cancelled
@@ -161,6 +288,7 @@ export class EditorSearchResults {
       void this.ports.search(query).then(matches => {
         if (generation !== this.generation || !this.panel.showing) return;
         this.matches = matches;
+        this.clampSelection();
         this.panel.list.scrollTop = 0;
         this.panel.status.textContent = `${matches.length.toLocaleString()}件`;
         this.panel.spacer.style.height = `${matches.length * ROW_HEIGHT}px`;
@@ -200,8 +328,10 @@ export class EditorSearchResults {
         row.type = "button";
         row.tabIndex = -1;
         row.className = "editor-search-result";
+        row.dataset.index = String(index);
         row.setAttribute("role", "option");
-        row.setAttribute("aria-selected", String(index === this.selected));
+        row.setAttribute("aria-selected", String(this.selectedIndices.has(index)));
+        if (index === this.activeIndex) row.dataset.active = "true";
         row.style.top = `${index * ROW_HEIGHT}px`;
         const position = document.createElement("span");
         position.className = "editor-search-result-position";
@@ -216,11 +346,29 @@ export class EditorSearchResults {
           : previewText;
         row.title = `${position.textContent} ${titleBody}`;
         row.append(position, preview);
-        row.addEventListener("click", () => {
+        row.addEventListener("click", (event) => {
           if (generation !== this.renderGeneration || !this.query) return;
-          this.selected = index;
+          if (event.shiftKey) {
+            this.panel.list.focus({ preventScroll: true });
+            this.selectRangeTo(index, event.ctrlKey || event.metaKey);
+            return;
+          }
+          if (event.ctrlKey || event.metaKey) {
+            this.panel.list.focus({ preventScroll: true });
+            if (this.selectedIndices.has(index)) this.selectedIndices.delete(index);
+            else this.selectedIndices.add(index);
+            this.activeIndex = index;
+            this.anchorIndex = index;
+            this.notifySelectionChange();
+            this.syncRenderedRowSelection();
+            return;
+          }
+          this.selectedIndices = new Set([index]);
+          this.activeIndex = index;
+          this.anchorIndex = index;
+          this.notifySelectionChange();
+          this.syncRenderedRowSelection();
           this.ports.select(match, this.query);
-          void this.renderRows();
         });
         fragment.append(row);
       }

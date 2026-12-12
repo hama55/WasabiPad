@@ -31,7 +31,9 @@
 .menu-icon-redo::before { content: "↷"; }
 .menu-icon-cut::before { content: "✂"; }
 .menu-icon-copy::before { content: "⧉"; }
+.menu-icon-duplicate::before { content: "❐"; }
 .menu-icon-paste::before { content: "▣"; }
+.menu-icon-diff::before { content: "⇄"; }
 .menu-icon-registered-string::before { content: "❝"; }
 .menu-icon-select-all::before { content: "☷"; }
 .menu-icon-text::before { content: "T"; }

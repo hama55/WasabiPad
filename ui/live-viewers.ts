@@ -4,10 +4,17 @@
 import type { EditManyItem, ViewerFormat, ViewerSelection } from "./api";
 import type { Pos } from "./api";
 import { comparePos } from "./editor-math";
+import type { PreviewScrollMode } from "./inline-preview-protocol";
 import { transformTrackedRange, type TrackedRange } from "./viewer-range";
 import { type ViewerSelectionWithCaret } from "./viewer-selection";
 
 const DEBOUNCE_MS = 120;
+const IMMEDIATE_DEBOUNCE_MS = 16;
+
+export interface LiveViewerRefreshOptions {
+  immediate?: boolean;
+  scrollMode?: PreviewScrollMode;
+}
 
 export interface LiveViewerPorts {
   openViewer: (
@@ -19,8 +26,14 @@ export interface LiveViewerPorts {
   ) => Promise<string | null>;
   cancelPendingOpen?: () => Promise<void>;
   // false は backend がビューの消滅を確認した場合だけ返す。
-  updateViewer: (label: string, text: string, selection: ViewerSelection | null) => Promise<boolean>;
+  updateViewer: (
+    label: string,
+    text: string,
+    selection: ViewerSelection | null,
+    scrollMode?: PreviewScrollMode,
+  ) => Promise<boolean>;
   closeViewer?: (label: string) => Promise<void>;
+  shouldDebounceRefresh?: () => boolean;
   // range が null のときに映すべき全文の範囲
   wholeRange: () => Promise<{ start: Pos; end: Pos }>;
   textInRange: (start: Pos, end: Pos) => Promise<string>;
@@ -35,6 +48,8 @@ export class LiveViewers {
   private refreshVersion = 0;
   private refreshPromise: Promise<void> | undefined;
   private refreshRequested = false;
+  private pendingImmediate = false;
+  private pendingScrollMode: PreviewScrollMode = "nearest";
   private errorReported = false;
 
   constructor(private ports: LiveViewerPorts) {}
@@ -45,6 +60,8 @@ export class LiveViewers {
     this.openGeneration++;
     this.refreshVersion++;
     this.refreshRequested = false;
+    this.pendingImmediate = false;
+    this.pendingScrollMode = "nearest";
     this.refreshPromise = undefined;
     this.viewers.clear();
     for (const label of labels) this.closeViewer(label);
@@ -177,25 +194,48 @@ export class LiveViewers {
     }
   }
 
-  setSelection(selection: TrackedRange, caret = selection.end) {
+  setSelection(selection: TrackedRange, caret = selection.end, options?: LiveViewerRefreshOptions) {
     this.refreshVersion++;
     for (const viewer of this.viewers.values()) {
       viewer.selection = relativeSelection(viewer.range, selection, caret);
     }
-    this.scheduleRefresh();
+    this.scheduleRefresh(options);
   }
 
-  scheduleRefresh() {
+  private mergeScrollMode(next: PreviewScrollMode | undefined) {
+    if (!next) return;
+    if (next === "center" || this.pendingScrollMode === "none") {
+      this.pendingScrollMode = next;
+    } else if (next === "nearest" && this.pendingScrollMode !== "center") {
+      this.pendingScrollMode = "nearest";
+    }
+  }
+
+  scheduleRefresh(options?: LiveViewerRefreshOptions) {
     if (!this.viewers.size) return;
+    if (options?.immediate) this.pendingImmediate = true;
+    if (options?.scrollMode) {
+      if (!this.timer && !this.refreshPromise && !this.refreshRequested) {
+        this.pendingScrollMode = options.scrollMode;
+      } else {
+        this.mergeScrollMode(options.scrollMode);
+      }
+    }
     window.clearTimeout(this.timer);
     if (this.refreshPromise) {
       this.refreshRequested = true;
       return;
     }
     const generation = this.generation;
+    const delay = this.pendingImmediate && !this.ports.shouldDebounceRefresh?.()
+      ? IMMEDIATE_DEBOUNCE_MS
+      : DEBOUNCE_MS;
     this.timer = window.setTimeout(() => {
       this.timer = undefined;
-      const refreshPromise = this.refresh(generation, this.refreshVersion);
+      const scrollMode = this.pendingScrollMode;
+      this.pendingImmediate = false;
+      this.pendingScrollMode = "nearest";
+      const refreshPromise = this.refresh(generation, this.refreshVersion, scrollMode);
       this.refreshPromise = refreshPromise;
       void refreshPromise.catch((error) => {
         // 個別ビューの更新失敗は refresh 内で隔離する。ここは予期しない
@@ -209,7 +249,7 @@ export class LiveViewers {
           if (generation === this.generation && this.viewers.size) this.scheduleRefresh();
         }
       });
-    }, DEBOUNCE_MS);
+    }, delay);
   }
 
   private reportUnexpectedRefreshError(error: unknown) {
@@ -222,14 +262,16 @@ export class LiveViewers {
       .catch((reportError) => console.error("プレビュー更新エラーを表示できませんでした", reportError));
   }
 
-  private async refresh(generation: number, version: number) {
+  private async refresh(generation: number, version: number, scrollMode: PreviewScrollMode) {
     for (const [label, viewer] of [...this.viewers]) {
       if (generation !== this.generation || version !== this.refreshVersion) return;
       try {
         const { start, end } = viewer.range ?? (await this.ports.wholeRange());
         const text = await this.ports.textInRange(start, end);
         if (generation !== this.generation || version !== this.refreshVersion) return;
-        const exists = await this.ports.updateViewer(label, text, viewer.selection);
+        const exists = scrollMode === "nearest"
+          ? await this.ports.updateViewer(label, text, viewer.selection)
+          : await this.ports.updateViewer(label, text, viewer.selection, scrollMode);
         if (generation !== this.generation || version !== this.refreshVersion) return;
         this.errorReported = false;
         if (!exists) this.viewers.delete(label);

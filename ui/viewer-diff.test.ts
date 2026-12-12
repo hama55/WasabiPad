@@ -290,4 +290,52 @@ describe("viewer-diff", () => {
     expect(contentEl.querySelector('[data-diff-action="load-more"]')).toBeNull();
     controller.dispose();
   });
+
+  // Feature: 2ファイル選択からの初期比較先Diff起動
+  // Scenario: 初期比較先が指定された Diff プレビューは即座に差分計算を開始し、docError 指定時はエラー表示する
+  // Given: initialTargetPath が指定された DiffPreviewOptions
+  // When: createDiffPreviewController を生成する
+  // Then: 操作なしで computeDiff が呼ばれて比較先名と差分が表示され、initialDocError 時はエラー通知が出る
+  it("Scenario: 初期比較先を即座に比較し、選択中文書エラー時は既存エラー表示を出す", async () => {
+    const computeDiff = vi.fn().mockResolvedValue(sampleResult());
+    const ports: DiffPreviewPorts = {
+      pickTargetFile: vi.fn(),
+      computeDiff,
+    };
+    const controller = createDiffPreviewController(contentEl, summaryEl, ports, {
+      docText: "hello",
+      docLabel: "a.txt",
+      defaultDir: "C:\\work\\a.txt",
+      initialTargetPath: "C:\\work\\b.txt",
+    });
+
+    await vi.waitFor(() => expect(computeDiff).toHaveBeenCalledWith("hello", "C:\\work\\b.txt", false, false));
+    expect(contentEl.querySelector(".diff-target-name")?.textContent).toBe("b.txt");
+    controller.setTargetPath(null);
+    expect(contentEl.querySelector(".diff-target-name")?.textContent).toBe("比較先ファイル未選択");
+    controller.dispose();
+
+    const computeDiffSkipped = vi.fn();
+    const errorController = createDiffPreviewController(contentEl, summaryEl, {
+      pickTargetFile: vi.fn(),
+      computeDiff: computeDiffSkipped,
+    }, {
+      docText: "",
+      docLabel: "image.png",
+      defaultDir: "C:\\work\\image.png",
+      initialTargetPath: "C:\\work\\b.txt",
+      initialDocError: {
+        status: "notText",
+        message: "選択中文書はテキストではないため比較できません。",
+        addedLines: 0,
+        removedLines: 0,
+        changeCount: 0,
+        fallback: false,
+        hunks: [],
+      },
+    });
+    expect(computeDiffSkipped).not.toHaveBeenCalled();
+    expect(contentEl.querySelector(".diff-notice.is-error")?.textContent).toContain("テキストではないため比較できません");
+    errorController.dispose();
+  });
 });

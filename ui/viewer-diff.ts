@@ -40,10 +40,13 @@ export interface DiffPreviewOptions {
   docText: string;
   docLabel: string;
   defaultDir: string | null;
+  initialTargetPath?: string | null;
+  initialDocError?: TextDiffResult | null;
 }
 
 export interface DiffPreviewController {
-  updateText(nextText: string, docLabel?: string): void;
+  updateText(nextText: string, docLabel?: string, docError?: TextDiffResult | null): void;
+  setTargetPath(targetPath: string | null, docError?: TextDiffResult | null): void;
   dispose(): void;
 }
 
@@ -546,7 +549,8 @@ export function createDiffPreviewController(
   let docText = options.docText;
   let docLabel = options.docLabel;
   const defaultDir = options.defaultDir;
-  let targetPath: string | null = null;
+  let targetPath: string | null = options.initialTargetPath ?? null;
+  let docError: TextDiffResult | null = options.initialDocError ?? null;
   let swapSides = false;
   let generation = 0;
   let loading = false;
@@ -618,6 +622,16 @@ export function createDiffPreviewController(
 
   async function runDiff() {
     if (disposed || !targetPath) return;
+    if (docError) {
+      generation += 1;
+      loading = false;
+      syncLeftControls();
+      view.setHasTarget(true);
+      view.setLoading(false);
+      view.setResult(docError, null);
+      view.render();
+      return;
+    }
     const currentGen = ++generation;
     const currentTarget = targetPath;
     loading = true;
@@ -678,17 +692,36 @@ export function createDiffPreviewController(
 
   syncLeftControls();
   view.render();
+  if (targetPath) void runDiff();
 
   return {
-    updateText(nextText: string, nextDocLabel?: string) {
+    updateText(nextText: string, nextDocLabel?: string, nextDocError?: TextDiffResult | null) {
       if (disposed) return;
-      const changed = nextText !== docText || (nextDocLabel !== undefined && nextDocLabel !== docLabel);
+      const errorChanged = nextDocError !== undefined && nextDocError !== docError;
+      const changed = nextText !== docText || (nextDocLabel !== undefined && nextDocLabel !== docLabel) || errorChanged;
       docText = nextText;
       if (nextDocLabel !== undefined) docLabel = nextDocLabel;
+      if (nextDocError !== undefined) docError = nextDocError;
       if (changed && targetPath) {
         void runDiff();
       } else if (changed) {
         syncLeftControls();
+        view.render();
+      }
+    },
+    setTargetPath(nextTargetPath: string | null, nextDocError?: TextDiffResult | null) {
+      if (disposed) return;
+      if (nextDocError !== undefined) docError = nextDocError;
+      targetPath = nextTargetPath;
+      if (targetPath) {
+        void runDiff();
+      } else {
+        generation += 1;
+        loading = false;
+        syncLeftControls();
+        view.setHasTarget(false);
+        view.setLoading(false);
+        view.setResult(null, null);
         view.render();
       }
     },

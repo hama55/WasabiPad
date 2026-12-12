@@ -296,7 +296,7 @@ export function sourcePathForViewer(
   displayPath: string,
 ): string | null {
   return savePath ?? (
-    isAssetViewerFormat(format) || format === "sqlite" || format === "office" || format === "binary"
+    isAssetViewerFormat(format) || format === "sqlite" || format === "office" || format === "binary" || format === "diff"
       ? displayPath
       : null
   );

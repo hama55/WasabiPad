@@ -43,17 +43,18 @@ describe("Feature: viewer viewport layout", () => {
     expect(style).toMatch(/:root\.markdown-heading-underlines\s+article\s+:where\(h1,\s*h2,\s*h3,\s*h4,\s*h5,\s*h6\)\s*\{[^}]*border-bottom:/s);
   });
 
-  // Feature: Markdownプレビューのカーソル表示
-  // Scenario: 対象ブロックの本文位置を保ったまま左端を色付けする
-  // Given: viewer.cssにカーソル対象ブロックのスタイルがある
-  // When: カーソル対象ブロックの表示規則を確認する
-  // Then: アクセント色の帯を左側へ描画し、境界線や余白で本文を押し下げない
-  it("Scenario: カーソル対象ブロックの本文をずらさず左端を色付けする", () => {
-    expect(style).toMatch(
-      /\.viewer-caret-line\s*\{[^}]*box-shadow:\s*inset 3px 0 0 color-mix\(in srgb,\s*var\(--accent\)\s+30%,\s*transparent\);[^}]*\}/s,
-    );
-    expect(style).not.toMatch(/\.viewer-caret-line\s*\{[^}]*border-left:/s);
-    expect(style).not.toMatch(/\.viewer-caret-line\s*\{[^}]*padding-left:/s);
+  // Feature: Markdownプレビューのオーバーレイキャレット表示
+  // Scenario: DOM非変更オーバーレイでキャレットとIME入力を表示し、縦帯とDOM挿入キャレットを廃止する
+  // Given: viewer.cssのMarkdownプレビュー用スタイルを読み込む
+  // When: 廃止クラスと新規オーバーレイクラスの定義を確認する
+  // Then: .viewer-caret-line と .viewer-markdown-caret は存在せず、オーバーレイキャレット・構文記号上スタイル・IME入力層が定義されている
+  it("Scenario: 本文DOMを動かさないオーバーレイキャレットとIME入力層のCSSを定義する", () => {
+    expect(style).not.toMatch(/\.viewer-caret-line\s*\{/);
+    expect(style).not.toMatch(/\.viewer-markdown-caret\s*\{/);
+    expect(style).toMatch(/\.viewer-markdown-overlay\s*\{[^}]*position:\s*absolute;[^}]*pointer-events:\s*none;/s);
+    expect(style).toMatch(/\.viewer-markdown-caret-overlay\s*\{[^}]*position:\s*absolute;/s);
+    expect(style).toMatch(/\.viewer-markdown-caret-overlay\.is-syntax\s*\{[^}]*border-left:\s*2px dashed var\(--syntax-caret\);/s);
+    expect(style).toMatch(/\.viewer-markdown-input\s*\{[^}]*position:\s*absolute;/s);
   });
 
   // Feature: ビューアステータスバーのテーマ枠色化と1行固定

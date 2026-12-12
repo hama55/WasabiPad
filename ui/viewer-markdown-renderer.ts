@@ -8,13 +8,10 @@ import type { Plugin } from "unified";
 import type { ViewerSelection } from "./api";
 import {
   MARKDOWN_CLOBBER_PREFIX,
-  markdownBlockSelected,
   markdownHighlightTargets,
   markdownHeadingSlug,
-  placeMarkdownCaret,
   renderRawHtml,
 } from "./viewer-markdown";
-import { isCollapsedViewerSelection } from "./viewer-selection";
 import {
   markdownCodeBlockSourceSegments,
   markdownInlineCodeSourceSegments,
@@ -36,6 +33,8 @@ export interface MarkdownRenderOptions {
   sourcePath?: string | null;
   archivePath?: string | null;
   breaks?: boolean;
+  isInlineViewer?: boolean;
+  inlineEditable?: boolean;
 }
 
 export const MARKDOWN_IMAGE_SOURCE_ATTRIBUTE = "data-wasabipad-src";
@@ -77,7 +76,7 @@ const sourceMapSanitizeSchema = {
     ],
     a: [...(defaultSchema.attributes?.a ?? []), "target", "rel"],
     img: [...(defaultSchema.attributes?.img ?? []), MARKDOWN_IMAGE_SOURCE_ATTRIBUTE, "dataWasabipadMarkdownSrc"],
-    input: [...(defaultSchema.attributes?.input ?? []), "ariaLabel", "className"],
+    input: [...(defaultSchema.attributes?.input ?? []), "ariaLabel", "className", "dataTaskLine", "dataTaskCol"],
   },
 };
 
@@ -315,11 +314,23 @@ function deferMarkdownImageSources(article: HTMLElement) {
   });
 }
 
-function decorateTaskListItems(article: HTMLElement) {
+function decorateTaskListItems(article: HTMLElement, sourceText: string, inlineEditable: boolean) {
+  const sourceLines = sourceText.split(/\r\n|\r|\n/);
   article.querySelectorAll<HTMLLIElement>("li").forEach((item) => {
     const checkbox = item.querySelector<HTMLInputElement>("input[type=checkbox]");
     if (!checkbox) return;
-    checkbox.disabled = true;
+    const sourceLine = Number(item.dataset.sourceStart);
+    if (Number.isInteger(sourceLine) && sourceLine >= 0 && sourceLine < sourceLines.length) {
+      const match = /^[\t ]*(?:> ?)*(?:[-+*]|\d+[.)])\s+\[([ xX])\]/.exec(sourceLines[sourceLine]);
+      if (match) {
+        const bracketIndex = match[0].lastIndexOf("[");
+        const col = [...sourceLines[sourceLine].slice(0, bracketIndex + 1)].length;
+        checkbox.dataset.taskLine = String(sourceLine);
+        checkbox.dataset.taskCol = String(col);
+      }
+    }
+    checkbox.disabled = !inlineEditable;
+    if (inlineEditable) checkbox.tabIndex = -1;
     checkbox.className = "viewer-markdown-task";
     checkbox.setAttribute("aria-label", checkbox.checked ? "完了" : "未完了");
     item.classList.add("viewer-markdown-task-list-item");
@@ -351,7 +362,9 @@ function markdownLinkTitle(
   options: MarkdownRenderOptions,
 ): string {
   if (isSameDocumentMarkdownLink(options.sourcePath ?? null, href)) {
-    return "クリックで同じ文書内を移動";
+    return options.isInlineViewer || options.inlineEditable
+      ? "Ctrl+クリックで同じ文書内を移動"
+      : "クリックで同じ文書内を移動";
   }
   if (isExternalMarkdownLink(href)) {
     return "Ctrl+クリックで既定のブラウザで開く";
@@ -364,7 +377,7 @@ function markdownLinkTitle(
 
 export function renderMarkdownDocument(
   text: string,
-  selection: ViewerSelection | null,
+  _selection: ViewerSelection | null,
   options: MarkdownRenderOptions = {},
 ): MarkdownRenderResult {
   const article = document.createElement("article");
@@ -382,18 +395,10 @@ export function renderMarkdownDocument(
   article.innerHTML = html;
   // DOM挿入直後のブラウザ任せの全件読込を止め、viewer.tsの上限付きローダーへ渡す。
   deferMarkdownImageSources(article);
-  decorateTaskListItems(article);
+  decorateTaskListItems(article, text, options.inlineEditable === true);
   assignMarkdownHeadingIds(article);
   const sourceElements = [...article.querySelectorAll<HTMLElement>("[data-source-start]")];
   const highlightTargets = markdownHighlightTargets(sourceElements);
-  highlightTargets.forEach((element) => {
-    const start = Number(element.dataset.sourceStart);
-    const end = Number(element.dataset.sourceEnd);
-    const selected = markdownBlockSelected(selection, start, end);
-    element.classList.toggle("viewer-source-selected", !isCollapsedViewerSelection(selection) && selected);
-    element.classList.toggle("viewer-caret-line", isCollapsedViewerSelection(selection) && selected);
-  });
-  placeMarkdownCaret(highlightTargets, text, selection);
   article.querySelectorAll("a").forEach((link) => {
     link.target = "_blank";
     link.rel = "noreferrer";

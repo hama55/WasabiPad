@@ -272,4 +272,41 @@ describe("Feature: LiveViewers", () => {
     });
     vi.useRealTimers();
   });
+
+  // Feature: Markdownプレビュー直接編集の反映タイミング制御
+  // Scenario: 通常文書ではimmediate指定で16ms以内に更新し、大きい文書では120msデバウンスへ自動フォールバックする
+  // Given: shouldDebounceRefresh が false と true のそれぞれの LiveViewers
+  // When: scheduleRefresh({ immediate: true }) を呼んで16msと120ms経過させる
+  // Then: 通常文書は16msで更新され、大きい文書は16msでは更新されず120msで更新される
+  it("Scenario: 通常文書はimmediate指定で16ms更新し、大きい文書は120msデバウンスへフォールバックする", async () => {
+    vi.useFakeTimers();
+    const fastUpdate = vi.fn(async () => true);
+    const fastViewers = new LiveViewers({
+      openViewer: async () => "viewer-fast",
+      updateViewer: fastUpdate,
+      shouldDebounceRefresh: () => false,
+      wholeRange: async () => ({ start: { line: 0, col: 0 }, end: { line: 0, col: 4 } }),
+      textInRange: async () => "fast",
+    });
+    await fastViewers.open("markdown", null, { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } });
+    fastViewers.scheduleRefresh({ immediate: true, scrollMode: "nearest" });
+    await vi.advanceTimersByTimeAsync(16);
+    expect(fastUpdate).toHaveBeenCalledOnce();
+
+    const slowUpdate = vi.fn(async () => true);
+    const slowViewers = new LiveViewers({
+      openViewer: async () => "viewer-slow",
+      updateViewer: slowUpdate,
+      shouldDebounceRefresh: () => true,
+      wholeRange: async () => ({ start: { line: 0, col: 0 }, end: { line: 0, col: 4 } }),
+      textInRange: async () => "slow",
+    });
+    await slowViewers.open("markdown", null, { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } });
+    slowViewers.scheduleRefresh({ immediate: true, scrollMode: "nearest" });
+    await vi.advanceTimersByTimeAsync(16);
+    expect(slowUpdate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(104);
+    expect(slowUpdate).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
 });

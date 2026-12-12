@@ -18,7 +18,7 @@ ab：単語単位で検索する。例：cat は scatter の一部には一致�
 
 置換
 置換：検索で見つけた一致を選択中なら置換して次へ進む。それ以外は次の一致を探す。
-選択のみ：本文で選んだ範囲に完全に収まる一致だけ一括置換する。検索・置換欄へ移動しても対象範囲を保持する。本文で選び直すと対象範囲を更新する。選択がなければ使えない。
+選択のみ：全て検索パネルが開いていて選択項目があるときはその選択項目を一括置換する。それ以外は本文で選んだ範囲に完全に収まる一致だけ一括置換する。検索・置換欄へ移動しても対象範囲を保持する。本文で選び直すと対象範囲を更新する。選択がなければ使えない。
 全置換：現在の文書全体を置換する。
 置換欄が空なら一致文字列を削除する。検索欄が空なら置換しない。
 
@@ -74,6 +74,7 @@ export class FindBar {
     private onFindAll?: (query: SearchHighlightQuery) => Promise<void>,
     onCancelFind?: () => void,
     onVisibilityChange?: (open: boolean) => void,
+    private onQueryChange?: (query: SearchHighlightQuery) => void,
   ) {
     this.onFind = onFind;
     this.onReplaceAll = onReplaceAll;
@@ -240,6 +241,7 @@ export class FindBar {
       this.runFind(forward);
       return;
     }
+    this.onQueryChange?.(this.query);
     this.debounceTimer = window.setTimeout(() => {
       this.debounceTimer = undefined;
       this.runFind(forward);

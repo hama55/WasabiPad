@@ -15,6 +15,9 @@ export const INLINE_PREVIEW_MESSAGES = {
   CSV_EDIT_MESSAGE: "wasabipad-viewer-csv-edit",
   CSV_EDIT_STATE_MESSAGE: "wasabipad-viewer-csv-edit-state",
   CSV_SAVE_MESSAGE: "wasabipad-viewer-csv-save",
+  MARKDOWN_EDIT_STATE_MESSAGE: "wasabipad-viewer-markdown-edit-state",
+  MARKDOWN_COMMAND_MESSAGE: "wasabipad-viewer-markdown-command",
+  MARKDOWN_SAVE_MESSAGE: "wasabipad-viewer-markdown-save",
   FONT_MESSAGE: "wasabipad-viewer-font",
   FONT_SIZE_MESSAGE: "wasabipad-viewer-font-size",
   MARKDOWN_SOFT_BREAKS_MESSAGE: "wasabipad-viewer-markdown-soft-breaks",
@@ -51,4 +54,79 @@ export interface PreviewStatus {
   busy: boolean;
   kind?: "standard" | "external";
   error?: boolean;
+}
+
+export type PreviewScrollMode = "nearest" | "center" | "none";
+
+export type PreviewMoveDirection =
+  | "left"
+  | "right"
+  | "up"
+  | "down"
+  | "lineStart"
+  | "lineEnd"
+  | "docStart"
+  | "docEnd"
+  | "pageUp"
+  | "pageDown";
+
+export type PreviewEditCommand =
+  | { kind: "insertText"; text: string }
+  | { kind: "backspace" }
+  | { kind: "delete" }
+  | { kind: "enter" }
+  | { kind: "tab"; shift?: boolean }
+  | { kind: "move"; direction: PreviewMoveDirection; extend?: boolean; word?: boolean }
+  | { kind: "selectAll" }
+  | { kind: "undo" }
+  | { kind: "redo" }
+  | { kind: "copy" }
+  | { kind: "cut" }
+  | { kind: "pasteText"; text: string }
+  | { kind: "pasteImage"; bytes: number[]; mimeType: string }
+  | { kind: "pasteFromClipboard" }
+  | { kind: "toggleTask"; line: number; col: number; checked: boolean };
+
+const PREVIEW_MOVE_DIRECTIONS = new Set<string>([
+  "left", "right", "up", "down", "lineStart", "lineEnd", "docStart", "docEnd", "pageUp", "pageDown",
+]);
+
+export function isPreviewEditCommand(value: unknown): value is PreviewEditCommand {
+  if (!value || typeof value !== "object") return false;
+  const command = value as Record<string, unknown>;
+  switch (command.kind) {
+    case "insertText":
+    case "pasteText":
+      return typeof command.text === "string";
+    case "backspace":
+    case "delete":
+    case "enter":
+    case "selectAll":
+    case "undo":
+    case "redo":
+    case "copy":
+    case "cut":
+    case "pasteFromClipboard":
+      return true;
+    case "tab":
+      return command.shift === undefined || typeof command.shift === "boolean";
+    case "move":
+      return typeof command.direction === "string"
+        && PREVIEW_MOVE_DIRECTIONS.has(command.direction)
+        && (command.extend === undefined || typeof command.extend === "boolean")
+        && (command.word === undefined || typeof command.word === "boolean");
+    case "pasteImage":
+      return typeof command.mimeType === "string"
+        && command.mimeType.startsWith("image/")
+        && Array.isArray(command.bytes)
+        && command.bytes.length > 0
+        && command.bytes.length <= 25 * 1024 * 1024
+        && command.bytes.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255);
+    case "toggleTask":
+      return Number.isInteger(command.line) && (command.line as number) >= 0
+        && Number.isInteger(command.col) && (command.col as number) >= 0
+        && typeof command.checked === "boolean";
+    default:
+      return false;
+  }
 }

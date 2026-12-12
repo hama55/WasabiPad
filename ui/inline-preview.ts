@@ -1,13 +1,14 @@
 import { EXTERNAL_SOURCE_NAVIGATION_RESULT, isExternalSourceNavigationRequest, type ExternalSourceNavigator } from "./external-source-navigation";
 import { EXTERNAL_PREFERENCE_READY, EXTERNAL_PREFERENCE_RESULT, isExternalPreferenceRequest } from "./external-preview-preferences";
 import { setInlinePreviewFocus } from "./api";
-import type { ViewerFormat, ViewerPayload, ViewerSelection } from "./api";
+import type { TextDiffResult, ViewerFormat, ViewerPayload, ViewerSelection } from "./api";
 import { runAsyncBoundary } from "./async-boundary";
 import { isViewerFormat, type EnabledStandardPreviews } from "./viewer-formats";
 import { isViewerSelection } from "./viewer-payload";
 import { isMemoryExternalOutputPath } from "./viewer-external-output";
-import { INLINE_PREVIEW_MESSAGES } from "./inline-preview-protocol";
+import { INLINE_PREVIEW_MESSAGES, isPreviewEditCommand, type PreviewEditCommand, type PreviewScrollMode } from "./inline-preview-protocol";
 import type { ExternalPreviewHeaderSourceKind, PreviewStatus } from "./inline-preview-protocol";
+import type { ViewerSelectionWithCaret } from "./viewer-selection";
 import { DEFAULT_CSV_DELIMITER } from "./viewer-delimiter";
 
 const {
@@ -57,6 +58,9 @@ export interface InlinePreviewPorts {
   canEditCsv?: () => boolean;
   onCsvEdit?: (row: string, line: number, start: number, end: number, text: string) => Promise<void>;
   onCsvSave?: () => void | Promise<void>;
+  canEditMarkdown?: () => boolean;
+  onMarkdownCommand?: (command: PreviewEditCommand) => void | Promise<void>;
+  onMarkdownSave?: (saveAs: boolean) => void | Promise<void>;
   onFontFamilyChange?: (family: string) => void;
   onFullscreenChange?: () => void | Promise<void>;
   onClose?: (returnFocus: boolean) => void | Promise<void>;
@@ -64,7 +68,7 @@ export interface InlinePreviewPorts {
   onRevealExternalOutput?: () => void | Promise<void>;
   onSaveExternalPreview?: () => void | Promise<void>;
   onGitOpenFile?: (path: string, commit: string, file: string) => void | Promise<void>;
-  onSelectionChange?: (selection: ViewerSelection) => void | Promise<void>;
+  onSelectionChange?: (selection: ViewerSelectionWithCaret) => void | Promise<void>;
   onMarkdownLink?: (href: string, newTab: boolean) => void | Promise<void>;
   onExternalOutputReleased?: (path: string) => void | Promise<void>;
   onExternalPreference?: (key: string, value: boolean | undefined, isCurrent: () => boolean) => Promise<boolean | null>;
@@ -102,6 +106,8 @@ export class InlinePreview {
   private editedCsvPayload: ViewerPayload | null = null;
   private csvEditToken = 0;
   private csvTokenPayload: ViewerPayload | null = null;
+  private markdownEditToken = 0;
+  private pendingScrollMode: PreviewScrollMode | undefined = undefined;
   private fontFamily: string | null = null;
   private fontSize: number | null = null;
   private markdownSoftBreaks = true;
@@ -113,6 +119,8 @@ export class InlinePreview {
   private fullscreen = false;
   private visible = true;
   private pendingMarkdownFragment: string | null = null;
+  private pendingDiffTargetPath: string | null = null;
+  private pendingDiffDocError: TextDiffResult | null = null;
   private previewFocused = false;
 
   constructor(
@@ -254,6 +262,25 @@ export class InlinePreview {
           && event.data.token === this.csvEditToken
           && !this.payload.external_output_path && this.ports.canEditCsv?.()) {
           this.notifyPort(() => this.ports.onCsvSave?.());
+        }
+        return;
+      }
+      if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_COMMAND_MESSAGE) {
+        if (!this.clearing && this.payload?.format === "markdown" && !this.payload.external_output_path
+          && event.data.token === this.markdownEditToken
+          && this.ports.onMarkdownCommand
+          && this.ports.canEditMarkdown?.()
+          && isPreviewEditCommand(event.data.command)) {
+          this.notifyPort(() => this.ports.onMarkdownCommand?.(event.data.command));
+        }
+        return;
+      }
+      if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_SAVE_MESSAGE) {
+        if (!this.clearing && this.payload?.format === "markdown" && !this.payload.external_output_path
+          && event.data.token === this.markdownEditToken
+          && typeof event.data.saveAs === "boolean"
+          && this.ports.canEditMarkdown?.()) {
+          this.notifyPort(() => this.ports.onMarkdownSave?.(event.data.saveAs));
         }
         return;
       }
@@ -516,6 +543,11 @@ export class InlinePreview {
     this.send();
   }
 
+  setDiffInitialState(targetPath: string | null, docError: TextDiffResult | null = null) {
+    this.pendingDiffTargetPath = targetPath;
+    this.pendingDiffDocError = docError;
+  }
+
   async open(
     format: ViewerFormat,
     text: string,
@@ -542,6 +574,7 @@ export class InlinePreview {
     }
     this.label = label;
     this.payload = payload;
+    this.markdownEditToken++;
     this.activeRenderId = null;
     this.pendingResendRenderIds.clear();
     this.externalOutputPath = null;
@@ -556,7 +589,12 @@ export class InlinePreview {
     this.frame.contentWindow?.postMessage({ type: INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE }, window.location.origin);
   }
 
-  async update(label: string, text: string, selection: ViewerSelection | null): Promise<boolean> {
+  async update(
+    label: string,
+    text: string,
+    selection: ViewerSelection | null,
+    scrollMode?: PreviewScrollMode,
+  ): Promise<boolean> {
     if (!this.payload || label !== this.label) return false;
     const currentPayload = this.payload;
     this.payload = {
@@ -567,9 +605,21 @@ export class InlinePreview {
       archive_entry: currentPayload.archive_entry,
       external_output_path: currentPayload.external_output_path,
     };
+    this.pendingScrollMode = scrollMode;
     // External output changes only on explicit regeneration; caret sync must not restart it.
     if (!currentPayload.external_output_path) this.send();
     return true;
+  }
+
+  syncMarkdownEditState() {
+    if (!this.ready || !this.payload) return;
+    const editable = this.payload.format === "markdown"
+      && !this.payload.external_output_path
+      && this.ports.canEditMarkdown?.() === true;
+    this.frame.contentWindow?.postMessage({
+      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_EDIT_STATE_MESSAGE,
+      editable,
+    }, window.location.origin);
   }
 
   async close(label: string, viewerAlreadyCleared = false): Promise<void> {
@@ -598,6 +648,8 @@ export class InlinePreview {
     this.setPreviewStatus(null);
     this.label = "";
     this.pendingMarkdownFragment = null;
+    this.pendingDiffTargetPath = null;
+    this.pendingDiffDocError = null;
     this.host.hidden = true;
     this.notifyPort(() => this.ports.onAvailabilityChange?.(false, label));
   }
@@ -728,14 +780,30 @@ export class InlinePreview {
       this.csvTokenPayload = payload;
       this.csvEditToken++;
     }
+    const isDiffPayload = payload.format === "diff" && !payload.external_output_path;
+    const isMarkdownPayload = payload.format === "markdown" && !payload.external_output_path;
+    const markdownEditable = isMarkdownPayload && this.ports.canEditMarkdown?.() === true;
+    const scrollMode = this.pendingScrollMode;
+    this.pendingScrollMode = undefined;
+    const diffTargetPath = isDiffPayload ? this.pendingDiffTargetPath : null;
+    const diffDocError = isDiffPayload ? this.pendingDiffDocError : null;
     target.postMessage({
       type: PAYLOAD_MESSAGE,
       payload,
       ...(editablePayload ? { csv_edit_token: this.csvEditToken } : {}),
+      ...(isMarkdownPayload ? { markdown_edit_token: this.markdownEditToken, markdown_editable: markdownEditable } : {}),
+      ...(scrollMode ? { scroll_mode: scrollMode } : {}),
       ...(this.dynamicHtml && payload.format === "html" && !payload.external_output_path ? { dynamic_html: true } : {}),
+      ...(diffTargetPath !== null ? { diff_target_path: diffTargetPath } : {}),
+      ...(diffDocError !== null ? { diff_doc_error: diffDocError } : {}),
       ...(renderId ? { render_id: renderId } : {}),
     }, window.location.origin);
-    if (payload === this.payload) this.syncCsvEditState();
+    this.pendingDiffTargetPath = null;
+    this.pendingDiffDocError = null;
+    if (payload === this.payload) {
+      this.syncCsvEditState();
+      this.syncMarkdownEditState();
+    }
     if (this.pendingMarkdownFragment !== null && payload.format === "markdown" && !payload.external_output_path) {
       target.postMessage({
         type: MARKDOWN_FRAGMENT_MESSAGE,

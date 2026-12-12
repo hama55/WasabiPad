@@ -611,6 +611,9 @@ export const searchBinaryPreview = (
 export const pickDiffTargetFile = (defaultDir: string | null = null) =>
   invoke<string | null>(IPC_COMMANDS.pickDiffTargetFile, { defaultDir });
 
+export const setDiffTargetEntry = (relPath: string) =>
+  invoke<string>(IPC_COMMANDS.setDiffTargetEntry, { relPath });
+
 export const diffTextWithFile = (
   docText: string,
   targetPath: string,

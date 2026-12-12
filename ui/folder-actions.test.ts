@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "./api";
 import { showError } from "./dialogs";
 import { initialSession } from "./session";
-import { initSettings } from "./settings";
+import { initSettings, setSetting } from "./settings";
 import { addRegisteredCommand, commandsForKind } from "./registered-commands";
 import {
   FolderActions,
   isImagePath,
+  nextDuplicateName,
   openInOtherApp,
   revealInExplorer,
   type FolderActionsPorts,
@@ -58,6 +59,7 @@ function fixture(
   const sidebar = {
     setEntries: vi.fn(),
     selectByRelPath: vi.fn(),
+    selectByRelPaths: vi.fn(),
     refreshFolderEntries: vi.fn(async () => {}),
     expandAllFolder,
   };
@@ -68,6 +70,7 @@ function fixture(
     onAddFavorite: vi.fn(),
     onOpenPath: vi.fn(),
     onOpenAs: vi.fn(),
+    onOpenDiff: vi.fn(),
   } satisfies FolderActionsPorts;
   return {
     actions: new FolderActions(doc, ports, {
@@ -119,6 +122,7 @@ describe("Feature: FolderActions", () => {
       "コマンドを登録...",
       "切り取り",
       "コピー",
+      "複製",
       "アドレスバーに設定",
       "お気に入りに追加",
       "名前を変更...",
@@ -137,6 +141,7 @@ describe("Feature: FolderActions", () => {
       ["コマンドを登録...", MENU_ICON.command],
       ["切り取り", MENU_ICON.cut],
       ["コピー", MENU_ICON.copy],
+      ["複製", MENU_ICON.duplicate],
       ["アドレスバーに設定", MENU_ICON.address],
       ["お気に入りに追加", MENU_ICON.favorite],
       ["名前を変更...", MENU_ICON.rename],
@@ -1470,5 +1475,201 @@ describe("Feature: FolderActions", () => {
 
     expect(ports.sidebar.setEntries).not.toHaveBeenCalled();
     expect(doc.applyRenamed).not.toHaveBeenCalled();
+  });
+
+  // Feature: ファイル複製
+  // Scenario: 拡張子有無や複数ドット・連番既存の複製ファイル名をルール通り決定する
+  // Given: memo.md, memo_1.md, note.v1.md, README, .gitignore と既存ファイル集合
+  // When: nextDuplicateName を呼ぶ
+  // Then: 最後のドット前に _N を付け、既存連番・衝突があれば次の空き番号へインクリメントする
+  it("Scenario: 複製ファイル名の連番規則を正しく解決する", () => {
+    expect(nextDuplicateName("memo.md", new Set(["memo.md"]))).toBe("memo_1.md");
+    expect(nextDuplicateName("memo_1.md", new Set(["memo.md", "memo_1.md"]))).toBe("memo_2.md");
+    expect(nextDuplicateName("memo.md", new Set(["memo.md", "memo_1.md", "memo_2.md"]))).toBe("memo_3.md");
+    expect(nextDuplicateName("note.v1.md", new Set(["note.v1.md"]))).toBe("note.v1_1.md");
+    expect(nextDuplicateName("README", new Set(["readme"]))).toBe("README_1");
+    expect(nextDuplicateName(".gitignore", new Set([".gitignore"]))).toBe(".gitignore_1");
+  });
+
+  // Feature: ファイル複製
+  // Scenario: 単一実ファイルの右クリックから複製し、Undo/Redoとツリー選択に反映する
+  // Given: フォルダに memo.md がある
+  // When: 単一ファイル右クリックから複製を実行し、続けて undo -> redo を実行する
+  // Then: memo_1.md が作成・選択され、Undoで削除、Redoで再作成・再選択される
+  it("Scenario: 単一実ファイルを複製しUndo/Redoで取り消しとやり直しができる", async () => {
+    const { actions, dropdown, ports } = fixture();
+    vi.spyOn(api, "listFolderEntries").mockResolvedValue([
+      { name: "memo.md", is_dir: false, is_archive: false, is_link: false },
+    ]);
+    const copySpy = vi.spyOn(api, "copyEntryAs").mockResolvedValue({} as api.DocInfo);
+    const deleteSpy = vi.spyOn(api, "deleteEntryWithoutBackup").mockResolvedValue({} as api.DocInfo);
+
+    actions.showContextMenu(0, 0, { relPath: "memo.md", isDir: false });
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "複製")!.click();
+
+    await vi.waitFor(() => expect(ports.sidebar.selectByRelPaths).toHaveBeenCalledWith(["memo_1.md"]));
+    expect(copySpy).toHaveBeenCalledWith("memo.md", "", "memo_1.md", false);
+
+    actions.executeCommand("undo", []);
+    await vi.waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("memo_1.md"));
+    await vi.waitFor(() => expect(ports.sidebar.refreshFolderEntries).toHaveBeenCalledTimes(2));
+
+    actions.executeCommand("redo", []);
+    await vi.waitFor(() => expect(copySpy).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(ports.sidebar.selectByRelPaths).toHaveBeenCalledTimes(2));
+  });
+
+  // Feature: ファイル複製
+  // Scenario: 同一フォルダ内の連番兄弟を複数選択して複製しても衝突せず全て選択状態にする
+  // Given: memo.md と memo_1.md を選択している
+  // When: 複数選択右クリックメニューの複製を実行し、続けて undo する
+  // Then: memo_2.md と memo_3.md が作成されて両方選択され、1回のundoで両方削除される
+  it("Scenario: 複数ファイル同時複製で連番が衝突せず一括選択・一括Undoできる", async () => {
+    const { actions, dropdown, ports } = fixture();
+    vi.spyOn(api, "listFolderEntries").mockResolvedValue([
+      { name: "memo.md", is_dir: false, is_archive: false, is_link: false },
+      { name: "memo_1.md", is_dir: false, is_archive: false, is_link: false },
+    ]);
+    const copySpy = vi.spyOn(api, "copyEntryAs").mockResolvedValue({} as api.DocInfo);
+    const deleteSpy = vi.spyOn(api, "deleteEntryWithoutBackup").mockResolvedValue({} as api.DocInfo);
+
+    actions.showContextMenu(0, 0, { relPath: "memo.md", isDir: false }, [
+      { relPath: "memo.md", isDir: false },
+      { relPath: "memo_1.md", isDir: false },
+    ]);
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "複製")!.click();
+
+    await vi.waitFor(() => expect(ports.sidebar.selectByRelPaths).toHaveBeenCalledWith(["memo_2.md", "memo_3.md"]));
+    expect(copySpy).toHaveBeenNthCalledWith(1, "memo.md", "", "memo_2.md", false);
+    expect(copySpy).toHaveBeenNthCalledWith(2, "memo_1.md", "", "memo_3.md", false);
+
+    actions.executeCommand("undo", []);
+    await vi.waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+  });
+
+  // Feature: ファイル複製
+  // Scenario: 複製時の競合エラー（AlreadyExists）で次の空き番号へリトライする
+  // Given: 1回目 copyEntryAs(..., "memo_1.md", false) が AlreadyExists で失敗する
+  // When: 複製を実行する
+  // Then: memo_2.md で再試行して完了する
+  it("Scenario: 複製時の競合エラーを次の連番で自動リトライする", async () => {
+    const { actions, dropdown, ports } = fixture();
+    vi.spyOn(api, "listFolderEntries").mockResolvedValue([
+      { name: "memo.md", is_dir: false, is_archive: false, is_link: false },
+    ]);
+    const copySpy = vi.spyOn(api, "copyEntryAs")
+      .mockRejectedValueOnce(new Error("AlreadyExists"))
+      .mockResolvedValueOnce({} as api.DocInfo);
+
+    actions.showContextMenu(0, 0, { relPath: "memo.md", isDir: false });
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "複製")!.click();
+
+    await vi.waitFor(() => expect(ports.sidebar.selectByRelPaths).toHaveBeenCalledWith(["memo_2.md"]));
+    expect(copySpy).toHaveBeenNthCalledWith(1, "memo.md", "", "memo_1.md", false);
+    expect(copySpy).toHaveBeenNthCalledWith(2, "memo.md", "", "memo_2.md", false);
+  });
+
+  // Feature: 複数選択時の右クリックメニュー整理と2ファイルDiff
+  // Scenario: 実ファイル2件の複数選択時は単一対象専用項目を隠し許可項目とDiff・複製を表示する
+  // Given: writeClipboardText あり、差分プレビュー有効、実ファイル2件を選択
+  // When: 2件目上で右クリックメニューを表示し Diff をクリックする
+  // Then: 切り取り・コピー・複製・パスをコピー・Diff・削除のみ表示し、ツリー表示順で onOpenDiff を呼ぶ
+  it("Scenario: 実ファイル2件の複数選択時は複数対応項目とDiffのみ表示しDiffを起動できる", () => {
+    const writeClipboardText = vi.fn(async () => {});
+    const { actions, dropdown, ports } = fixture(writeClipboardText);
+    actions.showContextMenu(0, 0, { relPath: "second.txt", isDir: false }, [
+      { relPath: "first.txt", isDir: false },
+      { relPath: "second.txt", isDir: false },
+    ]);
+
+    expect([...dropdown.querySelectorAll(".dd-label")].map((label) => label.textContent)).toEqual([
+      "切り取り",
+      "コピー",
+      "複製",
+      "パスをコピー",
+      "Diff",
+      "削除",
+    ]);
+
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "Diff")!.click();
+    expect(ports.onOpenDiff).toHaveBeenCalledWith("first.txt", "second.txt");
+  });
+
+  // Feature: 複数選択時の右クリックメニュー整理と2ファイルDiff
+  // Scenario: 差分プレビュー無効時・3件選択時・フォルダ混在・仮想項目混在時の表示条件を守る
+  // Given: 各種複数選択状態と差分プレビュー設定
+  // When: showContextMenu を表示する
+  // Then: 条件を満たさないときは Diff や 複製 を非表示にし単一専用項目も出さない
+  it("Scenario: Diffと複製の表示条件を複数選択種別と設定に応じて制御する", () => {
+    const writeClipboardText = vi.fn(async () => {});
+    const { actions, dropdown } = fixture(writeClipboardText);
+
+    // 3ファイル選択時は Diff を隠す
+    actions.showContextMenu(0, 0, { relPath: "a.txt", isDir: false }, [
+      { relPath: "a.txt", isDir: false },
+      { relPath: "b.txt", isDir: false },
+      { relPath: "c.txt", isDir: false },
+    ]);
+    expect([...dropdown.querySelectorAll(".dd-label")].map((label) => label.textContent)).toEqual([
+      "切り取り",
+      "コピー",
+      "複製",
+      "パスをコピー",
+      "削除",
+    ]);
+
+    // フォルダ混在時は 複製・Diff を隠す
+    actions.showContextMenu(0, 0, { relPath: "a.txt", isDir: false }, [
+      { relPath: "docs", isDir: true },
+      { relPath: "a.txt", isDir: false },
+    ]);
+    expect([...dropdown.querySelectorAll(".dd-label")].map((label) => label.textContent)).toEqual([
+      "切り取り",
+      "コピー",
+      "パスをコピー",
+      "削除",
+    ]);
+
+    // 仮想項目混在時は 複製・Diff を隠し、単一選択扱いにもしない
+    actions.showContextMenu(0, 0, { relPath: "a.txt", isDir: false }, [
+      { relPath: "a.txt", isDir: false },
+      { relPath: "data.zip::inner.txt", isDir: false },
+    ]);
+    expect([...dropdown.querySelectorAll(".dd-label")].map((label) => label.textContent)).toEqual([
+      "切り取り",
+      "コピー",
+      "パスをコピー",
+      "削除",
+    ]);
+
+    // 差分プレビュー無効時は実ファイル2件でも Diff を隠す
+    setSetting("enabledStandardPreviews", {
+      markdown: true,
+      csv: true,
+      image: true,
+      video: true,
+      pdf: true,
+      html: true,
+      sqlite: true,
+      office: true,
+      git: true,
+      binary: true,
+      diff: false,
+    });
+    actions.showContextMenu(0, 0, { relPath: "a.txt", isDir: false }, [
+      { relPath: "a.txt", isDir: false },
+      { relPath: "b.txt", isDir: false },
+    ]);
+    expect([...dropdown.querySelectorAll(".dd-label")].map((label) => label.textContent)).toEqual([
+      "切り取り",
+      "コピー",
+      "複製",
+      "パスをコピー",
+      "削除",
+    ]);
   });
 });

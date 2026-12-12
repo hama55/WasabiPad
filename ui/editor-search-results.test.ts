@@ -167,4 +167,79 @@ describe("Feature: エディタ検索結果パネル", () => {
     expect(lineSpy).not.toHaveBeenCalled();
     panel.close();
   });
+
+  // Feature: エディタ検索結果パネルの複数選択
+  // Scenario: Ctrl+クリック・Shift+クリック・Shift+矢印・Ctrl+Aで複数選択でき、複数選択中は本文ジャンプしない
+  // Given: 4件の一致がある結果パネル
+  // When: 通常クリック、Ctrl+クリック、Shift+クリック、Shift+ArrowDown、Ctrl+A、clearSelection を順に実行する
+  // Then: 選択集合とヘッダ選択件数表示が期待通り更新され、複数選択操作では ports.select が呼ばれない
+  it("Scenario: Shift/Ctrlクリックとキーボードで複数選択し本文ジャンプせずに選択件数を表示する", async () => {
+    const matches = [
+      { start: { line: 0, col: 0 }, end: { line: 0, col: 3 } },
+      { start: { line: 1, col: 0 }, end: { line: 1, col: 3 } },
+      { start: { line: 2, col: 0 }, end: { line: 2, col: 3 } },
+      { start: { line: 3, col: 0 }, end: { line: 3, col: 3 } },
+    ];
+    const select = vi.fn();
+    const onSelectionChange = vi.fn();
+    const panel = new EditorSearchResults({
+      search: async () => matches,
+      line: async () => "foo",
+      select,
+      onSelectionChange,
+    });
+    panel.open(query);
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(4));
+
+    const rows = () => [...document.querySelectorAll<HTMLButtonElement>(".editor-search-result")];
+    const selectionBadge = document.querySelector<HTMLElement>(".editor-search-results-selection")!;
+    const list = document.querySelector<HTMLElement>(".editor-search-results-list")!;
+    expect(list.getAttribute("aria-multiselectable")).toBe("true");
+
+    // 通常クリック: 1件選択 + 本文ジャンプ
+    rows()[0].click();
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(panel.selectionCount).toBe(1);
+    expect(selectionBadge.hidden).toBe(false);
+    expect(selectionBadge.textContent).toBe("1件選択");
+
+    // Ctrl+クリック: トグル追加（本文ジャンプしない）
+    rows()[2].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(panel.selectedMatches()).toEqual([matches[0], matches[2]]);
+    expect(selectionBadge.textContent).toBe("2件選択");
+
+    // Ctrl+クリック再押下: トグル解除
+    rows()[2].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    expect(panel.selectedMatches()).toEqual([matches[0]]);
+    expect(selectionBadge.textContent).toBe("1件選択");
+
+    // Shift+クリック: アンカー(index 2)からindex 3へ範囲選択、続けてindex 1へ伸縮
+    rows()[3].dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    expect(panel.selectedMatches()).toEqual([matches[2], matches[3]]);
+    expect(select).toHaveBeenCalledTimes(1);
+
+    rows()[1].dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    expect(panel.selectedMatches()).toEqual([matches[1], matches[2]]);
+    expect(select).toHaveBeenCalledTimes(1);
+
+    // Shift+ArrowUp: アンカー(index 2)を維持したままindex 0まで拡張
+    list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", shiftKey: true, bubbles: true }));
+    expect(panel.selectedMatches()).toEqual([matches[0], matches[1], matches[2]]);
+    expect(select).toHaveBeenCalledTimes(1);
+
+    // Ctrl+A: 全選択
+    list.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true }));
+    expect(panel.selectedMatches()).toEqual(matches);
+    expect(selectionBadge.textContent).toBe("4件選択");
+    expect(select).toHaveBeenCalledTimes(1);
+
+    // clearSelection: 全解除
+    panel.clearSelection();
+    expect(panel.selectionCount).toBe(0);
+    expect(selectionBadge.hidden).toBe(true);
+    expect(onSelectionChange).toHaveBeenLastCalledWith(0);
+
+    panel.close();
+  });
 });

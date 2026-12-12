@@ -9,6 +9,7 @@ export function scrollViewerCaret(
   elements: HTMLElement[],
   selection: ViewerSelection | null,
   rangeOf: (element: HTMLElement, index: number) => ViewerLineRange,
+  block: ScrollLogicalPosition = "center",
 ) {
   const line = selection?.end.line;
   if (line === undefined) return;
@@ -19,7 +20,7 @@ export function scrollViewerCaret(
       if (lineDistance(entry.range, line) < (nearest ? lineDistance(nearest.range, line) : Infinity)) return entry;
       return nearest;
     }, undefined);
-  target?.element.scrollIntoView?.({ block: "center", inline: "nearest" });
+  target?.element.scrollIntoView?.({ block, inline: "nearest" });
 }
 
 export function scrollViewerCell(

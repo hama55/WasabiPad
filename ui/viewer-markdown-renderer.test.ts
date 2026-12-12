@@ -1,7 +1,29 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { MARKDOWN_IMAGE_SOURCE_ATTRIBUTE, renderMarkdownDocument } from "./viewer-markdown-renderer";
+import { resolveMarkdownCaretTarget } from "./viewer-markdown";
 import { viewerSelectionFromDom } from "./viewer-selection";
+
+function textBeforeCaret(
+  container: HTMLElement,
+  article: HTMLElement,
+  source: string,
+  line: number,
+  col: number,
+): string {
+  const target = resolveMarkdownCaretTarget(article, source, { start: { line, col }, end: { line, col } });
+  expect(target).not.toBeNull();
+  expect(article.querySelector(".viewer-markdown-caret")).toBeNull();
+  expect(article.querySelector(".viewer-caret-line")).toBeNull();
+  const range = document.createRange();
+  range.selectNodeContents(container);
+  if (target!.textNode) {
+    range.setEnd(target!.textNode, target!.displayOffset);
+  } else {
+    range.setEnd(target!.element, 0);
+  }
+  return range.toString();
+}
 
 describe("Feature: Markdown viewer drawing boundary", () => {
   // Given: 箇条書き本文に同じ`Git`が2回あり、エディタ位置は1つ目の直前
@@ -10,16 +32,13 @@ describe("Feature: Markdown viewer drawing boundary", () => {
   it("Scenario: repeated text keeps the editor caret on the matching source occurrence", () => {
     const source = '- 通常のビルドはGitの作業ツリー状態に依存させない。`npm run build` では生成ファイルのGit差分を検査しない。';
     const firstGit = source.indexOf("Git");
+    const col = [...source.slice(0, firstGit)].length;
     const { article } = renderMarkdownDocument(source, {
-      start: { line: 0, col: [...source.slice(0, firstGit)].length },
-      end: { line: 0, col: [...source.slice(0, firstGit)].length },
+      start: { line: 0, col },
+      end: { line: 0, col },
     });
-    const caret = article.querySelector(".viewer-markdown-caret");
-    const range = document.createRange();
-    range.selectNodeContents(article.querySelector("li")!);
-    range.setEndBefore(caret!);
 
-    expect(range.toString()).toBe("通常のビルドは");
+    expect(textBeforeCaret(article.querySelector("li")!, article, source, 0, col)).toBe("通常のビルドは");
   });
 
   // Given: プレビュー本文に同じ`Git`が2回ある
@@ -94,16 +113,13 @@ describe("Feature: Markdown viewer drawing boundary", () => {
   it("Scenario: escaped Markdown punctuation preserves the following caret position", () => {
     const source = String.raw`\*Git* and Git`;
     const firstGit = source.indexOf("Git");
+    const col = [...source.slice(0, firstGit)].length;
     const { article } = renderMarkdownDocument(source, {
-      start: { line: 0, col: [...source.slice(0, firstGit)].length },
-      end: { line: 0, col: [...source.slice(0, firstGit)].length },
+      start: { line: 0, col },
+      end: { line: 0, col },
     });
-    const caret = article.querySelector(".viewer-markdown-caret")!;
-    const range = document.createRange();
-    range.selectNodeContents(article);
-    range.setEndBefore(caret);
 
-    expect(range.toString()).toBe("*");
+    expect(textBeforeCaret(article, article, source, 0, col)).toBe("*");
   });
 
   // Given: UTF-16では2単位になる絵文字の後ろにMarkdown本文がある
@@ -116,12 +132,8 @@ describe("Feature: Markdown viewer drawing boundary", () => {
       start: { line: 0, col: column },
       end: { line: 0, col: column },
     });
-    const caret = article.querySelector(".viewer-markdown-caret")!;
-    const range = document.createRange();
-    range.selectNodeContents(article);
-    range.setEndBefore(caret);
 
-    expect(range.toString()).toBe("🌱 ");
+    expect(textBeforeCaret(article, article, source, 0, column)).toBe("🌱 ");
   });
 
   // Given: 閉じフェンスのない有効なコードブロック
@@ -133,12 +145,8 @@ describe("Feature: Markdown viewer drawing boundary", () => {
       start: { line: 2, col: 0 },
       end: { line: 2, col: 0 },
     });
-    const caret = article.querySelector(".viewer-markdown-caret")!;
-    const range = document.createRange();
-    range.selectNodeContents(article);
-    range.setEndBefore(caret);
 
-    expect(range.toString()).toBe("alpha\n");
+    expect(textBeforeCaret(article, article, source, 2, 0)).toBe("alpha\n");
     document.body.append(article);
     const mappedText = article.querySelector<HTMLElement>("[data-source-offset-start]")?.firstChild;
     window.getSelection()?.setBaseAndExtent(mappedText!, "alpha\n".length, mappedText!, "alpha\n".length);
@@ -157,12 +165,8 @@ describe("Feature: Markdown viewer drawing boundary", () => {
       start: { line: 1, col: 4 },
       end: { line: 1, col: 4 },
     });
-    const caret = article.querySelector(".viewer-markdown-caret")!;
-    const range = document.createRange();
-    range.selectNodeContents(article);
-    range.setEndBefore(caret);
 
-    expect(range.toString()).toBe("alpha\n");
+    expect(textBeforeCaret(article, article, source, 1, 4)).toBe("alpha\n");
     document.body.append(article);
     const codeText = [...article.querySelectorAll<HTMLElement>("[data-source-offset-start]")]
       .find((span) => span.textContent === "beta")?.firstChild;
@@ -183,11 +187,7 @@ describe("Feature: Markdown viewer drawing boundary", () => {
       end: { line: 1, col: 4 },
     });
     const secondItem = article.querySelectorAll("li")[1]!;
-    const caret = secondItem.querySelector(".viewer-markdown-caret")!;
-    const range = document.createRange();
-    range.selectNodeContents(secondItem);
-    range.setEndBefore(caret);
-    expect(range.toString()).toBe("be");
+    expect(textBeforeCaret(secondItem, article, source, 1, 4)).toBe("be");
 
     document.body.append(article);
     const text = [...secondItem.querySelectorAll<HTMLElement>("[data-source-offset-start]")]
@@ -208,12 +208,8 @@ describe("Feature: Markdown viewer drawing boundary", () => {
       start: { line: 1, col: 2 },
       end: { line: 1, col: 2 },
     });
-    const caret = article.querySelector(".viewer-markdown-caret")!;
-    const range = document.createRange();
-    range.selectNodeContents(article);
-    range.setEndBefore(caret);
 
-    expect(range.toString()).toBe("alpha\n");
+    expect(textBeforeCaret(article, article, source, 1, 2)).toBe("alpha\n");
   });
 
   // Given: リスト内と引用内にフェンス付きコードブロックがある
@@ -225,30 +221,22 @@ describe("Feature: Markdown viewer drawing boundary", () => {
       start: { line: 1, col: 2 },
       end: { line: 1, col: 2 },
     }).article;
-    const listCaret = list.querySelectorAll("pre")[0]?.querySelector(".viewer-markdown-caret");
-    const listRange = document.createRange();
-    listRange.selectNodeContents(list.querySelectorAll("pre")[0]!);
-    listRange.setEndBefore(listCaret!);
-    expect(listRange.toString()).toBe("");
+    expect(textBeforeCaret(list.querySelectorAll("pre")[0]!, list, source, 1, 2)).toBe("");
 
     const { article } = renderMarkdownDocument(source, {
       start: { line: 4, col: 2 },
       end: { line: 4, col: 2 },
     });
-    const caret = article.querySelectorAll("pre")[1]?.querySelector(".viewer-markdown-caret");
-    const range = document.createRange();
-    range.selectNodeContents(article.querySelectorAll("pre")[1]!);
-    range.setEndBefore(caret!);
-
-    expect(range.toString()).toBe("");
+    expect(textBeforeCaret(article.querySelectorAll("pre")[1]!, article, source, 4, 2)).toBe("");
   });
 
   // Given: 見出しと外部リンクを含み、見出し行の途中にあるキャレット
   // When: Markdown専用rendererで文書を描画する
-  // Then: 対応する要素を選択位置へ表示し、リンクを安全な別タブへ設定する
+  // Then: DOMを汚さずにソース位置を保持し、リンクを安全な別タブへ設定する
   it("Scenario: Markdown描画とキャレット配置を専用rendererへ委譲する", () => {
+    const source = "# hello\n\n[link](https://example.com)";
     const { article, highlightTargets } = renderMarkdownDocument(
-      "# hello\n\n[link](https://example.com)",
+      source,
       {
         start: { line: 0, col: 4 },
         end: { line: 0, col: 4 },
@@ -256,7 +244,8 @@ describe("Feature: Markdown viewer drawing boundary", () => {
     );
 
     expect(article.querySelector("h1")?.dataset.sourceStart).toBe("0");
-    expect(article.querySelector(".viewer-markdown-caret")).not.toBeNull();
+    expect(article.querySelector(".viewer-markdown-caret")).toBeNull();
+    expect(textBeforeCaret(article.querySelector("h1")!, article, source, 0, 4)).toBe("he");
     expect(article.querySelector("a")?.target).toBe("_blank");
     expect(article.querySelector("a")?.rel).toBe("noreferrer");
     expect(article.querySelector("a")?.title).toBe("Ctrl+クリックで既定のブラウザで開く");
@@ -406,16 +395,13 @@ describe("Feature: Markdown viewer drawing boundary", () => {
   it("Scenario: raw HTML normalization does not shift following source positions", () => {
     const source = "<a id='legacy'></a> Git";
     const firstGit = source.indexOf("Git");
+    const col = [...source.slice(0, firstGit)].length;
     const { article } = renderMarkdownDocument(source, {
-      start: { line: 0, col: [...source.slice(0, firstGit)].length },
-      end: { line: 0, col: [...source.slice(0, firstGit)].length },
+      start: { line: 0, col },
+      end: { line: 0, col },
     });
-    const caret = article.querySelector(".viewer-markdown-caret")!;
-    const range = document.createRange();
-    range.selectNodeContents(article);
-    range.setEndBefore(caret);
 
-    expect(range.toString()).toBe("</a> ");
+    expect(textBeforeCaret(article, article, source, 0, col)).toBe("</a> ");
   });
 
   // Feature: Markdownプレビューの通常改行

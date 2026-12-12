@@ -7,8 +7,9 @@ import {
   markdownHeadingSlug,
   markdownBlockSelected,
   markdownHighlightTargets,
-  placeMarkdownCaret,
+  renderMarkdownOverlay,
   renderRawHtml,
+  resolveMarkdownCaretTarget,
   scrollMarkdownFragment,
   scrollMarkdownCaret,
 } from "./viewer-markdown";
@@ -154,10 +155,11 @@ describe("Feature: Markdown viewer specifications", () => {
     expect(markdownBlockSelected(selection, 4, 5)).toBe(false);
   });
 
-  // Given: ソース `# hello` に対応する見出しDOMと4列目のキャレット
-  // When: `placeMarkdownCaret`を呼ぶ
-  // Then: 見出しの先頭ではなく`he`の直後へキャレットを挿入する
-  it("Scenario: Markdownキャレットを選択位置へ表示する", () => {
+  // Given: ソース `# hello` に対応する見出しDOMと4列目・0列目（記号上）のキャレット
+  // When: `resolveMarkdownCaretTarget`を呼ぶ
+  // Then: 本文DOMを分割せず `he` の直後（offset=2, onSyntax=false）と記号上（offset=0, onSyntax=true）を解決する
+  it("Scenario: 本文DOMを分割せずにMarkdownキャレット位置と構文記号上を解決する", () => {
+    const article = document.createElement("article");
     const heading = document.createElement("h1");
     heading.dataset.sourceStart = "0";
     heading.dataset.sourceEnd = "1";
@@ -166,23 +168,31 @@ describe("Feature: Markdown viewer specifications", () => {
     text.dataset.sourceOffsetEnd = "7";
     text.textContent = "hello";
     heading.appendChild(text);
+    article.appendChild(heading);
 
-    placeMarkdownCaret([heading], "# hello", {
+    const bodyTarget = resolveMarkdownCaretTarget(article, "# hello", {
       start: { line: 0, col: 4 },
       end: { line: 0, col: 4 },
     });
+    expect(bodyTarget?.kind).toBe("text");
+    expect(bodyTarget?.displayOffset).toBe(2);
+    expect(bodyTarget?.onSyntax).toBe(false);
+    expect(article.querySelector(".viewer-markdown-caret")).toBeNull();
+    expect(text.childNodes).toHaveLength(1);
 
-    const caret = heading.querySelector(".viewer-markdown-caret")!;
-    const range = document.createRange();
-    range.selectNodeContents(heading);
-    range.setEndBefore(caret);
-    expect(range.toString()).toBe("he");
+    const syntaxTarget = resolveMarkdownCaretTarget(article, "# hello", {
+      start: { line: 0, col: 0 },
+      end: { line: 0, col: 0 },
+    });
+    expect(syntaxTarget?.kind).toBe("text");
+    expect(syntaxTarget?.displayOffset).toBe(0);
+    expect(syntaxTarget?.onSyntax).toBe(true);
   });
 
   // Given: source範囲`4..6`の要素と4行目のキャレット
-  // When: `scrollMarkdownCaret`を呼ぶ
-  // Then: 対象要素を`{ block:"center", inline:"nearest" }`でスクロール
-  it("Scenario: キャレット行をMarkdownビューの中央へスクロールする", () => {
+  // When: `scrollMarkdownCaret`を既定（nearest）と明示（center）で呼ぶ
+  // Then: 既定は nearest、ジャンプ指定時は center でスクロールする
+  it("Scenario: キャレット行を通常時はnearest、ジャンプ時はcenterでスクロールする", () => {
     const target = document.createElement("p");
     target.dataset.sourceStart = "4";
     target.dataset.sourceEnd = "6";
@@ -193,14 +203,19 @@ describe("Feature: Markdown viewer specifications", () => {
       start: { line: 4, col: 0 },
       end: { line: 4, col: 3 },
     });
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
 
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+    scrollMarkdownCaret([target], {
+      start: { line: 4, col: 0 },
+      end: { line: 4, col: 3 },
+    }, "center");
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "center", inline: "nearest" });
   });
 
   // Given: 範囲`0..2`と`4..6`の間の空行3
-  // When: `scrollMarkdownCaret`を呼ぶ
+  // When: `scrollMarkdownCaret`をcenter指定で呼ぶ
   // Then: 後続要素だけを中央スクロールし、先行要素は呼ばない
-  it("Scenario: 空行では最寄りのMarkdownブロックを中央へスクロールする", () => {
+  it("Scenario: 空行では最寄りのMarkdownブロックをスクロールする", () => {
     const before = document.createElement("p");
     before.dataset.sourceStart = "0";
     before.dataset.sourceEnd = "2";
@@ -215,7 +230,7 @@ describe("Feature: Markdown viewer specifications", () => {
     scrollMarkdownCaret([before, after], {
       start: { line: 3, col: 0 },
       end: { line: 3, col: 0 },
-    });
+    }, "center");
 
     expect(beforeScroll).not.toHaveBeenCalled();
     expect(afterScroll).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
@@ -325,5 +340,56 @@ describe("Feature: Markdown viewer specifications", () => {
     expect(headingScroll).toHaveBeenCalledOnce();
     expect(scrollMarkdownFragment(article, "legacy")).toBe(true);
     expect(anchorScroll).toHaveBeenCalledOnce();
+  });
+
+  // Feature: Markdownプレビュー編集のオーバーレイキャレットとインラインフラグメント遷移
+  // Scenario: オーバーレイキャレットは本文DOMを変えず構文記号上スタイルを切り替え、インライン同一文書リンクはCtrl+クリックでのみ遷移する
+  // Given: 見出しとフラグメントリンクを含むインラインMarkdownプレビューDOM
+  // When: 記号上と本文上でrenderMarkdownOverlayを呼び、リンクを通常クリックとCtrl+クリックする
+  // Then: 本文テキストノードは分割されず、記号上のみis-syntaxが付与され、リンクはCtrl+クリック時のみスクロールする
+  it("Scenario: オーバーレイキャレット描画とインライン同一文書リンクのCtrl+クリック規則を守る", () => {
+    const content = document.createElement("div");
+    const article = document.createElement("article");
+    const heading = document.createElement("h1");
+    heading.id = "user-content-sec";
+    heading.dataset.sourceStart = "0";
+    heading.dataset.sourceEnd = "1";
+    const span = document.createElement("span");
+    span.dataset.sourceOffsetStart = "2";
+    span.dataset.sourceOffsetEnd = "5";
+    span.textContent = "sec";
+    heading.append(span);
+    const headingScroll = vi.fn();
+    heading.scrollIntoView = headingScroll;
+    const link = document.createElement("a");
+    link.setAttribute("href", "#sec");
+    article.append(heading, link);
+    const overlay = document.createElement("div");
+    content.append(article, overlay);
+
+    renderMarkdownOverlay(article, overlay, content, "# sec", { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } }, true);
+    expect(span.childNodes).toHaveLength(1);
+    expect(overlay.querySelector(".viewer-markdown-caret-overlay.is-syntax")?.getAttribute("data-syntax-caret")).toBe("true");
+
+    renderMarkdownOverlay(article, overlay, content, "# sec", { start: { line: 0, col: 3 }, end: { line: 0, col: 3 } }, false);
+    const bodyCaret = overlay.querySelector(".viewer-markdown-caret-overlay");
+    expect(bodyCaret?.classList.contains("is-syntax")).toBe(false);
+    expect(bodyCaret?.classList.contains("is-inactive")).toBe(true);
+
+    link.addEventListener("click", (event) => {
+      handleMarkdownLinkClick(event, {
+        content,
+        currentSourcePath: "C:\\work\\memo.md",
+        currentArchivePath: null,
+        isInlineViewer: true,
+        onOpenExternal: vi.fn(),
+        onPostInlineLink: vi.fn(),
+      });
+    });
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(headingScroll).not.toHaveBeenCalled();
+
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+    expect(headingScroll).toHaveBeenCalledOnce();
   });
 });

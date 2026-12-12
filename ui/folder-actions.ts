@@ -27,6 +27,8 @@ import { reportErrorSafely } from "./report-error";
 import type { MemoCreationSpec } from "./document-controller";
 import { FileOperationHistory, type FileOperation } from "./file-operation-history";
 import type { FileTreeDropRequest, FileTreeDropResult } from "./file-tree-drop";
+import { getSetting } from "./settings";
+import { isStandardPreviewEnabled } from "./viewer-formats";
 export { isImagePath } from "./image-formats";
 
 type PasteConflictAction = "rename" | "replace" | "skip" | "cancel";
@@ -39,7 +41,35 @@ function isPasteConflictAction(value: string | undefined): value is PasteConflic
 
 function isAlreadyExistsError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /already\s*exists|alreadyexists|同名/.test(message);
+  return /already\s*exists|alreadyexists|同名/i.test(message);
+}
+
+function splitFileName(fileName: string): { stem: string; extension: string } {
+  const extensionIndex = fileName.lastIndexOf(".");
+  const hasExtension = extensionIndex > 0;
+  return {
+    stem: hasExtension ? fileName.slice(0, extensionIndex) : fileName,
+    extension: hasExtension ? fileName.slice(extensionIndex) : "",
+  };
+}
+
+export function nextDuplicateName(originalName: string, existingNames: ReadonlySet<string>): string {
+  const { stem, extension } = splitFileName(originalName);
+  const match = /^(.+)_(\d+)$/.exec(stem);
+  const parsed = match ? Number(match[2]) : NaN;
+  const hasNumericSuffix = match !== null && Number.isSafeInteger(parsed);
+  const base = hasNumericSuffix ? match[1] : stem;
+  let index = hasNumericSuffix ? parsed + 1 : 1;
+  let candidate = `${base}_${index}${extension}`;
+  while (existingNames.has(candidate.toLocaleLowerCase("en-US"))) {
+    index += 1;
+    candidate = `${base}_${index}${extension}`;
+  }
+  return candidate;
+}
+
+function isRealFileTarget(item: ContextTarget): boolean {
+  return !!item.relPath && !item.isDir && !isArchiveEntryPath(item.relPath);
 }
 
 export interface FolderActionsPorts {
@@ -49,11 +79,13 @@ export interface FolderActionsPorts {
   onAddFavorite: (path: string) => void;
   onOpenPath: (path: string) => void;
   onOpenAs: (relPath: string, openAs: api.OpenAs) => void;
+  onOpenDiff: (firstRelPath: string, secondRelPath: string) => void | Promise<void>;
 }
 
 export interface FolderActionsSidebarPort {
   setEntries: (entries: api.FolderEntry[]) => void;
   selectByRelPath: (relPath: string) => void | Promise<void>;
+  selectByRelPaths?: (relPaths: readonly string[]) => void | Promise<void>;
   refreshFolderEntries: () => void | Promise<void>;
   clearFolderMoveUndo?: () => void;
   expandAllFolder: (relDir: string) => void | Promise<void>;
@@ -201,6 +233,60 @@ export class FolderActions {
     this.syncOperationRoot();
     const root = this.root;
     if (!root) return; // アーカイブ閲覧中はファイル操作の対象がない
+    const rawTargets = this.rawSelectedTargets(target, selected);
+    const operationTargets = this.operationTargets(target, selected);
+    const isMultiSelect = rawTargets.length >= 2;
+    const allRealFiles = rawTargets.length > 0 && rawTargets.every(isRealFileTarget);
+    const canDuplicate = allRealFiles;
+    const diffEnabled = isStandardPreviewEnabled("diff", getSetting("enabledStandardPreviews"));
+    const canDiff = isMultiSelect && rawTargets.length === 2 && allRealFiles && diffEnabled;
+    if (isMultiSelect) {
+      const items: MenuItem[] = [];
+      if (operationTargets.length) {
+        items.push({
+          label: MENU_LABELS.cut,
+          iconClass: MENU_ICON.cut,
+          action: () => this.copyToClipboard("cut", operationTargets),
+        });
+        items.push({
+          label: MENU_LABELS.copy,
+          iconClass: MENU_ICON.copy,
+          action: () => this.copyToClipboard("copy", operationTargets),
+        });
+      }
+      if (canDuplicate) {
+        items.push({
+          label: MENU_LABELS.duplicate,
+          iconClass: MENU_ICON.duplicate,
+          action: () => this.run("複製できませんでした", () => this.duplicateEntries(rawTargets)),
+        });
+      }
+      if (operationTargets.length && this.services.writeClipboardText) {
+        items.push({
+          label: MENU_LABELS.copyPath,
+          iconClass: MENU_ICON.copy,
+          action: () => this.run("パスをコピーできませんでした", () => this.copyPath(operationTargets)),
+        });
+      }
+      if (canDiff) {
+        items.push({
+          label: MENU_LABELS.diff,
+          iconClass: MENU_ICON.diff,
+          sep: items.length > 0,
+          action: () => this.run("Diffプレビューを開けませんでした", () => this.ports.onOpenDiff(rawTargets[0].relPath, rawTargets[1].relPath)),
+        });
+      }
+      if (operationTargets.length) {
+        items.push({
+          label: MENU_LABELS.delete,
+          iconClass: MENU_ICON.delete,
+          sep: items.length > 0,
+          action: () => this.run("削除できませんでした", () => this.deleteEntries(operationTargets)),
+        });
+      }
+      if (items.length) showMenu(x, y, items);
+      return;
+    }
     const revealPath = target ? this.toAbsolute(target.relPath) : root;
     const revealIsDir = target ? target.isDir && !/\.lnk$/i.test(revealPath) : true;
     const items: MenuItem[] = [];
@@ -224,7 +310,6 @@ export class FolderActions {
       items.push({ ...newFolderItem(""), sep: true });
       items.push(newMemoItem(null, false));
     }
-    const operationTargets = this.operationTargets(target, selected);
     const pushPaste = () => {
       if (!this.clipboard) return;
       items.push({
@@ -287,6 +372,13 @@ export class FolderActions {
         });
         items.push(this.registeredCommandMenu(target.relPath));
         pushCutAndCopy(true);
+        if (canDuplicate) {
+          items.push({
+            label: MENU_LABELS.duplicate,
+            iconClass: MENU_ICON.duplicate,
+            action: () => this.run("複製できませんでした", () => this.duplicateEntries(rawTargets)),
+          });
+        }
         if (operationTargets.length && this.services.writeClipboardText) {
           items.push({
             label: MENU_LABELS.copyPath,
@@ -376,6 +468,19 @@ export class FolderActions {
       default:
         return;
     }
+  }
+
+  private rawSelectedTargets(target: ContextTarget | null, selected: ContextTarget[]): ContextTarget[] {
+    const candidates = selected.length ? selected : target ? [target] : [];
+    const seen = new Set<string>();
+    const result: ContextTarget[] = [];
+    for (const item of candidates) {
+      const comparable = comparableDocumentPath(item.relPath);
+      if (!item.relPath || seen.has(comparable)) continue;
+      seen.add(comparable);
+      result.push(item);
+    }
+    return result;
   }
 
   private operationTargets(target: ContextTarget | null, selected: ContextTarget[]): ContextTarget[] {
@@ -626,14 +731,87 @@ export class FolderActions {
     };
   }
 
+  private async selectTreeEntries(relPaths: readonly string[]): Promise<void> {
+    if (!relPaths.length) return;
+    if (this.ports.sidebar.selectByRelPaths) {
+      await this.ports.sidebar.selectByRelPaths(relPaths);
+      return;
+    }
+    await this.ports.sidebar.selectByRelPath(relPaths[relPaths.length - 1]);
+  }
+
+  private async duplicateEntries(entries: ContextTarget[]) {
+    this.syncOperationRoot();
+    const root = this.root;
+    if (!root) return;
+    const files: ContextTarget[] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (!isRealFileTarget(entry)) continue;
+      const comparable = comparableDocumentPath(entry.relPath);
+      if (seen.has(comparable)) continue;
+      seen.add(comparable);
+      files.push(entry);
+    }
+    if (!files.length) return;
+    const opGen = ++this.operationGeneration;
+    const dirNames = new Map<string, Set<string>>();
+    const operations: FileOperation[] = [];
+    const createdRelPaths: string[] = [];
+    for (const entry of files) {
+      if (!sameWindowsPath(this.root, root)) return;
+      const targetRelDir = parentRelPath(entry.relPath);
+      const dirKey = comparableDocumentPath(targetRelDir);
+      let names = dirNames.get(dirKey);
+      if (!names) {
+        try {
+          const folderEntries = await this.services.api.listFolderEntries(targetRelDir);
+          names = new Set(folderEntries.map((item) => item.name.toLocaleLowerCase("en-US")));
+          dirNames.set(dirKey, names);
+        } catch (error) {
+          if (sameWindowsPath(this.root, root)) await this.reportError("複製できませんでした", error);
+          continue;
+        }
+      }
+      if (!sameWindowsPath(this.root, root)) return;
+      const originalName = basename(entry.relPath);
+      for (let attempt = 0; attempt < 1000; attempt++) {
+        const targetName = nextDuplicateName(originalName, names);
+        names.add(targetName.toLocaleLowerCase("en-US"));
+        try {
+          await this.services.api.copyEntryAs(entry.relPath, targetRelDir, targetName, false);
+          if (!sameWindowsPath(this.root, root)) return;
+          const targetRelPath = targetRelDir ? `${targetRelDir}/${targetName}` : targetName;
+          operations.push({
+            kind: "copy",
+            sourceRelPath: entry.relPath,
+            targetRelPath,
+            targetRelDir,
+            targetName,
+            overwrite: false,
+          });
+          createdRelPaths.push(targetRelPath);
+          break;
+        } catch (error) {
+          if (isAlreadyExistsError(error)) continue;
+          if (sameWindowsPath(this.root, root)) await this.reportError("複製できませんでした", error);
+          break;
+        }
+      }
+    }
+    if (!operations.length || !sameWindowsPath(this.root, root)) return;
+    this.recordOperations(operations);
+    const sessionAfter = this.doc.current;
+    const selectedAfter = this.doc.current.selectedRelPath;
+    await this.ports.sidebar.refreshFolderEntries();
+    if (!this.isSameOperationContext(root, sessionAfter, selectedAfter, opGen)) return;
+    await this.selectTreeEntries(createdRelPaths);
+  }
+
   private async nextAvailableName(sourceRelPath: string, targetRelDir: string): Promise<string> {
     const entries = await this.services.api.listFolderEntries(targetRelDir);
     const names = new Set(entries.map((entry) => entry.name.toLocaleLowerCase("en-US")));
-    const original = basename(sourceRelPath);
-    const extensionIndex = original.lastIndexOf(".");
-    const hasExtension = extensionIndex > 0;
-    const stem = hasExtension ? original.slice(0, extensionIndex) : original;
-    const extension = hasExtension ? original.slice(extensionIndex) : "";
+    const { stem, extension } = splitFileName(basename(sourceRelPath));
     let index = 1;
     let candidate = `${stem} (${index})${extension}`;
     while (names.has(candidate.toLocaleLowerCase("en-US"))) {
@@ -698,7 +876,17 @@ export class FolderActions {
       this.replayingHistory = false;
     }
     if (!sameWindowsPath(this.root, root)) return;
+    const sessionAfterReplay = this.doc.current;
+    const selectedAfterReplay = this.doc.current.selectedRelPath;
     await this.ports.sidebar.refreshFolderEntries();
+    if (!this.isSameOperationContext(root, sessionAfterReplay, selectedAfterReplay, opGen)) return;
+    const createdCopies: string[] = [];
+    for (const operation of operations) {
+      if (operation.kind === "copy" && !operation.overwrite) {
+        createdCopies.push(operation.targetRelPath);
+      }
+    }
+    if (createdCopies.length) await this.selectTreeEntries(createdCopies);
   }
 
   private async replayOperation(
@@ -738,6 +926,9 @@ export class FolderActions {
         if (!this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) return;
         if (operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
           await this.reloadSelectedEntry(selectedBefore, operation.targetRelPath, expectedRoot, opGen);
+        } else if (!operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
+          this.doc.setSelectedRelPath("");
+          this.doc.markDeleted();
         }
       } else {
         await this.services.api.copyEntryAs(
@@ -749,6 +940,9 @@ export class FolderActions {
         if (!this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) return;
         if (operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
           await this.reloadSelectedEntry(selectedBefore, operation.targetRelPath, expectedRoot, opGen);
+        } else if (!operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
+          this.doc.setSelectedRelPath("");
+          this.doc.markDeleted();
         }
       }
       return;

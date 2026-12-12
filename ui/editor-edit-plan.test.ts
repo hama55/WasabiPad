@@ -7,6 +7,7 @@ import {
   newlineWithLeadingTabs,
   planLineIndent,
   planLineUnindent,
+  planMatchReplaceEdits,
   selectedLineRange,
   selectedLineRangeForUnindent,
 } from "./editor-edit-plan";
@@ -144,5 +145,25 @@ describe("Feature: editor edit plans", () => {
     expect(plan?.edits).toEqual([{ start: { line: 0, col: 0 }, end: { line: 0, col: 1 }, text: "" }]);
     expect(plan?.nextCaret).toEqual({ line: 0, col: 1 });
     expect(planLineUnindent({ line: 0, col: 0 }, { line: 0, col: 0 }, ["text"])).toBeNull();
+  });
+
+  // Feature: 一致箇所の一括置換計画
+  // Scenario: 選択順が前後していても昇順かつ重なりを除外してEditManyItemを組む
+  // Given: 逆順に並んだ一致と、複数行検索で末尾と先頭が重なる連続一致および隣接一致
+  // When: planMatchReplaceEdits を呼ぶ
+  // Then: 開始位置昇順に並び、重なる後続一致は除外され、隣接一致は保持される
+  it("Scenario: 一致箇所を昇順整列し重なりを除外してEditManyItemを組む", () => {
+    const edits = planMatchReplaceEdits(
+      [
+        { start: { line: 1, col: 0 }, end: { line: 2, col: 3 } },
+        { start: { line: 0, col: 0 }, end: { line: 1, col: 3 } },
+        { start: { line: 2, col: 3 }, end: { line: 2, col: 6 } },
+      ],
+      "BAR",
+    );
+    expect(edits).toEqual([
+      { start: { line: 0, col: 0 }, end: { line: 1, col: 3 }, text: "BAR" },
+      { start: { line: 2, col: 3 }, end: { line: 2, col: 6 }, text: "BAR" },
+    ]);
   });
 });

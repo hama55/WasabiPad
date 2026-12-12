@@ -9,6 +9,7 @@ import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-ma
 import * as api from "./api";
 import type { GitPreviewTarget } from "./viewer-git";
 import { applyDocumentLoadProgress, applyDocumentSaveProgress } from "./document-load-progress";
+import { MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
 import type { EditorPorts } from "./editor";
 import { createDiagramAssetReader, diagramAssetPrefix } from "./diagram-asset-reader";
 import { EditingSurfaceHost } from "./editing-surface-host";
@@ -33,8 +34,8 @@ import { showError } from "./dialogs";
 import { confirmMessage, confirmSaveDiscard, promptFields, showLog } from "./prompt";
 import { promptSaveFormat, saveFormatFields, saveFormatFromValues } from "./save-format";
 import { isPasswordCancelled, withArchivePassword } from "./archive-password";
-import { archiveRelOf } from "./archive-path";
-import { basename, comparablePath, joinWindowsRoot, parentDirectory } from "./path";
+import { archiveRelOf, isArchiveEntryPath } from "./archive-path";
+import { basename, comparableDocumentPath, comparablePath, joinWindowsRoot, parentDirectory } from "./path";
 import { createCommandRegistry, globalCommandForEvent, runFindForTarget } from "./commands";
 import { TabManager } from "./tabs";
 import {
@@ -496,9 +497,20 @@ const inlinePreviewPorts = {
     }
   },
   onCsvSave: () => runBackground("保存できませんでした", () => saveCurrentDocument()),
+  canEditMarkdown: () => !doc.current.readOnly
+    && previewDocument?.format === "markdown"
+    && !previewDocument.externalAdapter
+    && isCurrentPreviewDocument(previewDocument, tabs?.state.activeId ?? null, documentPathOf(doc.current)),
+  onMarkdownCommand: (command) =>
+    runBackground("編集を反映できませんでした", () => editor.executePreviewCommand(command)),
+  onMarkdownSave: (saveAs) =>
+    runBackground("保存できませんでした", () => saveCurrentDocument(saveAs)),
   onFontFamilyChange: (family) => editor.setFont(family, getSetting("fontSize"), "family"),
   onSelectionChange: (selection) =>
-    runBackground("エディタの位置を同期できませんでした", () => editor.goToPreview(selection)),
+    runBackground("エディタの位置を同期できませんでした", () =>
+      previewDocument?.format === "markdown" && !previewDocument.externalAdapter
+        ? editor.applyPreviewSelection(selection)
+        : editor.goToPreview(selection)),
   onMarkdownLink: (href, newTab) => {
     const sourceTabId = previewDocument?.ownerTabId ?? tabs?.state.activeId ?? null;
     return runBackground(
@@ -635,6 +647,32 @@ function clearPreview(session: Readonly<DocumentSession>) {
   if (!previewAvailable) clearDisplayedExternalPreviewOutput();
 }
 
+function diffDocumentUnavailableError(session: Readonly<DocumentSession>): api.TextDiffResult | null {
+  if (session.isBinary || (session.archivePath !== null && !isArchiveEntryPath(session.selectedRelPath))) {
+    return {
+      status: "notText",
+      message: "選択中文書はテキストではないため比較できません。",
+      addedLines: 0,
+      removedLines: 0,
+      changeCount: 0,
+      fallback: false,
+      hunks: [],
+    };
+  }
+  if (session.isHuge || session.byteLen > MAX_TEXT_IN_RANGE_BYTES) {
+    return {
+      status: "tooLarge",
+      message: "選択中文書が上限 (20 MiB) を超えているため比較できません。",
+      addedLines: 0,
+      removedLines: 0,
+      changeCount: 0,
+      fallback: false,
+      hunks: [],
+    };
+  }
+  return null;
+}
+
 function openPreviewFormat(
   session: Readonly<DocumentSession>,
   path: string,
@@ -647,6 +685,8 @@ function openPreviewFormat(
     errorTitle?: string;
     externalAdapter?: ExternalPreviewAdapter;
     placement?: PreviewPlacement;
+    diffTargetPath?: string | null;
+    diffDocError?: api.TextDiffResult | null;
   } = {},
 ) {
   const {
@@ -871,10 +911,16 @@ function openPreviewFormat(
       if (resolvedFormat === "binary") document.binaryMemory = binaryMemory;
       inlinePreview.setHtmlMode(document.ownerTabId !== null
         && dynamicHtmlByTab.get(document.ownerTabId) === document.path);
+      const diffFolderDraft = resolvedFormat === "diff"
+        && isFolderDraftInfo({ path: session.displayPath, folder_root: session.folderRoot });
+      inlinePreview.setDiffInitialState(
+        resolvedFormat === "diff" ? (options.diffTargetPath ?? null) : null,
+        resolvedFormat === "diff" ? (options.diffDocError ?? diffDocumentUnavailableError(session)) : null,
+      );
       inlinePreview.setSourcePath(
         resolvedFormat === "git"
           ? path
-          : binaryMemory
+          : binaryMemory || diffFolderDraft
             ? null
             : sourcePathForViewer(resolvedFormat, session.savePath, session.displayPath),
         resolvedFormat === "git" || binaryMemory ? null : session.archivePath,
@@ -1335,7 +1381,7 @@ const editorPorts = {
     inlinePreview.syncCsvEditState();
     return label;
   },
-  updateViewer: (label, text, selection) => inlinePreview.update(label, text, selection),
+  updateViewer: (label, text, selection, scrollMode) => inlinePreview.update(label, text, selection, scrollMode),
   closeViewer: (label) => inlinePreview.close(label),
   saveImage: async (bytes, mimeType) => {
     return withArchivePassword(
@@ -1852,6 +1898,22 @@ window.addEventListener("beforeunload", () => {
   favbar.dispose();
 });
 
+async function openFilesInDiff(firstRelPath: string, secondRelPath: string): Promise<void> {
+  if (!isStandardPreviewEnabled("diff", getSetting("enabledStandardPreviews"))) return;
+  const activeTabIdBefore = tabs?.state.activeId ?? null;
+  const opened = await navigateTreeEntry(firstRelPath);
+  if (!opened) return;
+  if ((tabs?.state.activeId ?? null) !== activeTabIdBefore) return;
+  if (comparableDocumentPath(doc.current.selectedRelPath) !== comparableDocumentPath(firstRelPath)) return;
+  const targetPath = await api.setDiffTargetEntry(secondRelPath);
+  if ((tabs?.state.activeId ?? null) !== activeTabIdBefore) return;
+  if (comparableDocumentPath(doc.current.selectedRelPath) !== comparableDocumentPath(firstRelPath)) return;
+  const session = doc.current;
+  openPreviewFormat(session, documentPathOf(session), "diff", null, {
+    diffTargetPath: targetPath,
+  });
+}
+
 const folderActions = new FolderActions(doc, {
   sidebar,
   onOpenInNewTab: (relPath, goto) => runBackground("新規タブで開けませんでした", () => openInNewTab(relPath, goto)),
@@ -1859,6 +1921,8 @@ const folderActions = new FolderActions(doc, {
   onOpenAs: (relPath, openAs) => {
     runBackground("指定した形式で開けませんでした", () => navigateTreeEntry(relPath, openAs));
   },
+  onOpenDiff: (firstRelPath, secondRelPath) =>
+    runBackground("Diffプレビューを開けませんでした", () => openFilesInDiff(firstRelPath, secondRelPath)),
   onAddFavorite: (path) => runBackground("お気に入りに追加できませんでした", () => favbar.addExternal(path)),
   onOpenPath: (path) => {
     runBackground("開けませんでした", () => openPathInTabs(tabs, path));

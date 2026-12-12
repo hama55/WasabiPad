@@ -4,6 +4,7 @@ export interface FloatingSearchResultsOptions {
   classPrefix: string;
   ariaLabel: string;
   title?: string;
+  multiSelect?: boolean;
   onStop?: () => void;
   onClose?: () => void;
   onScroll?: () => void;
@@ -13,6 +14,7 @@ export interface FloatingSearchResultsOptions {
 export class FloatingSearchResultsPanel {
   readonly root = document.createElement("section");
   readonly status = document.createElement("span");
+  readonly selectionStatus = document.createElement("span");
   readonly stopButton = document.createElement("button");
   readonly list = document.createElement("div");
   readonly spacer = document.createElement("div");
@@ -33,6 +35,8 @@ export class FloatingSearchResultsPanel {
     title.textContent = options.title ?? "検索結果";
     this.status.className = `${p}-status`;
     this.status.setAttribute("role", "status");
+    this.selectionStatus.className = `${p}-selection`;
+    this.selectionStatus.hidden = true;
     this.stopButton.type = "button";
     this.stopButton.className = `${p}-stop`;
     this.stopButton.title = "検索を中止";
@@ -47,11 +51,12 @@ export class FloatingSearchResultsPanel {
     close.setAttribute("aria-label", close.title);
     close.append(createMenuIcon(MENU_ICON.close));
     close.addEventListener("click", () => this.close());
-    header.append(title, this.status, this.stopButton, close);
+    header.append(title, this.status, this.selectionStatus, this.stopButton, close);
 
     this.list.className = `${p}-list`;
     this.list.tabIndex = 0;
     this.list.setAttribute("role", "listbox");
+    if (options.multiSelect) this.list.setAttribute("aria-multiselectable", "true");
     this.list.setAttribute("aria-label", "一致箇所");
     this.spacer.className = `${p}-spacer`;
     this.rows.className = `${p}-rows`;
@@ -111,6 +116,16 @@ export class FloatingSearchResultsPanel {
 
   setSearching(active: boolean) {
     this.stopButton.hidden = !active;
+  }
+
+  setSelectionCount(count: number) {
+    if (count > 0) {
+      this.selectionStatus.textContent = `${count.toLocaleString()}件選択`;
+      this.selectionStatus.hidden = false;
+    } else {
+      this.selectionStatus.textContent = "";
+      this.selectionStatus.hidden = true;
+    }
   }
 
   open(belowSearchBar = 0) {

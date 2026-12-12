@@ -8,6 +8,7 @@
   --row-alt: #242424;
   --source-selected-bg: #ffffff;
   --source-selected-fg: #3b3b3b;
+  --syntax-caret: #f2b94b;
   --viewer-font-size: 14px;
 }
 
@@ -16,6 +17,7 @@
   --row-alt: #f8f8f8;
   --source-selected-bg: #1e1e1e;
   --source-selected-fg: #cccccc;
+  --syntax-caret: #c26a00;
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -263,10 +265,6 @@ main.viewer-loading > * { pointer-events: none; }
   display: inline-block; width: 2px; height: 1.2em;
   margin: 0 -1px; background: var(--accent); vertical-align: text-bottom;
 }
-.viewer-markdown-caret {
-  display: inline-block; width: 2px; height: 1.2em;
-  margin: 0 -1px; background: var(--accent); vertical-align: text-bottom;
-}
 .viewer-grid .viewer-line-number {
   position: sticky; left: 0; z-index: 2;
   min-width: 44px; text-align: right; color: var(--fg-dim);
@@ -334,8 +332,83 @@ main.viewer-loading > * { pointer-events: none; }
   outline-offset: -1px;
 }
 
-.viewer-caret-line {
-  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 30%, transparent);
+#viewer-content {
+  position: relative;
+}
+
+.viewer-markdown-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.viewer-markdown-selection-rect {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  pointer-events: none;
+}
+
+.viewer-markdown-caret-overlay {
+  position: absolute;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  display: none;
+}
+
+.viewer-markdown-caret-overlay.on {
+  display: block;
+}
+
+.viewer-markdown-caret-overlay.is-inactive {
+  opacity: 0.45;
+}
+
+.viewer-markdown-caret-overlay.is-syntax {
+  width: 0;
+  border-left: 2px dashed var(--syntax-caret);
+  background: transparent;
+}
+
+.viewer-markdown-caret-overlay.is-syntax::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--syntax-caret);
+}
+
+.viewer-markdown-input {
+  position: absolute;
+  z-index: 4;
+  width: 4px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  pointer-events: none;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  white-space: pre;
+}
+
+.viewer-markdown-input.ime {
+  color: var(--fg);
+  background: var(--bg-editor);
+  caret-color: var(--accent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 body.viewer-resizing,

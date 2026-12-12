@@ -8,10 +8,12 @@ function isPosition(value: unknown): value is { line: number; col: number } {
     && (position.line as number) >= 0 && (position.col as number) >= 0;
 }
 
-export function isViewerSelection(value: unknown): value is ViewerSelection {
+export function isViewerSelection(value: unknown): value is ViewerSelection & { caret?: { line: number; col: number } } {
   if (typeof value !== "object" || value === null) return false;
-  const selection = value as { start?: unknown; end?: unknown };
-  return isPosition(selection.start) && isPosition(selection.end);
+  const selection = value as { start?: unknown; end?: unknown; caret?: unknown };
+  return isPosition(selection.start)
+    && isPosition(selection.end)
+    && (selection.caret === undefined || isPosition(selection.caret));
 }
 
 function isNullableString(value: unknown): value is string | null {
