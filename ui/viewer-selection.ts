@@ -88,6 +88,10 @@ export function sourcePositionFromPoint(
   const start = Number(sourceSpan.getAttribute(MARKDOWN_SOURCE_OFFSET_START));
   const end = Number(sourceSpan.getAttribute(MARKDOWN_SOURCE_OFFSET_END));
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  if (sourceSpan.hasAttribute("data-math-latex")) {
+    const sourceOffset = offset > 0 ? end : start;
+    return markdownSourcePositionAtOffset(source, sourceOffset);
+  }
   const displayLength = sourceSpan.textContent?.length ?? 0;
   const displayOffset = textOffsetWithin(sourceSpan, node, offset);
   const sourceOffset = markdownSourceOffsetForDisplayOffset(start, end, displayLength, displayOffset);
@@ -100,6 +104,11 @@ export function viewerSelectionFromDom(content: HTMLElement, target?: EventTarge
   if (image && content.contains(image)) {
     if (image.closest("a")) return null;
     const position = sourcePositionFromPoint(image, 0);
+    return position ? { start: position, end: position } : null;
+  }
+  const mathEl = targetElement?.closest<HTMLElement>("[data-math-latex]");
+  if (mathEl && content.contains(mathEl)) {
+    const position = sourcePositionFromPoint(mathEl, 0);
     return position ? { start: position, end: position } : null;
   }
 

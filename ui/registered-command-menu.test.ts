@@ -76,13 +76,11 @@ describe("Feature: shared registered-command context menu", () => {
     let selected = "https://first.example";
     const promptFields = vi.fn(async (...args: Parameters<typeof promptFieldsImpl>) => {
       const fields = args[1];
-      expect(fields).toHaveLength(2);
+      expect(fields).toHaveLength(5);
       expect(fields[0].label).toBe("表示名");
-      expect(fields[1].label).toBe(
-        "コマンド（{string}=対象文字列、{string_one_line}=改行をスペース化、{copy_string_clipboard}=クリップボードへコピー、{string_in_url}=URL用エンコード文字列、引用符不要）",
-      );
-      expect(fields[1].multiline).toBe(true);
-      return ["Browser", "open {string_in_url}"];
+      expect(fields[1].label).toBe("出力モード");
+      expect(fields[4].multiline).toBe(true);
+      return ["Browser", "default", "html", "memory", "open {string_in_url}"];
     });
     const runExternalCommand = vi.fn(async () => {});
     const run = vi.fn<RegisteredCommandMenuServices["run"]>((_title, operation) => {
@@ -126,7 +124,7 @@ describe("Feature: shared registered-command context menu", () => {
   // Then: 実行前に元の文字列をOSクリップボードへコピーし、登録済みテンプレートと値をバックエンドへ渡す
   it("Scenario: 登録コマンドが選択文字列をクリップボード経由で渡す", async () => {
     const selected = "line 1\nline 2";
-    const promptFields = vi.fn(async () => ["Filter", "filter {copy_string_clipboard}"]);
+    const promptFields = vi.fn(async () => ["Filter", "default", "html", "memory", "filter {copy_string_clipboard}"]);
     const writeClipboardText = vi.fn(async () => {});
     const runExternalCommand = vi.fn(async () => {});
     const run = vi.fn<RegisteredCommandMenuServices["run"]>((_title, operation) => {
@@ -195,5 +193,56 @@ describe("Feature: shared registered-command context menu", () => {
       valueKind: "file",
       path: "C:\\work\\a & calc.txt",
     }));
+  });
+
+  // Feature: コマンド出力プレビュー（文字列用登録コマンド拡張）
+  // Scenario: プレビュー対応コマンド実行時にシェル確認なしでopenCommandOutputPreviewへ委譲する
+  // Given: outputPreview=true の文字列用登録コマンドとシェル特殊文字を含む数式文字列
+  // When: 登録コマンドメニューから該当コマンドをクリックする
+  // Then: confirmMessageは呼ばれず、openCommandOutputPreviewに{string}値・出力形式・出力方式が渡される
+  it("Scenario: コマンド出力プレビュー有効コマンドは確認なしで専用プレビュー起動へ渡す", async () => {
+    await saveRegisteredCommand("string", {
+      label: "グラフ表示",
+      prefix: "",
+      command: "node cli.js --expr {string}",
+      outputPreview: true,
+      outputFormat: "html",
+      outputMode: "memory",
+    });
+    const confirmMessage = vi.fn(async () => false);
+    const runExternalCommand = vi.fn(async () => {});
+    const openCommandOutputPreview = vi.fn(async () => "viewer-1");
+    const run = vi.fn<RegisteredCommandMenuServices["run"]>((_title, operation) => {
+      void operation();
+    });
+    const services = {
+      promptFields: vi.fn(),
+      confirmMessage,
+      runExternalCommand,
+      openCommandOutputPreview,
+      run,
+    } satisfies RegisteredCommandMenuServices;
+    const dropdown = document.getElementById("dropdown")!;
+
+    showMenu(0, 0, [createRegisteredCommandMenu({
+      path: "C:\\work\\laplace.md",
+      value: "V(t)=V_0 e^{-t/RC} & | $",
+      valueKind: "string",
+    }, services)]);
+    dropdown.querySelector<HTMLElement>(".dd-item")!.click();
+    dropdown.querySelector<HTMLElement>(".dd-submenu .dd-item")!.click();
+
+    await vi.waitFor(() => expect(openCommandOutputPreview).toHaveBeenCalledWith({
+      label: "グラフ表示",
+      prefix: "",
+      command: "node cli.js --expr {string}",
+      value: "V(t)=V_0 e^{-t/RC} & | $",
+      outputFormat: "html",
+      outputMode: "memory",
+      workingDirectory: "C:\\work",
+      workRoot: null,
+    }));
+    expect(confirmMessage).not.toHaveBeenCalled();
+    expect(runExternalCommand).not.toHaveBeenCalled();
   });
 });

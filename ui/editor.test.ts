@@ -2234,7 +2234,7 @@ describe("Feature: VirtualEditor", () => {
   // When: 「コマンドを登録...」を選び、登録されたコマンドを選んで実行し、その後実行失敗も発生させる
   // Then: 第2入力欄のラベルがplaceholderの説明付きで、成功時にURLエンコードした文字列が実行され、失敗時に「登録コマンドを実行できませんでした」と Error を含むイベントが通知される
   it("Scenario: メモビューの登録コマンドへ選択文字列を渡す", async () => {
-    const promptFields = vi.fn(async () => ["ブラウザ", "open {string_in_url}"]);
+    const promptFields = vi.fn(async () => ["ブラウザ", "default", "html", "memory", "open {string_in_url}"]);
     const runExternalCommand = vi.fn(async () => {});
     const registeredCommandPorts: RegisteredCommandMenuPorts = { promptFields, runExternalCommand };
     const { editor, host, events } = mount("https://example.com", undefined, {
@@ -2291,7 +2291,9 @@ describe("Feature: VirtualEditor", () => {
 
     await vi.waitFor(() => expect(promptFields).toHaveBeenCalled());
     const fields = (promptFields.mock.calls[0] as unknown as [string, { label: string }[]])[1];
-    expect(fields[1].label).toBe("コマンド（{string}=対象文字列、{string_one_line}=改行をスペース化、{copy_string_clipboard}=クリップボードへコピー、{string_in_url}=URL用エンコード文字列、引用符不要）");
+    expect(fields[1].label).toBe("出力モード");
+    expect(fields[4].label).toContain("{string}=対象文字列");
+    expect(fields[4].label).toContain("{string_in_url}=URL用エンコード文字列");
 
     showContextMenu();
     [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]

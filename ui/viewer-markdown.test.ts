@@ -392,4 +392,44 @@ describe("Feature: Markdown viewer specifications", () => {
     link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
     expect(headingScroll).toHaveBeenCalledOnce();
   });
+
+  // Feature: インラインMarkdownプレビュー編集における数式の不可分単位扱い
+  // Scenario: 数式要素の内部ソースオフセットでは構文キャレットになり、選択時は単一矩形で覆われる
+  // Given: 前後にテキストを持つ数式要素 [data-math-latex] がある
+  // When: 数式ソース内部オフセットで resolveMarkdownCaretTarget と renderMarkdownOverlay を呼ぶ
+  // Then: kind="math"・onSyntax=true となり、数式を含む選択では単一の選択矩形が描画される
+  it("Scenario: 数式要素はインライン編集で不可分1単位として扱われる", () => {
+    const source = "前$a_1$後";
+    const content = document.createElement("div");
+    const article = document.createElement("article");
+    const p = document.createElement("p");
+    const mathEl = document.createElement("span");
+    mathEl.setAttribute("data-math-latex", "a_1");
+    mathEl.setAttribute("data-source-offset-start", "1");
+    mathEl.setAttribute("data-source-offset-end", "6");
+    mathEl.getBoundingClientRect = () => ({
+      left: 20, top: 10, right: 60, bottom: 30, width: 40, height: 20, x: 20, y: 10, toJSON: () => ({}),
+    });
+    p.append(mathEl);
+    article.append(p);
+    const overlay = document.createElement("div");
+    content.append(article, overlay);
+
+    const insideTarget = resolveMarkdownCaretTarget(article, source, {
+      start: { line: 0, col: 3 },
+      end: { line: 0, col: 3 },
+    });
+    expect(insideTarget?.kind).toBe("math");
+    expect(insideTarget?.onSyntax).toBe(true);
+
+    renderMarkdownOverlay(
+      article,
+      overlay,
+      content,
+      source,
+      { start: { line: 0, col: 1 }, end: { line: 0, col: 6 } },
+      true,
+    );
+    expect(overlay.querySelectorAll(".viewer-markdown-selection-rect")).toHaveLength(1);
+  });
 });

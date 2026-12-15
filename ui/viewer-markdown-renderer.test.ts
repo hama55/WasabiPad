@@ -452,4 +452,37 @@ describe("Feature: Markdown viewer drawing boundary", () => {
     expect(article.querySelectorAll(".viewer-markdown-blank-line")).toHaveLength(0);
     expect(article.querySelectorAll("li")).toHaveLength(2);
   });
+
+  // Feature: Markdown数式表示とAIコピペ数式の非破壊自動復元
+  // Scenario: 数式表示有効時は標準LaTeXとAI二重化数式をKaTeX組版し、無効時や偽装生HTMLは安全に扱う
+  // Given: 標準LaTeX・AIコピペ二重化数式・偽装生HTMLを含むMarkdown文書
+  // When: mathEnabled / aiCopyRecoveryEnabled を切り替えて renderMarkdownDocument で描画する
+  // Then: 有効時は両方がKaTeX組版され元テキストは不変、偽装生HTMLの属性は遮断され、無効時は生テキストのままになる
+  it("Scenario: 数式表示とAIコピペ自動復元の切替・非破壊・XSS防御を検証する", () => {
+    const source = [
+      "標準 $a_1 + b_1$",
+      "",
+      "V(t)=V0e−t/RCV(t)=V_0 e^{-t/RC}",
+      "",
+      '<span data-math-latex="x" onclick="alert(1)">raw</span>',
+    ].join("\n");
+
+    const both = renderMarkdownDocument(source, null, { mathEnabled: true, aiCopyRecoveryEnabled: true });
+    expect(both.article.dataset.markdownSource).toBe(source);
+    const mathNodes = [...both.article.querySelectorAll<HTMLElement>("[data-math-latex]")];
+    expect(mathNodes.map((el) => el.getAttribute("data-math-latex"))).toEqual([
+      "a_1 + b_1",
+      "V(t)=V_0 e^{-t/RC}",
+    ]);
+    expect(mathNodes.every((el) => el.querySelector(".katex") !== null)).toBe(true);
+    expect(both.article.querySelector("[onclick]")).toBeNull();
+
+    const stdOnly = renderMarkdownDocument(source, null, { mathEnabled: true, aiCopyRecoveryEnabled: false });
+    expect([...stdOnly.article.querySelectorAll<HTMLElement>("[data-math-latex]")].map((el) => el.getAttribute("data-math-latex"))).toEqual([
+      "a_1 + b_1",
+    ]);
+
+    const off = renderMarkdownDocument(source, null, { mathEnabled: false, aiCopyRecoveryEnabled: true });
+    expect(off.article.querySelectorAll("[data-math-latex]")).toHaveLength(0);
+  });
 });

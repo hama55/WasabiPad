@@ -46,6 +46,8 @@ const basePayload: ViewerPayload = {
   archive_path: null,
   archive_entry: null,
   external_output_path: null,
+  window_title: null,
+  command_output: null,
 };
 
 describe("Feature: HTMLプレビューのアーカイブ隔離と動的HTMLライフサイクル", () => {

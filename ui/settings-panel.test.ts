@@ -36,6 +36,8 @@ function makePorts(
     markdownSoftBreaks: true,
     markdownLineHeight: 1.65,
     markdownHeadingUnderlines: false,
+    markdownMathEnabled: true,
+    markdownMathAiCopyRecoveryEnabled: true,
     sqlitePreviewRows: 100,
     gitPreviewRatio: 0.4,
     enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
@@ -69,6 +71,8 @@ function makePorts(
     applyMarkdownSoftBreaks: vi.fn(),
     applyMarkdownLineHeight: vi.fn(),
     applyMarkdownHeadingUnderlines: vi.fn(),
+    applyMarkdownMathEnabled: vi.fn(),
+    applyMarkdownMathAiCopyRecoveryEnabled: vi.fn(),
     pickExternalPreviewTemporaryDirectory,
     flushSettings: vi.fn(async () => {}),
     openSearchSettings: vi.fn(),
@@ -1087,5 +1091,37 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
     gitEnable.checked = false;
     gitEnable.dispatchEvent(new Event("change"));
     expect(gitAuto.disabled).toBe(true);
+  });
+
+  // Feature: Markdown数式表示とAIコピペ数式の自動復元
+  // Scenario: プレビュー設定でMarkdown数式表示とAIコピペ自動復元を親子連動で切り替える
+  // Given: 初期設定でmarkdownMathEnabledとmarkdownMathAiCopyRecoveryEnabledが両方true
+  // When: 親チェックボックスをオフ→オンにし、さらに子チェックボックスをオフにする
+  // Then: 親オフ時は子がdisabledになり、子の保存値は維持され、各変更がsetSettingとapplyコールバックへ通知される
+  it("Scenario: プレビュー設定でMarkdown数式表示とAIコピペ自動復元を親子連動で切り替える", () => {
+    const ports = makePorts();
+    openSettingsModal(ports);
+    const previewSection = document.querySelector<HTMLElement>("[data-settings-section=プレビュー]")!;
+    const mathBox = previewSection.querySelector<HTMLInputElement>('[data-setting="markdown-math-enabled"]')!;
+    const aiBox = previewSection.querySelector<HTMLInputElement>('[data-setting="markdown-math-ai-copy-recovery-enabled"]')!;
+    expect(mathBox.checked).toBe(true);
+    expect(aiBox.checked).toBe(true);
+    expect(aiBox.disabled).toBe(false);
+
+    mathBox.checked = false;
+    mathBox.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).toHaveBeenCalledWith("markdownMathEnabled", false);
+    expect(ports.applyMarkdownMathEnabled).toHaveBeenCalledWith(false);
+    expect(aiBox.disabled).toBe(true);
+    expect(aiBox.checked).toBe(true);
+
+    mathBox.checked = true;
+    mathBox.dispatchEvent(new Event("change"));
+    expect(aiBox.disabled).toBe(false);
+
+    aiBox.checked = false;
+    aiBox.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).toHaveBeenCalledWith("markdownMathAiCopyRecoveryEnabled", false);
+    expect(ports.applyMarkdownMathAiCopyRecoveryEnabled).toHaveBeenCalledWith(false);
   });
 });

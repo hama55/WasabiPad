@@ -1,6 +1,10 @@
 // 登録コマンドのメニュー操作を、メモビュー・フォルダビュー・タブバーで共有する。
 import type * as api from "./api";
-import { basename } from "./path";
+import { basename, parentDirectory } from "./path";
+import {
+  parseExternalPreviewArguments,
+  splitExternalPreviewCommandLine,
+} from "./external-preview-adapter-model";
 import type { MenuItem } from "./menu";
 import { MENU_ICON } from "./menu-icons";
 import type { confirmMessage, promptFields } from "./prompt";
@@ -18,13 +22,30 @@ import {
   type CommandValueKind,
   type RegisteredCommand,
 } from "./registered-commands";
-import { commandValueKind } from "./registered-command-model";
-import { flushSettings } from "./settings";
+import {
+  commandValueKind,
+  validateCommandOutputPreviewTemplate,
+  type CommandOutputFormat,
+  type CommandOutputMode,
+} from "./registered-command-model";
+import { flushSettings, getSetting } from "./settings";
+
+export interface CommandOutputPreviewDispatchRequest {
+  label: string;
+  prefix: string;
+  command: string;
+  value: string;
+  outputFormat: CommandOutputFormat;
+  outputMode: CommandOutputMode;
+  workingDirectory: string | null;
+  workRoot: string | null;
+}
 
 export interface RegisteredCommandMenuPorts {
   promptFields: typeof promptFields;
   confirmMessage?: typeof confirmMessage;
   runExternalCommand: typeof api.runExternalCommand;
+  openCommandOutputPreview?: (request: CommandOutputPreviewDispatchRequest) => Promise<string>;
   writeClipboardText?: (text: string) => Promise<void>;
 }
 
@@ -38,7 +59,10 @@ export interface RegisteredCommandTarget {
   valueKind?: CommandValueKind;
 }
 
-export type RegisteredCommandValues = Pick<RegisteredCommand, "label" | "prefix" | "command">;
+export type RegisteredCommandValues = Pick<
+  RegisteredCommand,
+  "label" | "prefix" | "command" | "outputPreview" | "outputFormat" | "outputMode"
+>;
 
 export async function saveRegisteredCommand(
   kind: CommandValueKind,
@@ -70,6 +94,32 @@ function promptCommand(
   return value.then((resolved) => promptCommandWithValue(services, title, target, resolved, initial));
 }
 
+function renderCommandOutputPreviewCommandLine(
+  commandLine: string,
+  value: string,
+  outputFormat: CommandOutputFormat,
+  outputMode: CommandOutputMode,
+): string {
+  let split: { command: string; args: string };
+  let parsedArgs: string[];
+  try {
+    split = splitExternalPreviewCommandLine(commandLine);
+    parsedArgs = parseExternalPreviewArguments(split.args);
+  } catch {
+    return "";
+  }
+  const sampleOutput = `C:\\preview files\\preview.${outputFormat}`;
+  const resolved = parsedArgs.map((arg) =>
+    arg
+      .replaceAll("{string}", () => value)
+      .replaceAll("{output}", () => sampleOutput),
+  );
+  const quoted = [split.command, ...resolved].map((token) =>
+    /[\s"]/.test(token) ? `"${token.replaceAll('"', '\\"')}"` : token,
+  ).join(" ");
+  return outputMode === "memory" ? `${quoted} [stdout → メモリ]` : quoted;
+}
+
 function promptCommandWithValue(
   services: RegisteredCommandMenuPorts,
   title: string,
@@ -78,34 +128,115 @@ function promptCommandWithValue(
   initial?: RegisteredCommandValues,
   defaultLabel = basename(target.path),
 ): Promise<RegisteredCommandValues | null> {
-  const valueTarget = COMMAND_VALUE_TARGETS[commandValueKind(target)];
-  const commandHelp = commandValueKind(target) === "string"
-    ? `${valueTarget.placeholder}=${valueTarget.label}、${STRING_ONE_LINE_PLACEHOLDER}=改行をスペース化、${COPY_STRING_CLIPBOARD_PLACEHOLDER}=クリップボードへコピー、${STRING_IN_URL_PLACEHOLDER}=URL用エンコード文字列、引用符不要`
-    : `${valueTarget.placeholder}=${valueTarget.label}、引用符不要`;
+  const kind = commandValueKind(target);
+  const valueTarget = COMMAND_VALUE_TARGETS[kind];
+  if (kind === "file") {
+    const commandHelp = `${valueTarget.placeholder}=${valueTarget.label}、引用符不要`;
+    const options = value === undefined ? undefined : {
+      preview: {
+        label: "実行文字列（確認用）",
+        render: (values: string[]) => commandLineForValue(
+          "",
+          values[1] ?? "",
+          value,
+          kind,
+        ),
+      },
+    };
+    return services.promptFields(title, [
+      {
+        label: "表示名",
+        value: initial?.label ?? defaultLabel,
+        validate: (v) => v.trim() ? null : "表示名を入力してください",
+      },
+      {
+        label: `コマンド（${commandHelp}）`,
+        value: initial ? [initial.prefix, initial.command].filter(Boolean).join(" ") : "",
+        multiline: true,
+        validate: (v) => v.trim() ? null : "コマンドを入力してください",
+      },
+    ], options).then((values) => values ? { label: values[0], prefix: "", command: values[1] } : null);
+  }
+
+  const commandHelp = `${valueTarget.placeholder}=${valueTarget.label}、${STRING_ONE_LINE_PLACEHOLDER}=改行をスペース化、${COPY_STRING_CLIPBOARD_PLACEHOLDER}=クリップボードへコピー、${STRING_IN_URL_PLACEHOLDER}=URL用エンコード文字列、出力プレビューのファイル出力時は {output} を指定`;
   const options = value === undefined ? undefined : {
     preview: {
       label: "実行文字列（確認用）",
-      render: (values: string[]) => commandLineForValue(
-        "",
-        values[1] ?? "",
-        value,
-        commandValueKind(target),
-      ),
+      render: (values: string[]) => {
+        const isPreview = values[1] === "preview";
+        if (isPreview) {
+          const format: CommandOutputFormat = values[2] === "svg" ? "svg" : "html";
+          const mode: CommandOutputMode = values[3] === "file" ? "file" : "memory";
+          return renderCommandOutputPreviewCommandLine(values[4] ?? "", value, format, mode);
+        }
+        return commandLineForValue("", values[4] ?? "", value, kind);
+      },
     },
   };
   return services.promptFields(title, [
     {
       label: "表示名",
       value: initial?.label ?? defaultLabel,
-      validate: (value) => value.trim() ? null : "表示名を入力してください",
+      validate: (v) => v.trim() ? null : "表示名を入力してください",
+    },
+    {
+      label: "出力モード",
+      value: initial?.outputPreview ? "preview" : "default",
+      options: [
+        { label: "通常実行（コマンドを実行）", value: "default" },
+        { label: "コマンド出力プレビュー（別ウィンドウでHTML/SVG表示）", value: "preview" },
+      ],
+    },
+    {
+      label: "生成形式",
+      value: initial?.outputFormat === "svg" ? "svg" : "html",
+      options: [
+        { label: "HTML（JavaScript可）", value: "html" },
+        { label: "SVG", value: "svg" },
+      ],
+      disabledWhen: (values) => values[1] !== "preview",
+    },
+    {
+      label: "出力方式",
+      value: initial?.outputMode === "file" ? "file" : "memory",
+      options: [
+        { label: "メモリ出力（標準出力）", value: "memory" },
+        { label: "ファイル出力（{output}）", value: "file" },
+      ],
+      disabledWhen: (values) => values[1] !== "preview",
     },
     {
       label: `コマンド（${commandHelp}）`,
       value: initial ? [initial.prefix, initial.command].filter(Boolean).join(" ") : "",
       multiline: true,
-      validate: (value) => value.trim() ? null : "コマンドを入力してください",
+      validate: (v, values) => {
+        if (!v.trim()) return "コマンドを入力してください";
+        if (values[1] === "preview") {
+          const mode: CommandOutputMode = values[3] === "file" ? "file" : "memory";
+          return validateCommandOutputPreviewTemplate(v, mode);
+        }
+        return null;
+      },
     },
-  ], options).then((values) => values ? { label: values[0], prefix: "", command: values[1] } : null);
+  ], options).then((values) => {
+    if (!values) return null;
+    if (values[1] === "preview") {
+      return {
+        label: values[0],
+        prefix: "",
+        command: values[4],
+        outputPreview: true,
+        outputFormat: values[2] === "svg" ? "svg" : "html",
+        outputMode: values[3] === "file" ? "file" : "memory",
+      };
+    }
+    return {
+      label: values[0],
+      prefix: "",
+      command: values[4],
+      outputPreview: false,
+    };
+  });
 }
 
 export function promptRegisteredCommand(
@@ -168,6 +299,22 @@ export function createRegisteredCommandMenu(
           async () => {
             const kind = commandValueKind(target);
             const resolvedValue = await valueOf(target);
+            if (kind === "string" && command.outputPreview) {
+              if (!services.openCommandOutputPreview) {
+                throw new Error("コマンド出力プレビューを実行できません");
+              }
+              await services.openCommandOutputPreview({
+                label: command.label,
+                prefix: command.prefix,
+                command: command.command,
+                value: resolvedValue,
+                outputFormat: command.outputFormat ?? "html",
+                outputMode: command.outputMode ?? "memory",
+                workingDirectory: target.path ? parentDirectory(target.path) : null,
+                workRoot: getSetting("externalPreviewTemporaryDirectory"),
+              });
+              return;
+            }
             if (commandRequiresShellConfirmation(command.prefix, command.command, resolvedValue, kind)) {
               const preview = commandLineForValue(command.prefix, command.command, resolvedValue, kind);
               const confirm = services.confirmMessage;

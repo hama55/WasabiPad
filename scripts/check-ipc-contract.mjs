@@ -300,6 +300,7 @@ export function checkIpcContract() {
     [workspaceSearch, "WorkspaceSearchOutcome", "WorkspaceSearchOutcome"],
     [backend, "ViewerPayload", "ViewerPayload"],
     [backend, "ViewerSelection", "ViewerSelection"],
+    [backend, "CommandOutputPreviewRequest", "CommandOutputPreviewRequest", true],
     [backend, "EditorViewState", "EditorViewState", true],
     [backend, "WindowRequest", "WindowRequest", true],
     [backend, "WorkspaceSearchBatch", "WorkspaceSearchBatch"],

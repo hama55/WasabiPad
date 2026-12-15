@@ -107,12 +107,16 @@ export function markdownBlockSelected(selection: ViewerSelection | null, start: 
 }
 
 export interface MarkdownCaretTarget {
-  kind: "text" | "br" | "img" | "block" | "empty-article";
+  kind: "text" | "br" | "img" | "math" | "block" | "empty-article";
   element: HTMLElement;
   textNode: Text | null;
   displayOffset: number;
   sourceOffset: number;
   onSyntax: boolean;
+}
+
+export function isAtomicMarkdownElement(element: Element): boolean {
+  return element.tagName === "IMG" || element.hasAttribute("data-math-latex");
 }
 
 export interface MarkdownOverlayCaretRect {
@@ -159,13 +163,13 @@ export function resolveMarkdownCaretTarget(
     const start = Number(element.getAttribute(MARKDOWN_SOURCE_OFFSET_START));
     const end = Number(element.getAttribute(MARKDOWN_SOURCE_OFFSET_END));
     if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return false;
-    if (element.tagName === "BR" || element.tagName === "IMG") return true;
+    if (element.tagName === "BR" || isAtomicMarkdownElement(element)) return true;
     return firstTextNode(element) !== null;
   });
 
   type Candidate = {
     element: HTMLElement;
-    kind: "text" | "br" | "img";
+    kind: "text" | "br" | "img" | "math";
     start: number;
     end: number;
     textNode: Text | null;
@@ -179,11 +183,13 @@ export function resolveMarkdownCaretTarget(
   for (const element of mappedElements) {
     const start = Number(element.getAttribute(MARKDOWN_SOURCE_OFFSET_START));
     const end = Number(element.getAttribute(MARKDOWN_SOURCE_OFFSET_END));
-    const kind: "text" | "br" | "img" = element.tagName === "BR"
+    const kind: "text" | "br" | "img" | "math" = element.tagName === "BR"
       ? "br"
-      : element.tagName === "IMG"
-        ? "img"
-        : "text";
+      : element.hasAttribute("data-math-latex")
+        ? "math"
+        : element.tagName === "IMG"
+          ? "img"
+          : "text";
     const textNode = kind === "text" ? firstTextNode(element) : null;
     const displayLength = textNode?.length ?? 0;
     const distance = sourceOffset < start ? start - sourceOffset : sourceOffset > end ? sourceOffset - end : 0;
@@ -321,10 +327,13 @@ export function measureMarkdownCaretRect(
     return toContentCoord(x, spanRect.top, spanRect.height || computedLineHeight(target.element));
   }
 
-  if (target.kind === "img") {
-    const imgRect = target.element.getBoundingClientRect();
-    const x = target.displayOffset === 0 ? imgRect.left : imgRect.right;
-    return toContentCoord(x, imgRect.top, imgRect.height || computedLineHeight(target.element));
+  if (target.kind === "img" || target.kind === "math") {
+    const boxTarget = target.kind === "math"
+      ? (target.element.querySelector<HTMLElement>(".katex") ?? target.element)
+      : target.element;
+    const rect = boxTarget.getBoundingClientRect();
+    const x = target.displayOffset === 0 ? rect.left : rect.right;
+    return toContentCoord(x, rect.top, rect.height || computedLineHeight(target.element));
   }
 
   if (target.kind === "br") {
@@ -380,8 +389,11 @@ export function renderMarkdownOverlay(
       if (!Number.isFinite(spanStart) || !Number.isFinite(spanEnd) || spanEnd <= selStart || spanStart >= selEnd) {
         continue;
       }
-      if (element.tagName === "IMG") {
-        const rect = element.getBoundingClientRect();
+      if (isAtomicMarkdownElement(element)) {
+        const boxTarget = element.hasAttribute("data-math-latex")
+          ? (element.querySelector<HTMLElement>(".katex") ?? element)
+          : element;
+        const rect = boxTarget.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
           const box = document.createElement("div");
           box.className = "viewer-markdown-selection-rect";
@@ -443,12 +455,17 @@ export function markdownPositionFromPoint(
   const hitElement = typeof document.elementFromPoint === "function"
     ? document.elementFromPoint(clientX, clientY)
     : null;
-  const hitImg = hitElement?.closest<HTMLImageElement>(`img[${MARKDOWN_SOURCE_OFFSET_START}][${MARKDOWN_SOURCE_OFFSET_END}]`);
-  if (hitImg && article.contains(hitImg)) {
-    const start = Number(hitImg.getAttribute(MARKDOWN_SOURCE_OFFSET_START));
-    const end = Number(hitImg.getAttribute(MARKDOWN_SOURCE_OFFSET_END));
+  const hitAtomic = hitElement?.closest<HTMLElement>(
+    `img[${MARKDOWN_SOURCE_OFFSET_START}][${MARKDOWN_SOURCE_OFFSET_END}], [data-math-latex][${MARKDOWN_SOURCE_OFFSET_START}][${MARKDOWN_SOURCE_OFFSET_END}]`,
+  );
+  if (hitAtomic && article.contains(hitAtomic)) {
+    const start = Number(hitAtomic.getAttribute(MARKDOWN_SOURCE_OFFSET_START));
+    const end = Number(hitAtomic.getAttribute(MARKDOWN_SOURCE_OFFSET_END));
     if (Number.isFinite(start) && Number.isFinite(end)) {
-      const rect = hitImg.getBoundingClientRect();
+      const boxTarget = hitAtomic.hasAttribute("data-math-latex")
+        ? (hitAtomic.querySelector<HTMLElement>(".katex") ?? hitAtomic)
+        : hitAtomic;
+      const rect = boxTarget.getBoundingClientRect();
       const offset = clientX < rect.left + rect.width / 2 ? start : end;
       return markdownSourcePositionAtOffset(sourceText, offset);
     }
@@ -462,8 +479,9 @@ export function markdownPositionFromPoint(
     const start = Number(element.getAttribute(MARKDOWN_SOURCE_OFFSET_START));
     const end = Number(element.getAttribute(MARKDOWN_SOURCE_OFFSET_END));
     if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
-    const textNode = element.tagName === "IMG" || element.tagName === "BR" ? null : firstTextNode(element);
-    if (element.tagName !== "IMG" && !textNode) continue;
+    const atomic = isAtomicMarkdownElement(element);
+    const textNode = atomic || element.tagName === "BR" ? null : firstTextNode(element);
+    if (!atomic && !textNode) continue;
     const rect = element.getBoundingClientRect();
     if (rect.height === 0 && rect.width === 0) continue;
     const dy = clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
@@ -475,8 +493,11 @@ export function markdownPositionFromPoint(
   if (!bestSpan) {
     return { line: 0, col: 0 };
   }
-  if (bestSpan.element.tagName === "IMG" || !bestSpan.textNode) {
-    const rect = bestSpan.element.getBoundingClientRect();
+  if (isAtomicMarkdownElement(bestSpan.element) || !bestSpan.textNode) {
+    const boxTarget = bestSpan.element.hasAttribute("data-math-latex")
+      ? (bestSpan.element.querySelector<HTMLElement>(".katex") ?? bestSpan.element)
+      : bestSpan.element;
+    const rect = boxTarget.getBoundingClientRect();
     const offset = clientX < rect.left + rect.width / 2 ? bestSpan.start : bestSpan.end;
     return markdownSourcePositionAtOffset(sourceText, offset);
   }

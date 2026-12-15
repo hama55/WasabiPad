@@ -59,6 +59,8 @@ export interface Settings {
   markdownSoftBreaks: boolean;
   markdownLineHeight: number;
   markdownHeadingUnderlines: boolean;
+  markdownMathEnabled: boolean;
+  markdownMathAiCopyRecoveryEnabled: boolean;
   sqlitePreviewRows: number;
   gitPreviewRatio: number;
   enabledStandardPreviews: Record<ViewerFormat, boolean>;
@@ -98,6 +100,8 @@ const DEFAULT_USER_SETTINGS: Pick<Settings, UserSettingKey> = {
   markdownSoftBreaks: true,
   markdownLineHeight: DEFAULT_MARKDOWN_LINE_HEIGHT,
   markdownHeadingUnderlines: false,
+  markdownMathEnabled: true,
+  markdownMathAiCopyRecoveryEnabled: true,
   sqlitePreviewRows: DEFAULT_SQLITE_PREVIEW_ROWS,
   gitPreviewRatio: 0.4,
   enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
@@ -238,6 +242,12 @@ export function parseSettingsResult(text: string): SettingsParseResult {
     markdownHeadingUnderlines: typeof value.markdownHeadingUnderlines === "boolean"
       ? value.markdownHeadingUnderlines
       : DEFAULTS.markdownHeadingUnderlines,
+    markdownMathEnabled: typeof value.markdownMathEnabled === "boolean"
+      ? value.markdownMathEnabled
+      : DEFAULTS.markdownMathEnabled,
+    markdownMathAiCopyRecoveryEnabled: typeof value.markdownMathAiCopyRecoveryEnabled === "boolean"
+      ? value.markdownMathAiCopyRecoveryEnabled
+      : DEFAULTS.markdownMathAiCopyRecoveryEnabled,
     sqlitePreviewRows: isValidSqlitePreviewRows(value.sqlitePreviewRows)
       ? value.sqlitePreviewRows
       : DEFAULTS.sqlitePreviewRows,

@@ -17,6 +17,7 @@ export interface PromptField {
   type?: "password";
   multiline?: boolean;
   options?: { label: string; value: string }[];
+  disabledWhen?: (values: string[]) => boolean;
   validate?: (value: string, values: string[]) => string | null;
   onChange?: (
     value: string,
@@ -141,6 +142,7 @@ export function promptFields(
       if (previewValue && preview) previewValue.value = preview.render(values);
       let valid = true;
       fields.forEach((field, index) => {
+        inputs[index].disabled = field.disabledWhen?.(values) ?? false;
         const message = field.validate?.(values[index], values) ?? null;
         errors[index].textContent = message ?? "";
         inputs[index].setAttribute("aria-invalid", String(Boolean(message)));

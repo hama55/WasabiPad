@@ -51,6 +51,8 @@ export interface SettingsPanelPorts {
   applyMarkdownSoftBreaks: (enabled: boolean) => void;
   applyMarkdownLineHeight: (value: number) => void;
   applyMarkdownHeadingUnderlines: (enabled: boolean) => void;
+  applyMarkdownMathEnabled?: (enabled: boolean) => void;
+  applyMarkdownMathAiCopyRecoveryEnabled?: (enabled: boolean) => void;
   applyEnabledStandardPreviews?: (enabled: Record<ViewerFormat, boolean>) => void;
   applyPreviewCacheDirectory?: (directory: string | null) => void;
   pickPreviewCacheDirectory?: (defaultPath?: string) => string | null | Promise<string | null>;
@@ -219,6 +221,7 @@ export function openSettingsModal(
           "markdownLineHeight",
           "markdownHeadingUnderlines",
         ]),
+        markdownMathField(ports),
         previewOpenPlacementField(ports),
         sqlitePreviewRowsField(ports),
         previewCacheField(ports),
@@ -501,7 +504,9 @@ function registeredCommandsField(
       });
 
       const value = document.createElement("span");
-      value.textContent = command.label;
+      value.textContent = command.outputPreview
+        ? `${command.label} [プレビュー: ${(command.outputFormat ?? "html").toUpperCase()} / ${command.outputMode === "file" ? "ファイル" : "メモリ"}]`
+        : command.label;
       value.title = command.command;
       row.append(value);
 
@@ -881,6 +886,33 @@ function pastedImageWidthField(ports: SettingsPanelPorts): HTMLElement {
   );
   widthRow.title = "元画像が設定値より小さい場合は元画像の幅を使います。保存画像のサイズは変更しません。";
   group.append(enabledRow, widthRow);
+  return group;
+}
+
+function markdownMathField(ports: SettingsPanelPorts): HTMLElement {
+  const group = document.createElement("div");
+  const aiRow = checkboxField(
+    "AIコピペ数式を自動復元",
+    "markdown-math-ai-copy-recovery-enabled",
+    ports.getSetting("markdownMathAiCopyRecoveryEnabled"),
+    (enabled) => {
+      ports.setSetting("markdownMathAiCopyRecoveryEnabled", enabled);
+      ports.applyMarkdownMathAiCopyRecoveryEnabled?.(enabled);
+    },
+  );
+  const aiInput = aiRow.querySelector("input")!;
+  aiInput.disabled = !ports.getSetting("markdownMathEnabled");
+  const mathRow = checkboxField(
+    "Markdownの数式を表示",
+    "markdown-math-enabled",
+    ports.getSetting("markdownMathEnabled"),
+    (enabled) => {
+      ports.setSetting("markdownMathEnabled", enabled);
+      ports.applyMarkdownMathEnabled?.(enabled);
+      aiInput.disabled = !enabled;
+    },
+  );
+  group.append(mathRow, aiRow);
   return group;
 }
 

@@ -739,7 +739,6 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
 #st-delimiter[hidden] { display: none; }
 #st-mode:empty { display: none; }
 #st-mode { background: #c586c0; color: #1e1e1e; padding: 0 6px; border-radius: 3px; flex-shrink: 0; }
-#st-privacy[aria-pressed="true"] { background: #c586c0; color: #1e1e1e; border-radius: 3px; }
 #st-size.is-huge { background: #8a9a3c; color: #1e1e1e; padding: 0 4px; border-radius: 3px; flex-shrink: 0; }
 
 /* ---- ドロップダウンメニュー ---- */

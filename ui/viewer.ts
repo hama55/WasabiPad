@@ -1,3 +1,4 @@
+import "katex/dist/katex.min.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -32,6 +33,7 @@ import {
   registerPdfPreview,
   releasePdfPreview,
   type TextDiffResult,
+  type CommandOutputPreviewState,
   type ViewerFormat,
   type ViewerPayload,
   type ViewerSelection,
@@ -227,7 +229,13 @@ function syncPreviewStatus() {
   const externalError = previewStatus?.error === true;
   const externalBusy = previewStatus?.busy === true;
   const kind = document.getElementById("viewer-preview-kind");
-  if (kind) kind.textContent = external ? "外部プレビュー" : "標準プレビュー";
+  if (kind) {
+    kind.textContent = currentCommandOutput
+      ? "コマンド出力プレビュー"
+      : external
+        ? "外部プレビュー"
+        : "標準プレビュー";
+  }
   externalSavedBadge.hidden = !isInlineViewer || !external || externalSourceKind !== "saved";
   externalSaveButton.hidden = !isInlineViewer || !external;
   externalSaveButton.disabled = !isInlineViewer
@@ -265,6 +273,8 @@ let currentEffectiveExtension: string | null = null;
 let currentArchivePath: string | null = null;
 let currentArchiveEntry: string | null = null;
 let currentExternalOutputPath: string | null = null;
+let currentWindowTitle: string | null = null;
+let currentCommandOutput: CommandOutputPreviewState | null = null;
 let currentExternalRenderId: string | undefined;
 let externalSourceNavigationController: AbortController | null = null;
 let pendingMarkdownFragment: string | null = null;
@@ -322,6 +332,8 @@ let fontSize = getSetting("previewFontSize");
 let markdownSoftBreaks = getSetting("markdownSoftBreaks");
 let markdownLineHeight = getSetting("markdownLineHeight");
 let markdownHeadingUnderlines = getSetting("markdownHeadingUnderlines");
+let markdownMathEnabled = getSetting("markdownMathEnabled");
+let markdownMathAiCopyRecoveryEnabled = getSetting("markdownMathAiCopyRecoveryEnabled");
 const viewerUpdateListener = createAsyncUnlisten();
 const viewerFindListener = createAsyncUnlisten();
 const viewerDomListeners = new AbortController();
@@ -340,6 +352,8 @@ interface ViewerRenderState {
   archivePath: string | null;
   archiveEntry: string | null;
   externalOutputPath: string | null;
+  windowTitle?: string | null;
+  commandOutput?: CommandOutputPreviewState | null;
   dynamicHtml: boolean;
   diffTargetPath?: string | null;
   diffDocError?: TextDiffResult | null;
@@ -360,6 +374,8 @@ function currentViewerRenderState(): ViewerRenderState {
     archivePath: currentArchivePath,
     archiveEntry: currentArchiveEntry,
     externalOutputPath: currentExternalOutputPath,
+    windowTitle: currentWindowTitle,
+    commandOutput: currentCommandOutput,
     renderId: currentExternalRenderId,
     dynamicHtml,
   };
@@ -382,6 +398,8 @@ function viewerRenderStateOf(
     archivePath: payload.archive_path,
     archiveEntry: payload.archive_entry,
     externalOutputPath: payload.external_output_path ?? null,
+    windowTitle: payload.window_title ?? null,
+    commandOutput: payload.command_output ?? null,
     renderId,
     dynamicHtml: nextDynamicHtml,
     diffTargetPath,
@@ -400,6 +418,8 @@ function publishViewerRenderState(state: ViewerRenderState, nextImageZoom: numbe
   currentArchivePath = state.archivePath;
   currentArchiveEntry = state.archiveEntry;
   currentExternalOutputPath = state.externalOutputPath;
+  currentWindowTitle = state.windowTitle ?? null;
+  currentCommandOutput = state.commandOutput ?? null;
   currentExternalRenderId = state.renderId;
   if (!state.externalOutputPath) {
     externalSourceNavigationController?.abort();
@@ -422,7 +442,7 @@ function publishViewerRenderState(state: ViewerRenderState, nextImageZoom: numbe
   csvCellEditor.hidden = state.format !== "csv" || !!state.externalOutputPath;
   if (csvCellEditor.hidden) selectCsvCell(null);
   const formatSpec = viewerFormatSpec(state.format);
-  title.textContent = formatSpec.title;
+  title.textContent = state.windowTitle?.trim() || formatSpec.title;
   document.title = title.textContent;
   if (!isInlineViewer) runViewerOperation("タイトルを更新できませんでした", () => win!.setTitle(title.textContent));
   markdownReadyForFragment = state.format === "markdown" ? markdownReadyForFragment : false;
@@ -1803,6 +1823,8 @@ async function renderMarkdown(
       breaks: markdownSoftBreaks,
       isInlineViewer,
       inlineEditable: isInlineViewer && editableMarkdown,
+      mathEnabled: markdownMathEnabled,
+      aiCopyRecoveryEnabled: markdownMathEnabled && markdownMathAiCopyRecoveryEnabled,
     });
     if (generation !== renderGeneration) {
       article.remove();
@@ -2137,6 +2159,37 @@ const VIEWER_RENDERERS: Record<ViewerFormat, ViewerStateRenderer> = {
   diff: renderDiff,
 };
 
+function renderCommandOutputError(state: Extract<CommandOutputPreviewState, { status: "error" }>): boolean {
+  const generation = beginRender();
+  replaceActiveScopedPreviews(null, null);
+  const wrap = document.createElement("div");
+  wrap.className = "command-output-error";
+  const heading = document.createElement("div");
+  heading.className = "command-output-error-title";
+  heading.textContent = `${state.command_label} の実行に失敗しました`;
+  const msg = document.createElement("div");
+  msg.className = "command-output-error-message";
+  msg.textContent = state.message;
+  wrap.append(heading, msg);
+  if (state.stderr) {
+    const pre = document.createElement("pre");
+    pre.className = "command-output-log";
+    pre.textContent = `[stderr]\n${state.stderr}`;
+    wrap.append(pre);
+  }
+  if (state.stdout) {
+    const pre = document.createElement("pre");
+    pre.className = "command-output-log";
+    pre.textContent = `[stdout]\n${state.stdout}`;
+    wrap.append(pre);
+  }
+  content.replaceChildren(wrap);
+  summary.classList.add("warning");
+  summary.textContent = "実行エラー";
+  finishRender(generation);
+  return true;
+}
+
 async function renderViewerState(
   state: ViewerRenderState,
   nextImageZoom: number,
@@ -2145,6 +2198,21 @@ async function renderViewerState(
   if (viewerDisposed) return false;
   videoPreview?.dispose();
   videoPreview = null;
+  if (state.commandOutput?.status === "loading") {
+    const generation = beginRender();
+    replaceActiveScopedPreviews(null, null);
+    const pending = document.createElement("div");
+    pending.className = "viewer-pending";
+    pending.textContent = `${state.commandOutput.command_label} を実行中…`;
+    content.replaceChildren(pending);
+    summary.classList.remove("warning");
+    summary.textContent = "実行中…";
+    finishRender(generation);
+    return true;
+  }
+  if (state.commandOutput?.status === "error") {
+    return renderCommandOutputError(state.commandOutput);
+  }
   if (state.externalOutputPath) return renderExternalOutput(state, requireLoadedOutput);
   return VIEWER_RENDERERS[state.format](state.text, state, nextImageZoom);
 }
@@ -2341,6 +2409,39 @@ async function start() {
     content.addEventListener("contextmenu", (event) => {
       if (content.classList.contains("viewer-loading")) return;
       const target = event.target as Element;
+      if (currentFormat === "markdown" && !currentExternalOutputPath) {
+        const mathEl = target.closest<HTMLElement>("[data-math-latex]");
+        const latex = mathEl?.getAttribute("data-math-latex");
+        if (latex) {
+          event.preventDefault();
+          if (isInlineViewer) {
+            postToParent({
+              type: INLINE_PREVIEW_MESSAGES.MATH_CONTEXT_MENU_MESSAGE,
+              latex,
+              x: event.clientX,
+              y: event.clientY,
+            });
+          } else {
+            contextMenu.replaceChildren();
+            const copyBtn = document.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "viewer-context-item";
+            copyBtn.textContent = "LaTeXソースをコピー";
+            copyBtn.addEventListener("click", () => {
+              contextMenu.hidden = true;
+              void navigator.clipboard?.writeText(latex);
+            });
+            contextMenu.appendChild(copyBtn);
+            contextMenu.hidden = false;
+            contextMenu.style.left = "0";
+            contextMenu.style.top = "0";
+            const rect = contextMenu.getBoundingClientRect();
+            contextMenu.style.left = `${Math.min(event.clientX, window.innerWidth - rect.width - 4)}px`;
+            contextMenu.style.top = `${Math.min(event.clientY, window.innerHeight - rect.height - 4)}px`;
+          }
+          return;
+        }
+      }
       const gitFile = target.closest<HTMLButtonElement>("button[data-file][data-commit]");
       if (currentFormat === "git" && gitFile) {
         event.preventDefault();
@@ -2547,6 +2648,19 @@ async function start() {
             markdownHeadingUnderlines,
             event.data,
           );
+          return;
+        }
+        if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_MATH_MESSAGE) {
+          const nextMath = typeof event.data.mathEnabled === "boolean" ? event.data.mathEnabled : markdownMathEnabled;
+          const nextAi = typeof event.data.aiCopyRecoveryEnabled === "boolean"
+            ? event.data.aiCopyRecoveryEnabled
+            : markdownMathAiCopyRecoveryEnabled;
+          if (markdownMathEnabled === nextMath && markdownMathAiCopyRecoveryEnabled === nextAi) return;
+          markdownMathEnabled = nextMath;
+          markdownMathAiCopyRecoveryEnabled = nextAi;
+          if (currentFormat === "markdown" && !currentExternalOutputPath) {
+            runViewerOperation("ビューを更新できませんでした", renderCurrentViewer);
+          }
           return;
         }
         if (event.data?.type === INLINE_PREVIEW_MESSAGES.PREVIEW_CACHE_DIRECTORY_MESSAGE) {

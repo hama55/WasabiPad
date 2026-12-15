@@ -70,6 +70,7 @@ export interface InlinePreviewPorts {
   onGitOpenFile?: (path: string, commit: string, file: string) => void | Promise<void>;
   onSelectionChange?: (selection: ViewerSelectionWithCaret) => void | Promise<void>;
   onMarkdownLink?: (href: string, newTab: boolean) => void | Promise<void>;
+  onMathContextMenu?: (latex: string, clientX: number, clientY: number) => void;
   onExternalOutputReleased?: (path: string) => void | Promise<void>;
   onExternalPreference?: (key: string, value: boolean | undefined, isCurrent: () => boolean) => Promise<boolean | null>;
   onFocusChange?: (focused: boolean) => void;
@@ -114,6 +115,8 @@ export class InlinePreview {
   private markdownSoftBreaks = true;
   private markdownLineHeight: number | null = null;
   private markdownHeadingUnderlines: boolean | null = null;
+  private markdownMathEnabled = true;
+  private markdownMathAiCopyRecoveryEnabled = true;
   private enabledStandardPreviews: EnabledStandardPreviews | null = null;
   private previewCacheDirectory: string | null | undefined = undefined;
   private readonly ackTimeoutMs: number;
@@ -340,6 +343,25 @@ export class InlinePreview {
         this.notifyPort(() => this.ports.onMarkdownLink?.(event.data.href, event.data.newTab));
         return;
       }
+      if (event.data?.type === INLINE_PREVIEW_MESSAGES.MATH_CONTEXT_MENU_MESSAGE) {
+        if (
+          typeof event.data.latex !== "string"
+          || event.data.latex.length === 0
+          || typeof event.data.x !== "number"
+          || typeof event.data.y !== "number"
+          || !Number.isFinite(event.data.x)
+          || !Number.isFinite(event.data.y)
+        ) {
+          return;
+        }
+        const rect = this.frame.getBoundingClientRect();
+        this.notifyPort(() => this.ports.onMathContextMenu?.(
+          event.data.latex,
+          rect.left + event.data.x,
+          rect.top + event.data.y,
+        ));
+        return;
+      }
       if (event.data?.type === INLINE_PREVIEW_MESSAGES.FOCUS_MESSAGE) {
         this.setPreviewFocused(true);
         return;
@@ -501,6 +523,16 @@ export class InlinePreview {
   setMarkdownHeadingUnderlines(enabled: boolean) {
     this.markdownHeadingUnderlines = enabled;
     this.sendMarkdownHeadingUnderlines();
+  }
+
+  setMarkdownMathEnabled(enabled: boolean) {
+    this.markdownMathEnabled = enabled;
+    this.sendMarkdownMath();
+  }
+
+  setMarkdownMathAiCopyRecoveryEnabled(enabled: boolean) {
+    this.markdownMathAiCopyRecoveryEnabled = enabled;
+    this.sendMarkdownMath();
   }
 
   setEnabledStandardPreviews(enabled: EnabledStandardPreviews) {
@@ -755,6 +787,8 @@ export class InlinePreview {
       archive_path: this.archivePath,
       archive_entry: this.archiveEntry,
       external_output_path: externalOutputPath,
+      window_title: null,
+      command_output: null,
     };
   }
 
@@ -763,6 +797,7 @@ export class InlinePreview {
     this.sendMarkdownSoftBreaks();
     this.sendMarkdownLineHeight();
     this.sendMarkdownHeadingUnderlines();
+    this.sendMarkdownMath();
     this.sendEnabledStandardPreviews();
     this.sendPreviewCacheDirectory();
   }
@@ -1024,6 +1059,15 @@ export class InlinePreview {
     this.frame.contentWindow?.postMessage({
       type: MARKDOWN_HEADING_UNDERLINES_MESSAGE,
       enabled: this.markdownHeadingUnderlines,
+    }, window.location.origin);
+  }
+
+  private sendMarkdownMath() {
+    if (!this.ready) return;
+    this.frame.contentWindow?.postMessage({
+      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_MATH_MESSAGE,
+      mathEnabled: this.markdownMathEnabled,
+      aiCopyRecoveryEnabled: this.markdownMathAiCopyRecoveryEnabled,
     }, window.location.origin);
   }
 

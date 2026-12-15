@@ -14,7 +14,7 @@ function send(data: unknown) {
 }
 const payload: ViewerPayload = {
   format: "git", text: JSON.stringify({ token: "git-owner", state: null }), selection: null,
-  source_path: "C:/repo/.git", effective_extension: null, archive_path: null, archive_entry: null, external_output_path: null,
+  source_path: "C:/repo/.git", effective_extension: null, archive_path: null, archive_entry: null, external_output_path: null, window_title: null, command_output: null,
 };
 async function open() {
   send({ type: messages.PAYLOAD_MESSAGE, payload });

@@ -7,9 +7,20 @@ use std::sync::{
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::state::{with_doc, State};
-use crate::{ViewerFormat, ViewerPayload, ViewerSelection, EVENT_VIEWER_UPDATE};
+use crate::{
+    CommandOutputPreviewState, ViewerFormat, ViewerPayload, ViewerSelection, EVENT_VIEWER_UPDATE,
+};
 
 pub(crate) struct ViewerStore(pub(crate) Mutex<HashMap<String, ViewerPayload>>);
+
+#[derive(Clone)]
+pub(crate) struct CommandOutputWindowEntry {
+    pub(crate) request_id: String,
+    pub(crate) output_path: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct CommandOutputViewerRegistry(pub(crate) Mutex<HashMap<String, CommandOutputWindowEntry>>);
 
 #[derive(Default)]
 pub(crate) struct FindShortcutGuard(pub(crate) Arc<std::sync::atomic::AtomicBool>);
@@ -138,6 +149,8 @@ pub(crate) async fn open_viewer(
                     .map(|(path, _)| path.to_string_lossy().into_owned()),
                 archive_entry: archive_source.map(|(_, entry)| entry),
                 external_output_path: None,
+                window_title: None,
+                command_output: None,
             },
         );
 
@@ -168,6 +181,122 @@ pub(crate) async fn open_viewer(
         }
     });
     Ok(label)
+}
+
+pub(crate) fn open_command_output_viewer(
+    title: String,
+    command_label: String,
+    request_id: String,
+    app: &AppHandle,
+) -> Result<String, String> {
+    let label = crate::viewer_label(VIEWER_ID.fetch_add(1, Ordering::Relaxed));
+    let payload = ViewerPayload {
+        format: ViewerFormat::Html,
+        text: String::new(),
+        selection: None,
+        source_path: None,
+        effective_extension: None,
+        archive_path: None,
+        archive_entry: None,
+        external_output_path: None,
+        window_title: Some(title.clone()),
+        command_output: Some(CommandOutputPreviewState::Loading { command_label }),
+    };
+    app.state::<ViewerStore>()
+        .0
+        .lock()
+        .map_err(|_| "ビューの準備に失敗しました".to_string())?
+        .insert(label.clone(), payload);
+    app.state::<CommandOutputViewerRegistry>()
+        .0
+        .lock()
+        .map_err(|_| "コマンド出力ビューの準備に失敗しました".to_string())?
+        .insert(
+            label.clone(),
+            CommandOutputWindowEntry {
+                request_id,
+                output_path: None,
+            },
+        );
+
+    let window =
+        match WebviewWindowBuilder::new(app, &label, WebviewUrl::App("viewer.html".into()))
+            .title(title)
+            .decorations(false)
+            .inner_size(960.0, 700.0)
+            .visible(false)
+            .build()
+        {
+            Ok(window) => window,
+            Err(error) => {
+                if let Ok(mut payloads) = app.state::<ViewerStore>().0.lock() {
+                    payloads.remove(&label);
+                }
+                if let Ok(mut entries) = app.state::<CommandOutputViewerRegistry>().0.lock() {
+                    entries.remove(&label);
+                }
+                return Err(error.to_string());
+            }
+        };
+    install_find_shortcut_guard(&window, Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let cleanup_app = app.clone();
+    let cleanup_label = label.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            if let Ok(mut payloads) = cleanup_app.state::<ViewerStore>().0.lock() {
+                payloads.remove(&cleanup_label);
+            }
+            let entry = cleanup_app
+                .state::<CommandOutputViewerRegistry>()
+                .0
+                .lock()
+                .ok()
+                .and_then(|mut entries| entries.remove(&cleanup_label));
+            if let Some(entry) = entry {
+                let operations = cleanup_app.state::<crate::external_preview_runner::ExternalPreviewOperations>();
+                let _ = operations.cancel(&entry.request_id);
+                if let Some(output_path) = entry.output_path {
+                    operations.discard_command_output(std::path::Path::new(&output_path));
+                }
+            }
+        }
+    });
+    Ok(label)
+}
+
+pub(crate) fn update_command_output_viewer(
+    label: &str,
+    app: &AppHandle,
+    format: ViewerFormat,
+    external_output_path: Option<String>,
+    command_output: CommandOutputPreviewState,
+) -> bool {
+    let Some(window) = app.get_webview_window(label) else {
+        if let Some(output_path) = external_output_path {
+            app.state::<crate::external_preview_runner::ExternalPreviewOperations>()
+                .discard_command_output(std::path::Path::new(&output_path));
+        }
+        return false;
+    };
+    if let Ok(mut entries) = app.state::<CommandOutputViewerRegistry>().0.lock() {
+        if let Some(entry) = entries.get_mut(label) {
+            entry.output_path = external_output_path.clone();
+        }
+    }
+    let payload = {
+        let store = app.state::<ViewerStore>();
+        let Ok(mut payloads) = store.0.lock() else {
+            return false;
+        };
+        let Some(current) = payloads.get_mut(label) else {
+            return false;
+        };
+        current.format = format;
+        current.external_output_path = external_output_path;
+        current.command_output = Some(command_output);
+        current.clone()
+    };
+    window.emit(EVENT_VIEWER_UPDATE, &payload).is_ok()
 }
 
 pub(crate) fn take_viewer_payload(
@@ -258,6 +387,8 @@ mod tests {
             archive_path: None,
             archive_entry: None,
             external_output_path: None,
+            window_title: None,
+            command_output: None,
         };
 
         let next = next_viewer_payload(&current, "new".to_string(), None);

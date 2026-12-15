@@ -1,5 +1,6 @@
 // This file was generated from src-tauri/src/main.rs by scripts/sync-ipc.mjs.
 export const IPC_COMMANDS = {
+  openCommandOutputPreview: "open_command_output_preview",
   openPath: "open_path",
   cancelDocumentOpen: "cancel_document_open",
   newDoc: "new_doc",

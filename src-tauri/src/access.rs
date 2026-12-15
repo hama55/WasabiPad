@@ -538,7 +538,11 @@ pub(crate) fn validate_registered_command_against_settings(
             .get("valueKind")
             .and_then(Value::as_str)
             .unwrap_or("file");
-        entry_prefix == prefix && entry_command == command && entry_kind == value_kind
+        let entry_preview = entry
+            .get("outputPreview")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        !entry_preview && entry_prefix == prefix && entry_command == command && entry_kind == value_kind
     });
 
     if matched {
@@ -546,6 +550,130 @@ pub(crate) fn validate_registered_command_against_settings(
     } else {
         Err("登録されていない外部コマンドは実行できません".to_string())
     }
+}
+
+pub(crate) fn validate_registered_command_preview_against_settings(
+    settings_json: &str,
+    prefix: &str,
+    command: &str,
+    output_format: ExternalPreviewFormat,
+    output_mode: crate::external_preview_runner::ExternalPreviewOutputMode,
+    work_root: Option<&str>,
+) -> Result<(), String> {
+    let prefix = prefix.trim();
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("コマンドが空です".to_string());
+    }
+    let root: Value = serde_json::from_str(settings_json)
+        .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| "設定形式が不正です".to_string())?;
+    let commands = object
+        .get("registeredCommands")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "登録されていないコマンド出力プレビューは実行できません".to_string())?;
+
+    let expected_format = format_name(output_format);
+    let expected_mode = output_mode_name(output_mode);
+    let matched = commands.iter().any(|entry| {
+        let Some(entry) = entry.as_object() else {
+            return false;
+        };
+        let entry_prefix = entry
+            .get("prefix")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let entry_command = entry
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let entry_kind = entry
+            .get("valueKind")
+            .and_then(Value::as_str)
+            .unwrap_or("file");
+        let entry_preview = entry
+            .get("outputPreview")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let entry_format = entry
+            .get("outputFormat")
+            .and_then(Value::as_str)
+            .unwrap_or("html");
+        let entry_mode = entry
+            .get("outputMode")
+            .and_then(Value::as_str)
+            .unwrap_or("memory");
+        entry_kind == "string"
+            && entry_preview
+            && entry_prefix == prefix
+            && entry_command == command
+            && entry_format == expected_format
+            && entry_mode == expected_mode
+    });
+    if !matched {
+        return Err("登録されていないコマンド出力プレビューは実行できません".to_string());
+    }
+
+    if let Some(requested_work_root) = work_root.map(str::trim).filter(|value| !value.is_empty()) {
+        let configured_work_root = object
+            .get("externalPreviewTemporaryDirectory")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if configured_work_root != Some(requested_work_root) {
+            return Err("外部プレビューの一時保存先が設定と一致しません".to_string());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_non_shell_preview_executable(executable: &str) -> Result<(), String> {
+    let trimmed = executable.trim();
+    if trimmed.is_empty() {
+        return Err("実行ファイルが指定されていません".to_string());
+    }
+    let file_name = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    const DISALLOWED_EXES: &[&str] = &[
+        "cmd",
+        "cmd.exe",
+        "powershell",
+        "powershell.exe",
+        "pwsh",
+        "pwsh.exe",
+        "bash",
+        "bash.exe",
+        "sh",
+        "sh.exe",
+        "wsl",
+        "wsl.exe",
+        "wt",
+        "wt.exe",
+        "conhost",
+        "conhost.exe",
+        "wscript",
+        "wscript.exe",
+        "cscript",
+        "cscript.exe",
+        "mshta",
+        "mshta.exe",
+    ];
+    const DISALLOWED_EXTS: &[&str] = &[
+        ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".sh",
+    ];
+    if DISALLOWED_EXES.contains(&file_name.as_str())
+        || DISALLOWED_EXTS.iter().any(|ext| file_name.ends_with(ext))
+    {
+        return Err("コマンド出力プレビューではシェルやスクリプト実行ファイルを直接指定できません".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1015,5 +1143,61 @@ mod tests {
         assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "doc.pdf", Some(&archive_a), None, true, "denied").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: 文字列用登録コマンドのコマンド出力プレビュー認可検証
+    // Scenario: 設定に登録済みのコマンド出力プレビューのみ許可し、通常実行と混同せずシェル実行を拒否する
+    // Given: outputPreview=true の文字列コマンドと通常コマンドを含む settings.json
+    // When: validate_registered_command_preview_against_settings / validate_registered_command_against_settings / ensure_non_shell_preview_executable を呼ぶ
+    // Then: 一致するプレビューコマンドのみ許可され、通常実行用APIからはプレビューコマンドが拒否され、シェル実行ファイルも拒否される
+    #[test]
+    fn validates_command_output_preview_against_settings_and_rejects_shells() {
+        let settings = r#"{
+            "registeredCommands": [
+                {
+                    "label": "グラフ",
+                    "prefix": "",
+                    "command": "node cli.js --expr {string}",
+                    "valueKind": "string",
+                    "outputPreview": true,
+                    "outputFormat": "html",
+                    "outputMode": "memory"
+                },
+                {
+                    "label": "通常",
+                    "prefix": "",
+                    "command": "open {string}",
+                    "valueKind": "string"
+                }
+            ]
+        }"#;
+        assert!(validate_registered_command_preview_against_settings(
+            settings,
+            "",
+            "node cli.js --expr {string}",
+            ExternalPreviewFormat::Html,
+            crate::external_preview_runner::ExternalPreviewOutputMode::Memory,
+            None,
+        )
+        .is_ok());
+        assert!(validate_registered_command_preview_against_settings(
+            settings,
+            "",
+            "open {string}",
+            ExternalPreviewFormat::Html,
+            crate::external_preview_runner::ExternalPreviewOutputMode::Memory,
+            None,
+        )
+        .is_err());
+        assert!(validate_registered_command_against_settings(
+            settings,
+            "",
+            "node cli.js --expr {string}",
+            "string",
+        )
+        .is_err());
+        assert!(ensure_non_shell_preview_executable("node").is_ok());
+        assert!(ensure_non_shell_preview_executable("cmd.exe").is_err());
+        assert!(ensure_non_shell_preview_executable("powershell").is_err());
     }
 }

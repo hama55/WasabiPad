@@ -1589,3 +1589,34 @@ it("Scenario: preserves csv edit token, dynamic html flag, visibility, and markd
 
   host.remove();
 });
+
+// Feature: プレビュー上の数式右クリック連携
+// Scenario: iframeからのMATH_CONTEXT_MENU_MESSAGEをiframe座標補正してonMathContextMenuへ渡す
+// Given: left=100, top=50 に配置された InlinePreview iframe と onMathContextMenu コールバック
+// When: iframe から latex="\\frac{1}{s-a}", x=20, y=30 の MATH_CONTEXT_MENU_MESSAGE を受信する
+// Then: onMathContextMenu が ("\\frac{1}{s-a}", 120, 80) で呼ばれる
+it("Scenario: 数式右クリック通知をiframe座標補正して親へ渡す", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const onMathContextMenu = vi.fn();
+  const preview = new InlinePreview(host, { onMathContextMenu });
+  const frame = host.querySelector("iframe")!;
+  frame.getBoundingClientRect = () => ({
+    left: 100, top: 50, right: 500, bottom: 450, width: 400, height: 400, x: 100, y: 50, toJSON: () => ({}),
+  });
+
+  window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data: {
+      type: INLINE_PREVIEW_MESSAGES.MATH_CONTEXT_MENU_MESSAGE,
+      latex: "\\frac{1}{s-a}",
+      x: 20,
+      y: 30,
+    },
+  }));
+
+  expect(onMathContextMenu).toHaveBeenCalledWith("\\frac{1}{s-a}", 120, 80);
+  void preview;
+  host.remove();
+});

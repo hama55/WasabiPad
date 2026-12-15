@@ -37,4 +37,40 @@ describe("Feature: viewer payload validation", () => {
     })).toBe(false);
     expect(isViewerPayload({ ...base, archive_path: 42 })).toBe(false);
   });
+
+  // Feature: コマンド出力プレビューのViewerPayload検証
+  // Scenario: loading / ready / error 各状態と不正なcommand_outputを検証する
+  // Given: window_title と command_output を持つ有効・無効なpayload
+  // When: isViewerPayload を呼ぶ
+  // Then: 正しい状態構造のみ受け入れ、不正なstatusや欠落フィールドは拒否する
+  it("Scenario: コマンド出力プレビューのViewerPayloadを検証する", () => {
+    const base = {
+      format: "html",
+      text: "",
+      selection: null,
+      source_path: null,
+      effective_extension: null,
+      archive_path: null,
+      archive_entry: null,
+      external_output_path: null,
+      window_title: "グラフ — V(t)=V_0 e^{-t/RC}",
+    };
+    expect(isViewerPayload({
+      ...base,
+      command_output: { status: "loading", command_label: "グラフ" },
+    })).toBe(true);
+    expect(isViewerPayload({
+      ...base,
+      external_output_path: "wasabi-mem://cmd-1/index.html",
+      command_output: { status: "ready", command_label: "グラフ", output_format: "html" },
+    })).toBe(true);
+    expect(isViewerPayload({
+      ...base,
+      command_output: { status: "error", command_label: "グラフ", message: "failed", stderr: "err", stdout: null },
+    })).toBe(true);
+    expect(isViewerPayload({
+      ...base,
+      command_output: { status: "invalid", command_label: "グラフ" },
+    })).toBe(false);
+  });
 });

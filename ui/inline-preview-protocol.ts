@@ -23,6 +23,8 @@ export const INLINE_PREVIEW_MESSAGES = {
   MARKDOWN_SOFT_BREAKS_MESSAGE: "wasabipad-viewer-markdown-soft-breaks",
   MARKDOWN_LINE_HEIGHT_MESSAGE: "wasabipad-viewer-markdown-line-height",
   MARKDOWN_HEADING_UNDERLINES_MESSAGE: "wasabipad-viewer-markdown-heading-underlines",
+  MARKDOWN_MATH_MESSAGE: "wasabipad-viewer-markdown-math",
+  MATH_CONTEXT_MENU_MESSAGE: "wasabipad-viewer-math-context-menu",
   STANDARD_PREVIEWS_MESSAGE: "wasabipad-viewer-standard-previews",
   PREVIEW_CACHE_DIRECTORY_MESSAGE: "wasabipad-viewer-preview-cache-directory",
   FONT_CHANGE_MESSAGE: "wasabipad-viewer-font-change",

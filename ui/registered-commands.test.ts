@@ -7,6 +7,10 @@ vi.mock("./api", () => ({
 
 import { initSettings } from "./settings";
 import {
+  isRegisteredCommand,
+  validateCommandOutputPreviewTemplate,
+} from "./registered-command-model";
+import {
   addRegisteredCommand,
   commandLineForValue,
   commandRequiresShellConfirmation,
@@ -176,6 +180,30 @@ describe("Feature: registered commands", () => {
       .toBe("open a {string} a\n{string}");
     expect(commandLineForValue("", "open {string_in_url} {string_one_line}", "{string_one_line}", "string"))
       .toBe("open %7Bstring_one_line%7D {string_one_line}");
+  });
+
+  // Feature: 文字列用登録コマンドへのコマンド出力プレビュー設定追加と後方互換性
+  // Scenario: 出力方式別のテンプレート検証とシェル実行ファイル拒否を検証する
+  // Given: memory / file 出力の各種コマンドテンプレートと旧設定互換オブジェクト
+  // When: validateCommandOutputPreviewTemplate と isRegisteredCommand を呼ぶ
+  // Then: {string}必須、memory時は{output}禁止、file時は{output}必須、シェル直接指定は拒否される
+  it("Scenario: コマンド出力プレビューのテンプレート検証と後方互換性を満たす", () => {
+    expect(validateCommandOutputPreviewTemplate("node cli.js --expr {string}", "memory")).toBeNull();
+    expect(validateCommandOutputPreviewTemplate("node cli.js --expr {string} --out {output}", "file")).toBeNull();
+    expect(validateCommandOutputPreviewTemplate("node cli.js --expr {string} --out {output}", "memory")).not.toBeNull();
+    expect(validateCommandOutputPreviewTemplate("node cli.js --expr {string}", "file")).not.toBeNull();
+    expect(validateCommandOutputPreviewTemplate("node cli.js --out {output}", "file")).not.toBeNull();
+    expect(validateCommandOutputPreviewTemplate("cmd.exe /c echo {string}", "memory")).not.toBeNull();
+    expect(validateCommandOutputPreviewTemplate("powershell -Command {string}", "memory")).not.toBeNull();
+    expect(isRegisteredCommand({ label: "旧コマンド", command: "open {string}", valueKind: "string" })).toBe(true);
+    expect(isRegisteredCommand({
+      label: "グラフ",
+      command: "node cli.js --expr {string}",
+      valueKind: "string",
+      outputPreview: true,
+      outputFormat: "html",
+      outputMode: "memory",
+    })).toBe(true);
   });
 
   // Given: シェル経由コマンドと直接実行コマンド、およびメタ文字を含む値

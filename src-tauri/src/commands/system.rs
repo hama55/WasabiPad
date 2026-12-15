@@ -679,7 +679,10 @@ fn prepare_external_command(request: &ExternalCommandRequest) -> Result<Prepared
     if request.path.contains('\0') || request.value.contains('\0') {
         return Err("不正な文字が含まれています".to_string());
     }
-    if !PathBuf::from(&request.path).is_file() {
+    let needs_file_path = request.value_kind == "file"
+        || request.command.contains("{file}")
+        || request.prefix.contains("{file}");
+    if needs_file_path && !PathBuf::from(&request.path).is_file() {
         return Err("対象ファイルが見つかりません".to_string());
     }
     let effective_value = if request.value_kind == "file" {

@@ -74,6 +74,8 @@ import type { GitHistory } from "./generated/GitHistory";
 import type { GitBranch } from "./generated/GitBranch";
 import type { GitChangedFile } from "./generated/GitChangedFile";
 import type { GitFileDiff } from "./generated/GitFileDiff";
+import type { CommandOutputPreviewRequest } from "./generated/CommandOutputPreviewRequest";
+import type { CommandOutputPreviewState } from "./generated/CommandOutputPreviewState";
 import type { ExternalCommandRequest } from "./generated/ExternalCommandRequest";
 import type { ExternalPreviewFormat } from "./generated/ExternalPreviewFormat";
 import type { ExternalPreviewRequest } from "./generated/ExternalPreviewRequest";
@@ -119,6 +121,8 @@ export type {
   ViewerFormat,
   ViewerPayload,
   ViewerSelection,
+  CommandOutputPreviewRequest,
+  CommandOutputPreviewState,
   SqliteCell,
   SqliteObject,
   SqlitePreview,
@@ -305,6 +309,8 @@ export const openExternalUrl = (url: string) =>
   invoke<void>(IPC_COMMANDS.openExternalUrl, { url });
 export const runExternalCommand = (request: ExternalCommandRequest) =>
   invoke<void>(IPC_COMMANDS.runExternalCommand, { request });
+export const openCommandOutputPreview = (request: CommandOutputPreviewRequest) =>
+  invoke<string>(IPC_COMMANDS.openCommandOutputPreview, { request });
 
 // 範囲[start,end)を削除して text を挿入する統一プリミティブ
 // Tauri は Rust の snake_case 引数名を camelCase に変換して受け取るため、

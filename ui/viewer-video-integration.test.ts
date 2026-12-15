@@ -20,7 +20,7 @@ function send(data: unknown) {
 const payload: ViewerPayload = {
   format: "video", text: "", selection: null,
   source_path: "C:\\work\\clip.mov", effective_extension: null,
-  archive_path: null, archive_entry: null, external_output_path: null,
+  archive_path: null, archive_entry: null, external_output_path: null, window_title: null, command_output: null,
 };
 
 async function open(overrides: Partial<ViewerPayload> = {}) {

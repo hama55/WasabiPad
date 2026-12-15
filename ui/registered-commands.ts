@@ -169,16 +169,28 @@ export function addRegisteredCommand(command: RegisteredCommandInput): void {
 }
 
 function sameRegisteredCommand(a: RegisteredCommand, b: RegisteredCommand): boolean {
+  const aPreview = Boolean(a.outputPreview);
+  const bPreview = Boolean(b.outputPreview);
   return a.label === b.label
     && a.prefix === b.prefix
     && a.command === b.command
-    && commandValueKind(a) === commandValueKind(b);
+    && commandValueKind(a) === commandValueKind(b)
+    && aPreview === bPreview
+    && (!aPreview || (
+      (a.outputFormat ?? "html") === (b.outputFormat ?? "html")
+      && (a.outputMode ?? "memory") === (b.outputMode ?? "memory")
+    ));
 }
+
+export type RegisteredCommandChanges = Pick<
+  RegisteredCommand,
+  "label" | "prefix" | "command" | "outputPreview" | "outputFormat" | "outputMode"
+>;
 
 export function updateRegisteredCommands(
   commands: readonly RegisteredCommand[],
   previous: RegisteredCommand,
-  changes: Pick<RegisteredCommand, "label" | "prefix" | "command">,
+  changes: RegisteredCommandChanges,
 ): RegisteredCommand[] | null {
   const updated = normalizeRegisteredCommand({ ...previous, ...changes });
   if (!updated.label || !updated.command) return null;
@@ -192,7 +204,7 @@ export function updateRegisteredCommands(
 
 export function updateRegisteredCommand(
   previous: RegisteredCommand,
-  changes: Pick<RegisteredCommand, "label" | "prefix" | "command">,
+  changes: RegisteredCommandChanges,
 ): void {
   const commands = getSetting("registeredCommands");
   const next = updateRegisteredCommands(commands, previous, changes);
@@ -201,8 +213,5 @@ export function updateRegisteredCommand(
 
 export function removeRegisteredCommand(command: RegisteredCommand): void {
   setSetting("registeredCommands", getSetting("registeredCommands").filter((item) =>
-    item.label !== command.label
-    || item.prefix !== command.prefix
-    || item.command !== command.command
-    || commandValueKind(item) !== commandValueKind(command)));
+    !sameRegisteredCommand(item, command)));
 }

@@ -23,6 +23,12 @@ import {
   isSameDocumentMarkdownLink,
   markdownFragmentOf,
 } from "./viewer-assets";
+import {
+  buildMaskedMarkdownSource,
+  extractMarkdownMathFromSource,
+  renderMarkdownMathElements,
+  type MarkdownMathSpan,
+} from "./viewer-markdown-math";
 
 export interface MarkdownRenderResult {
   article: HTMLElement;
@@ -35,6 +41,8 @@ export interface MarkdownRenderOptions {
   breaks?: boolean;
   isInlineViewer?: boolean;
   inlineEditable?: boolean;
+  mathEnabled?: boolean;
+  aiCopyRecoveryEnabled?: boolean;
 }
 
 export const MARKDOWN_IMAGE_SOURCE_ATTRIBUTE = "data-wasabipad-src";
@@ -48,7 +56,7 @@ type MarkdownNode = {
   type: string;
   value?: string;
   position?: SourcePosition;
-  data?: { hProperties?: Record<string, unknown> };
+  data?: { hName?: string; hProperties?: Record<string, unknown> };
   children?: MarkdownNode[];
   align?: Array<"left" | "right" | "center" | null>;
 };
@@ -73,6 +81,8 @@ const sourceMapSanitizeSchema = {
       "dataSourceEnd",
       "dataSourceOffsetStart",
       "dataSourceOffsetEnd",
+      "dataMathLatex",
+      "dataMathDisplay",
     ],
     a: [...(defaultSchema.attributes?.a ?? []), "target", "rel"],
     img: [...(defaultSchema.attributes?.img ?? []), MARKDOWN_IMAGE_SOURCE_ATTRIBUTE, "dataWasabipadMarkdownSrc"],
@@ -178,7 +188,70 @@ function markdownTextNodesWithBreaks(node: MarkdownNode, source: string): Markdo
   return result.length ? result : [node];
 }
 
-function prepareMarkdownTree(tree: MarkdownNode, source: string, breaks: boolean) {
+function splitTextNodeWithMath(
+  node: MarkdownNode,
+  source: string,
+  mathSpans: readonly MarkdownMathSpan[],
+): MarkdownNode[] {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  if (start === undefined || end === undefined || !mathSpans.length) return [node];
+  const overlapping = mathSpans.filter((span) => span.end > start && span.start < end);
+  if (!overlapping.length) return [node];
+
+  const positionAtOffset = markdownPositionTracker(source, start, node.position!.start);
+  const position = (segStart: number, segEnd: number): SourcePosition => ({
+    start: positionAtOffset(segStart),
+    end: positionAtOffset(segEnd),
+  });
+
+  const result: MarkdownNode[] = [];
+  let cursor = start;
+  for (const span of overlapping) {
+    const spanStart = Math.max(start, span.start);
+    const spanEnd = Math.min(end, span.end);
+    if (spanStart > cursor) {
+      result.push({
+        type: "text",
+        value: source.slice(cursor, spanStart),
+        position: position(cursor, spanStart),
+      });
+    }
+    if (span.start >= start && span.start < end) {
+      const actualEnd = Math.min(source.length, span.end);
+      result.push({
+        type: "math",
+        value: span.latex,
+        data: {
+          hName: "span",
+          hProperties: {
+            dataMathLatex: span.latex,
+            dataMathDisplay: span.displayMode ? "block" : "inline",
+            dataSourceOffsetStart: span.start,
+            dataSourceOffsetEnd: actualEnd,
+          },
+        },
+        position: position(span.start, Math.min(end, actualEnd)),
+      });
+    }
+    cursor = Math.max(cursor, spanEnd);
+  }
+  if (cursor < end) {
+    result.push({
+      type: "text",
+      value: source.slice(cursor, end),
+      position: position(cursor, end),
+    });
+  }
+  return result.length ? result : [node];
+}
+
+function prepareMarkdownTree(
+  tree: MarkdownNode,
+  source: string,
+  breaks: boolean,
+  mathSpans: readonly MarkdownMathSpan[],
+) {
   const visit = (node: MarkdownNode) => {
     if (node.type === "html" && node.value !== undefined) {
       const rendered = renderRawHtml(node.value, escapeMarkdownHtml);
@@ -203,9 +276,14 @@ function prepareMarkdownTree(tree: MarkdownNode, source: string, breaks: boolean
 
     if (node.children) {
       node.children = node.children.flatMap((child) => {
-        const children = breaks && child.type === "text" && /[\r\n]/.test(child.value ?? "")
-          ? markdownTextNodesWithBreaks(child, source)
+        const afterMath = child.type === "text" && mathSpans.length > 0
+          ? splitTextNodeWithMath(child, source, mathSpans)
           : [child];
+        const children = afterMath.flatMap((piece) =>
+          breaks && piece.type === "text" && /[\r\n]/.test(piece.value ?? "")
+            ? markdownTextNodesWithBreaks(piece, source)
+            : [piece],
+        );
         children.forEach(visit);
         return children;
       });
@@ -214,8 +292,12 @@ function prepareMarkdownTree(tree: MarkdownNode, source: string, breaks: boolean
   visit(tree);
 }
 
-function markdownSourceMetadataPlugin(source: string, breaks: boolean): Plugin {
-  return () => (tree) => prepareMarkdownTree(tree as unknown as MarkdownNode, source, breaks);
+function markdownSourceMetadataPlugin(
+  source: string,
+  breaks: boolean,
+  mathSpans: readonly MarkdownMathSpan[],
+): Plugin {
+  return () => (tree) => prepareMarkdownTree(tree as unknown as MarkdownNode, source, breaks, mathSpans);
 }
 
 function sourceSpanNode(segment: MarkdownSourceSegment): HastNode {
@@ -247,6 +329,10 @@ function markdownSourceMapNode(node: HastNode, source: string, parentTag?: strin
 
   if (node.type !== "element") {
     if (node.children) node.children = node.children.flatMap((child) => markdownSourceMapNode(child, source));
+    return [node];
+  }
+
+  if (node.properties && node.properties.dataMathLatex !== undefined) {
     return [node];
   }
 
@@ -382,17 +468,26 @@ export function renderMarkdownDocument(
 ): MarkdownRenderResult {
   const article = document.createElement("article");
   article.dataset.markdownSource = text;
+  const mathEnabled = options.mathEnabled === true;
+  const aiCopyRecoveryEnabled = mathEnabled && options.aiCopyRecoveryEnabled !== false;
+  const mathSpans = mathEnabled
+    ? extractMarkdownMathFromSource(text, { mathEnabled, aiCopyRecoveryEnabled })
+    : [];
+  const parseSource = mathSpans.length > 0 ? buildMaskedMarkdownSource(text, mathSpans) : text;
   const processor = remark().use(remarkGfm, { singleTilde: false });
   const html = processor
-    .use(markdownSourceMetadataPlugin(text, options.breaks ?? true))
+    .use(markdownSourceMetadataPlugin(text, options.breaks ?? true, mathSpans))
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(rehypeRaw)
     .use(markdownHastSourceMapPlugin(text))
     .use(rehypeSanitize, sourceMapSanitizeSchema)
     .use(rehypeStringify)
-    .processSync(text)
+    .processSync(parseSource)
     .toString();
   article.innerHTML = html;
+  if (mathSpans.length > 0) {
+    renderMarkdownMathElements(article);
+  }
   // DOM挿入直後のブラウザ任せの全件読込を止め、viewer.tsの上限付きローダーへ渡す。
   deferMarkdownImageSources(article);
   decorateTaskListItems(article, text, options.inlineEditable === true);
