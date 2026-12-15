@@ -280,4 +280,40 @@ describe("Feature: バイナリプレビューの検索と縦揃えレイアウ�
     expect(summary.textContent).not.toContain("9,999");
     controller.dispose();
   });
+
+  // Feature: バイナリシグネチャのリファレンス一覧とハイライト
+  // Scenario: 検出されたシグネチャをクリックすると該当バイト列をハイライトし、パネルを開閉できる
+  // Given: UTF-8 BOM (EF BB BF) 付きのデータでバイナリプレビューを開く
+  // When: 右パネルの検出一覧から UTF-8 BOM をクリックし、続いてトグルボタンでパネルを閉じる
+  // Then: EF BB BF が mark.binary-match でハイライトされ、トグル操作で右パネルが非表示になる
+  it("Scenario: 検出されたシグネチャをクリックすると該当バイト列がハイライトされ、パネルを開閉できる", async () => {
+    const host = document.createElement("div");
+    document.body.replaceChildren(host);
+    const summary = document.createElement("span");
+    const controller = createBinaryPreviewController(host, summary, createMemoryBinarySource("\uFEFFHello"));
+    await controller.load();
+
+    await vi.waitFor(() => {
+      const items = [...host.querySelectorAll<HTMLButtonElement>(".binary-sig-item")];
+      expect(items.some((btn) => btn.textContent?.includes("UTF-8 BOM"))).toBe(true);
+    });
+
+    const bomItem = [...host.querySelectorAll<HTMLButtonElement>(".binary-sig-item")]
+      .find((btn) => btn.textContent?.includes("UTF-8 BOM"))!;
+    bomItem.click();
+
+    await vi.waitFor(() => {
+      const marks = [...host.querySelectorAll("mark.binary-match")];
+      expect(marks.some((m) => m.textContent === "EF BB BF")).toBe(true);
+    });
+
+    const toggleBtn = host.querySelector<HTMLButtonElement>(".binary-sig-toggle")!;
+    const panel = host.querySelector<HTMLElement>(".binary-sig-panel")!;
+    expect(panel.hidden).toBe(false);
+    toggleBtn.click();
+    expect(panel.hidden).toBe(true);
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+
+    controller.dispose();
+  });
 });

@@ -20,6 +20,8 @@ import { REGISTERED_COMMAND_LABELS } from "./registered-command-model";
 import { createOpenAsMenu } from "./open-as-menu";
 import { isStandardPreviewAutoOpenEnabled, viewerFormatForPath } from "./viewer-formats";
 import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
+import { selectedMultiLineRange } from "./line-prefix";
+import { maskLineForPrivacy, type PrivacyMaskContext } from "./privacy-mode";
 import { EditorMutationController } from "./editor-mutation";
 import { LiveViewers } from "./live-viewers";
 import { lineNumberGroups, lineNumberWidth } from "./line-number";
@@ -176,6 +178,7 @@ export class VirtualEditor {
   private findHighlightGeneration = 0;
   private findHighlightTimer: number | undefined;
   private busy = false; // 全置換チャンク実行中は入力を無効化 (レジューム状態の破損防止)
+  private privacyMode = false;
 
   private onDocChange: (lineCount: number, edits?: api.EditManyItem[]) => void;
   private onCursor: (line: number, col: number) => void;
@@ -1245,6 +1248,33 @@ export class VirtualEditor {
     this.syncImeAnchor();
   }
 
+  setPrivacyMode(on: boolean) {
+    if (this.privacyMode === on) return;
+    this.privacyMode = on;
+    this.render();
+  }
+
+  private privacyMaskContext(): PrivacyMaskContext {
+    const block = this.sel.blockBounds();
+    const selection = !block && this.sel.hasSel()
+      ? (() => {
+          const [start, end] = this.sel.norm();
+          return { start, end };
+        })()
+      : null;
+    return {
+      carets: [this.sel.caret, ...this.sel.secondary],
+      selection,
+      block,
+    };
+  }
+
+  private displayLineText(lineIndex: number, fallback = ""): string {
+    const raw = this.lineCache.peek(lineIndex);
+    if (raw === undefined) return fallback;
+    return this.privacyMode ? maskLineForPrivacy(raw, lineIndex, this.privacyMaskContext()) : raw;
+  }
+
   private renderVisibleLines(first: number, last: number) {
     const current = [...this.linesLayer.querySelectorAll<HTMLElement>(":scope > .ve-line")];
     const canReuse = current.length === last - first
@@ -1253,7 +1283,7 @@ export class VirtualEditor {
       this.linesLayer.querySelectorAll(":scope > .ve-sel, :scope > .ve-find-hit")
         .forEach((decoration) => decoration.remove());
       current.forEach((line, index) => {
-        const text = this.lineCache.peek(first + index) ?? "…";
+        const text = this.displayLineText(first + index, "…");
         if (line.textContent !== text) line.textContent = text;
       });
       return;
@@ -1263,7 +1293,7 @@ export class VirtualEditor {
     for (let i = first; i < last; i++) {
       const line = el("div", "ve-line");
       line.dataset.line = String(i);
-      line.textContent = this.lineCache.peek(i) ?? "…";
+      line.textContent = this.displayLineText(i, "…");
       frag.appendChild(line);
     }
     this.linesLayer.replaceChildren(frag);
@@ -1437,7 +1467,7 @@ export class VirtualEditor {
   }
 
   private placeCaret() {
-    const s = this.lineCache.peek(this.sel.caret.line) ?? "";
+    const s = this.displayLineText(this.sel.caret.line);
     const lineEl = this.lineElem(this.sel.caret.line);
     const y = lineEl ? this.rowTop(this.sel.caret.line) : this.scroll.scrollTop;
     const point = lineEl && this.wrap ? this.wrapPoint(lineEl, s, this.sel.caret.col) : null;
@@ -1481,7 +1511,7 @@ export class VirtualEditor {
       this.dragCaretEl.classList.remove("on");
       return;
     }
-    const text = this.lineCache.peek(this.dragCaret.line) ?? "";
+    const text = this.displayLineText(this.dragCaret.line);
     const point = this.wrap ? this.wrapPoint(line, text, this.dragCaret.col) : null;
     this.dragCaretEl.style.top = `${point?.y ?? this.rowTop(this.dragCaret.line)}px`;
     this.dragCaretEl.style.left = `${point?.x ?? this.colToX(line, text, this.dragCaret.col)}px`;
@@ -1570,7 +1600,7 @@ export class VirtualEditor {
     const block = this.sel.blockBounds();
     if (block) {
       for (let i = Math.max(first, block.first); i < Math.min(last, block.last + 1); i++) {
-        const str = this.lineCache.peek(i) ?? "";
+        const str = this.displayLineText(i);
         const lineEl = this.lineElem(i);
         const { start: c0, end: c1 } = blockRangeForLine(str, block);
         if (this.wrap) {
@@ -1605,7 +1635,7 @@ export class VirtualEditor {
     if (this.wrap) {
       const inner = this.inner.getBoundingClientRect();
       for (let i = Math.max(first, s.line); i < Math.min(last, e.line + 1); i++) {
-        const str = this.lineCache.peek(i) ?? "";
+        const str = this.displayLineText(i);
         const line = this.lineElem(i);
         const node = line?.firstChild;
         if (!node) continue;
@@ -1626,7 +1656,7 @@ export class VirtualEditor {
       return;
     }
     for (let i = Math.max(first, s.line); i < Math.min(last, e.line + 1); i++) {
-      const str = this.lineCache.peek(i) ?? "";
+      const str = this.displayLineText(i);
       const lineEl = this.lineElem(i);
       const c0 = i === s.line ? s.col : 0;
       const c1 = i === e.line ? e.col : charLen(str);
@@ -1642,6 +1672,7 @@ export class VirtualEditor {
   }
 
   private appendFindHighlights(frag: DocumentFragment, first: number, last: number) {
+    if (this.privacyMode) return;
     const perLineCount = new Map<number, number>();
     for (const match of this.findHighlights) {
       if (match.start.line < first || match.start.line >= last) continue;
@@ -1843,19 +1874,19 @@ export class VirtualEditor {
     const from = this.sel.caret;
     const line = Math.max(0, Math.min(this.lineCount - 1, from.line + delta));
     if (line === from.line) return;
-    const fromText = await this.lineCache.line(from.line);
+    await this.lineCache.line(from.line);
     if (generation !== this.documentGeneration || revision !== this.contentRevision
       || this.sel.hasSel() || cmp(this.sel.caret, from) !== 0) return;
     const fromLine = this.lineElem(from.line);
     if (this.sel.multiCaretX === null && fromLine) {
-      this.sel.multiCaretX = this.colToX(fromLine, fromText, from.col);
+      this.sel.multiCaretX = this.colToX(fromLine, this.displayLineText(from.line), from.col);
     }
     const x = this.sel.multiCaretX;
     await this.lineCache.line(line);
     if (generation !== this.documentGeneration || revision !== this.contentRevision
       || this.sel.hasSel() || cmp(this.sel.caret, from) !== 0) return;
     this.render();
-    const targetText = this.lineCache.peek(line) ?? "";
+    const targetText = this.displayLineText(line);
     const targetLine = this.lineElem(line);
     const target = {
       line,
@@ -1883,7 +1914,7 @@ export class VirtualEditor {
         this.setTopLine(this.sel.caret.line);
         return;
       }
-      const s = this.lineCache.peek(this.sel.caret.line) ?? "";
+      const s = this.displayLineText(this.sel.caret.line);
       const point = this.wrapPoint(lineEl, s, this.sel.caret.col);
       if (!point) return;
       const top = this.viewTop;
@@ -1902,7 +1933,7 @@ export class VirtualEditor {
       this.setTopLine(this.sel.caret.line - visibleRows + 1);
     }
     // 横方向: caret が見えるように
-    const s = this.lineCache.peek(this.sel.caret.line) ?? "";
+    const s = this.displayLineText(this.sel.caret.line);
     const lineEl = this.lineElem(this.sel.caret.line);
     if (lineEl) {
       const x = this.colToX(lineEl, s, this.sel.caret.col);
@@ -1982,7 +2013,7 @@ export class VirtualEditor {
     const targetLine = Math.max(0, Math.min(this.lineCount - 1, c.line + delta));
     if (targetLine === c.line) return;
     if (this.sel.goalX === null) {
-      const s = this.lineCache.peek(c.line) ?? "";
+      const s = this.displayLineText(c.line);
       const lineEl = this.lineElem(c.line);
       this.sel.goalX = lineEl ? this.colToX(lineEl, s, c.col) - this.paddingLeft : 0;
     }
@@ -1990,7 +2021,7 @@ export class VirtualEditor {
     await this.lineCache.line(targetLine);
     if (generation !== this.documentGeneration) return;
     this.render();
-    const s = this.lineCache.peek(targetLine) ?? "";
+    const s = this.displayLineText(targetLine);
     const lineEl = this.lineElem(targetLine);
     let col = charLen(s);
     if (lineEl) col = this.xToCol(lineEl, s, this.paddingLeft + (this.sel.goalX ?? 0));
@@ -2201,7 +2232,7 @@ export class VirtualEditor {
       const caret = this.secondaryCaretEls[i];
       const pos = this.sel.secondary[i];
       if (!pos) { caret.classList.remove("on"); continue; }
-      const text = this.lineCache.peek(pos.line) ?? "";
+      const text = this.displayLineText(pos.line);
       const line = this.lineElem(pos.line);
       if (!line) { caret.classList.remove("on"); continue; }
       const point = this.wrap ? this.wrapPoint(line, text, pos.col) : null;
@@ -2632,7 +2663,7 @@ export class VirtualEditor {
 
   private ensureCompositionVisible() {
     if (this.wrap) return;
-    const line = this.lineCache.peek(this.sel.caret.line) ?? "";
+    const line = this.displayLineText(this.sel.caret.line);
     const lineEl = this.lineElem(this.sel.caret.line);
     if (!lineEl) return;
     const caretX = this.colToX(lineEl, line, this.sel.caret.col);
@@ -2739,8 +2770,8 @@ export class VirtualEditor {
           const hi = Math.max(origin.line, end.line);
           const added: Pos[] = [];
           for (let line = lo; line <= hi; line++) {
-            const text = this.lineCache.peek(line);
-            if (text !== undefined) added.push(this.posFromLineAndX(line, ev.clientX, text));
+            const raw = this.lineCache.peek(line);
+            if (raw !== undefined) added.push(this.posFromLineAndX(line, ev.clientX, this.displayLineText(line)));
           }
           const primary = added.find((item) => item.line === end.line) ?? origin;
           const unique = [...base, ...added].filter(
@@ -2883,7 +2914,7 @@ export class VirtualEditor {
       }
       const line = Number(target.dataset.line);
       const point = document.caretPositionFromPoint?.(cx, cy);
-      const text = this.lineCache.peek(line) ?? "";
+      const text = this.displayLineText(line);
       if (point?.offsetNode === target.firstChild) {
         return { line, col: u16ToChar(text, point.offset) };
       }
@@ -2903,7 +2934,7 @@ export class VirtualEditor {
       ? this.viewTopLine + Math.floor(rel / this.metrics.lineHeight)
       : Math.floor((rel + this.scroll.scrollTop) / this.metrics.lineHeight);
     const clamped = Math.max(0, Math.min(this.lineCount - 1, line));
-    const s = this.lineCache.peek(clamped);
+    const s = this.lineCache.peek(clamped) !== undefined ? this.displayLineText(clamped) : undefined;
     return this.posFromLineAndX(clamped, cx, s);
   }
 
@@ -2985,6 +3016,35 @@ export class VirtualEditor {
       customStarted = true;
     };
     if (!this.readOnly) {
+      if (!this.sel.blockBounds() && selectedMultiLineRange(this.sel.anchor, this.sel.caret)) {
+        addCustomItem({
+          label: "行頭の一括編集",
+          iconClass: MENU_ICON.more,
+          sub: [
+            {
+              label: "連番を追加 (1. )",
+              iconClass: MENU_ICON.more,
+              action: () => this.dispatch("行頭の連番を追加できませんでした", () => this.mutation.editLinePrefixes("number")),
+            },
+            {
+              label: "箇条書きを追加 (- )",
+              iconClass: MENU_ICON.more,
+              action: () => this.dispatch("行頭の箇条書きを追加できませんでした", () => this.mutation.editLinePrefixes("dash")),
+            },
+            {
+              label: "箇条書きを追加 (・)",
+              iconClass: MENU_ICON.more,
+              action: () => this.dispatch("行頭の箇条書きを追加できませんでした", () => this.mutation.editLinePrefixes("bullet")),
+            },
+            {
+              label: "先頭の連番・記号を削除",
+              iconClass: MENU_ICON.delete,
+              sep: true,
+              action: () => this.dispatch("行頭の連番・記号を削除できませんでした", () => this.mutation.editLinePrefixes("remove")),
+            },
+          ],
+        });
+      }
       if (this.prepareDiagram && pos) addCustomItem({ label: "図を編集", iconClass: MENU_ICON.image, action: () => this.dispatch("図を編集できませんでした", () => this.editDiagramAt({ ...pos })) });
       const addRegisteredString: MenuItem = {
         label: "選択範囲を登録文字列に追加",
@@ -3024,19 +3084,21 @@ export class VirtualEditor {
         addCustomItem(addRegisteredString);
       }
     }
-    if (this.registeredCommandPath) {
+    if (this.registeredCommandPath || (this.sel.hasSel() && commandsForKind("string").some((c) => c.outputPreview))) {
       const registeredCommandServices = {
         ...this.registeredCommandPorts,
         run: (title: string, operation: () => void | Promise<unknown>) => this.dispatch(title, operation),
       };
-      const hasFileCommands = commandsForKind("file").length > 0;
-      const fileMenu = createRegisteredCommandMenu({ path: this.registeredCommandPath, valueKind: "file" }, registeredCommandServices);
-      if (hasFileCommands) fileMenu.label = REGISTERED_COMMAND_LABELS.file;
-      if (!this.sel.hasSel() || hasFileCommands) addCustomItem(fileMenu);
+      if (this.registeredCommandPath) {
+        const hasFileCommands = commandsForKind("file").length > 0;
+        const fileMenu = createRegisteredCommandMenu({ path: this.registeredCommandPath, valueKind: "file" }, registeredCommandServices);
+        if (hasFileCommands) fileMenu.label = REGISTERED_COMMAND_LABELS.file;
+        if (!this.sel.hasSel() || hasFileCommands) addCustomItem(fileMenu);
+      }
       if (this.sel.hasSel()) {
         const [start, end] = this.sel.norm();
         const stringMenu = createRegisteredCommandMenu({
-          path: this.registeredCommandPath,
+          path: this.registeredCommandPath ?? "",
           value: async () => (this.sel.blockBounds()
             ? (await this.blockText(this.documentGeneration, this.contentRevision)) ?? ""
             : this.lineCache.textInRange(start, end)),

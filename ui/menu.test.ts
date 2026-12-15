@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { showMenu } from "./menu";
+import { showContextMenu, showMenu } from "./menu";
 import { MENU_ICON } from "./menu-icons";
 
 describe("Feature: menu", () => {
@@ -123,5 +123,27 @@ describe("Feature: menu", () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  // Feature: メニュー上の重ね合わせコンテキストメニュー
+  // Scenario: 既存メニューを開いたまま別レイヤーでコンテキストメニューを表示し、項目確定で両方閉じる
+  // Given: ルートメニューに「項目A」が表示されている
+  // When: showContextMenuでコンテキストメニューを開き、その中の「削除」をクリックする
+  // Then: 表示中はルートメニューが残ったまま重なり、クリック後はactionが1回呼ばれて両方閉じる
+  it("Scenario: showContextMenuは親メニューを閉じずに重なり、操作確定で両方閉じる", () => {
+    const action = vi.fn();
+    const dropdown = document.getElementById("dropdown")!;
+    showMenu(0, 0, [{ label: "項目A", iconClass: MENU_ICON.more, action: vi.fn() }]);
+
+    showContextMenu(10, 10, [{ label: "削除", iconClass: MENU_ICON.delete, action }]);
+
+    expect(dropdown.querySelector<HTMLElement>(":scope > .dd-item")?.textContent).toBe("項目A");
+    const ctxItem = dropdown.querySelector<HTMLElement>(".dd-context-menu .dd-item");
+    expect(ctxItem?.textContent).toBe("削除");
+
+    ctxItem!.click();
+    expect(action).toHaveBeenCalledOnce();
+    expect(dropdown.hidden).toBe(true);
+    expect(dropdown.childElementCount).toBe(0);
   });
 });

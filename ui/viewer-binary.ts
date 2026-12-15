@@ -1,4 +1,13 @@
 import { ViewportMetrics } from "./viewport-metrics";
+import {
+  BINARY_SIGNATURES,
+  BINARY_SIGNATURE_CATEGORY_LABELS,
+  filterSignatures,
+  scanBinarySignatures,
+  type BinarySignatureCategory,
+  type BinarySignatureSpec,
+  type DetectedSignature,
+} from "./binary-signatures";
 
 export const BINARY_BYTES_PER_LINE = 16;
 const DEFAULT_ROW_HEIGHT = 20;
@@ -268,6 +277,7 @@ export function createBinaryPreviewController(
   let disposed = false;
   let renderGeneration = 0;
   let searchGeneration = 0;
+  let scanGeneration = 0;
   let totalBytes = 0;
   let totalLines = 0;
   let hexDigits = 8;
@@ -275,6 +285,10 @@ export function createBinaryPreviewController(
   let lastRangeKey = "";
   let scrollRaf = 0;
   let activeMatch: { start: number; end: number } | null = null;
+  let detectedSignatures: DetectedSignature[] = [];
+  let sigTab: "detected" | "all" = "detected";
+  let selectedSigId: string | null = null;
+  let selectedSigHitIndex = 0;
 
   const root = document.createElement("div");
   root.className = "binary-preview";
@@ -315,7 +329,17 @@ export function createBinaryPreviewController(
   searchStatus.className = "binary-search-status";
   searchStatus.setAttribute("aria-live", "polite");
 
-  toolbar.append(modeSelect, searchInput, prevBtn, nextBtn, searchStatus);
+  const sigToggleBtn = document.createElement("button");
+  sigToggleBtn.type = "button";
+  sigToggleBtn.className = "binary-sig-toggle";
+  sigToggleBtn.textContent = "シグネチャ";
+  sigToggleBtn.title = "ファイルシグネチャ一覧の表示切替";
+  sigToggleBtn.setAttribute("aria-pressed", "true");
+
+  toolbar.append(modeSelect, searchInput, prevBtn, nextBtn, searchStatus, sigToggleBtn);
+
+  const body = document.createElement("div");
+  body.className = "binary-body";
 
   const viewport = document.createElement("div");
   viewport.className = "binary-viewport";
@@ -327,7 +351,52 @@ export function createBinaryPreviewController(
   linesHost.className = "binary-lines";
   spacer.append(linesHost);
   viewport.append(header, spacer);
-  root.append(toolbar, viewport);
+
+  const sigPanel = document.createElement("aside");
+  sigPanel.className = "binary-sig-panel";
+  sigPanel.setAttribute("aria-label", "バイナリシグネチャ");
+
+  const sigTabs = document.createElement("div");
+  sigTabs.className = "binary-sig-tabs";
+  const detectedTabBtn = document.createElement("button");
+  detectedTabBtn.type = "button";
+  detectedTabBtn.className = "binary-sig-tab is-active";
+  detectedTabBtn.textContent = "検出 (0)";
+  const allTabBtn = document.createElement("button");
+  allTabBtn.type = "button";
+  allTabBtn.className = "binary-sig-tab";
+  allTabBtn.textContent = "全一覧";
+  sigTabs.append(detectedTabBtn, allTabBtn);
+
+  const sigControls = document.createElement("div");
+  sigControls.className = "binary-sig-controls";
+  const sigFilterInput = document.createElement("input");
+  sigFilterInput.type = "text";
+  sigFilterInput.className = "binary-sig-filter";
+  sigFilterInput.placeholder = "名前 / Hex で絞込";
+  sigFilterInput.setAttribute("aria-label", "シグネチャ絞り込み");
+  const sigCategorySelect = document.createElement("select");
+  sigCategorySelect.className = "binary-sig-category";
+  sigCategorySelect.setAttribute("aria-label", "シグネチャカテゴリ");
+  sigCategorySelect.hidden = true;
+  const allCatOpt = document.createElement("option");
+  allCatOpt.value = "all";
+  allCatOpt.textContent = "全カテゴリ";
+  sigCategorySelect.append(allCatOpt);
+  for (const [cat, label] of Object.entries(BINARY_SIGNATURE_CATEGORY_LABELS) as [BinarySignatureCategory, string][]) {
+    const opt = document.createElement("option");
+    opt.value = cat;
+    opt.textContent = label;
+    sigCategorySelect.append(opt);
+  }
+  sigControls.append(sigFilterInput, sigCategorySelect);
+
+  const sigList = document.createElement("div");
+  sigList.className = "binary-sig-list";
+
+  sigPanel.append(sigTabs, sigControls, sigList);
+  body.append(viewport, sigPanel);
+  root.append(toolbar, body);
   host.replaceChildren(root);
 
   const metrics = new ViewportMetrics(
@@ -454,6 +523,137 @@ export function createBinaryPreviewController(
     }
   };
 
+  const formatOffsetHex = (offset: number) =>
+    `0x${offset.toString(16).toUpperCase().padStart(hexDigits, "0")}`;
+
+  const highlightAndScroll = async (offset: number, length: number, statusLabel: string) => {
+    activeMatch = { start: offset, end: offset + length };
+    searchStatus.classList.remove("error");
+    searchStatus.textContent = statusLabel;
+    const targetLine = Math.floor(offset / BINARY_BYTES_PER_LINE);
+    const contextLine = Math.max(0, targetLine - Math.floor(metrics.visibleRows() / 3));
+    viewport.scrollTop = metrics.lineToPx(contextLine);
+    await renderVisibleRange(true);
+  };
+
+  const selectSignature = async (spec: BinarySignatureSpec, detected?: DetectedSignature) => {
+    if (disposed) return;
+    if (detected && detected.offsets.length > 0) {
+      if (selectedSigId === spec.id) {
+        selectedSigHitIndex = (selectedSigHitIndex + 1) % detected.offsets.length;
+      } else {
+        selectedSigId = spec.id;
+        selectedSigHitIndex = 0;
+      }
+      const offset = detected.offsets[selectedSigHitIndex];
+      const countSuffix = detected.offsets.length > 1
+        ? ` (${selectedSigHitIndex + 1}/${detected.offsets.length})`
+        : "";
+      renderSignatureList();
+      await highlightAndScroll(offset, spec.bytes.length, `${spec.name}: ${formatOffsetHex(offset)}${countSuffix}`);
+      return;
+    }
+
+    const generation = ++searchGeneration;
+    searchStatus.classList.remove("error");
+    searchStatus.textContent = `${spec.name} を検索中...`;
+    const fromOffset = selectedSigId === spec.id && activeMatch ? activeMatch.start + 1 : 0;
+    selectedSigId = spec.id;
+    renderSignatureList();
+    try {
+      const found = await source.search(new Uint8Array(spec.bytes), fromOffset, true);
+      if (disposed || generation !== searchGeneration) return;
+      if (found === null) {
+        activeMatch = null;
+        searchStatus.textContent = `${spec.name}: 一致なし`;
+        await renderVisibleRange(true);
+        return;
+      }
+      await highlightAndScroll(found, spec.bytes.length, `${spec.name}: ${formatOffsetHex(found)}`);
+    } catch (error) {
+      if (disposed || generation !== searchGeneration) return;
+      const message = error instanceof Error ? error.message : String(error);
+      searchStatus.textContent = `検索エラー: ${message}`;
+      searchStatus.classList.add("error");
+    }
+  };
+
+  const renderSignatureList = () => {
+    detectedTabBtn.textContent = `検出 (${detectedSignatures.length})`;
+    detectedTabBtn.classList.toggle("is-active", sigTab === "detected");
+    allTabBtn.classList.toggle("is-active", sigTab === "all");
+    sigCategorySelect.hidden = sigTab !== "all";
+
+    const detectedById = new Map(detectedSignatures.map((d) => [d.spec.id, d]));
+    const query = sigFilterInput.value;
+    const category = sigTab === "all" ? (sigCategorySelect.value as BinarySignatureCategory | "all") : "all";
+    const sourceSpecs = sigTab === "detected"
+      ? detectedSignatures.map((d) => d.spec)
+      : BINARY_SIGNATURES;
+    const filtered = filterSignatures(sourceSpecs, query, category);
+
+    if (filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "binary-sig-empty";
+      empty.textContent = sigTab === "detected"
+        ? (detectedSignatures.length === 0 ? "既知のシグネチャは検出されませんでした" : "条件に一致する項目がありません")
+        : "条件に一致する項目がありません";
+      sigList.replaceChildren(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const spec of filtered) {
+      const detected = detectedById.get(spec.id);
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "binary-sig-item";
+      if (selectedSigId === spec.id) item.classList.add("is-selected");
+      item.title = spec.description;
+
+      const head = document.createElement("span");
+      head.className = "binary-sig-head";
+      const name = document.createElement("span");
+      name.className = "binary-sig-name";
+      name.textContent = spec.name;
+      head.append(name);
+
+      if (detected) {
+        const badge = document.createElement("span");
+        badge.className = "binary-sig-badge";
+        const firstHex = detected.offsets[0].toString(16).toUpperCase().padStart(Math.min(hexDigits, 8), "0");
+        badge.textContent = detected.offsets.length > 1
+          ? `${detected.offsets.length}件`
+          : `0x${firstHex}`;
+        head.append(badge);
+      }
+
+      const hex = document.createElement("span");
+      hex.className = "binary-sig-hex";
+      hex.textContent = spec.hexLabel;
+
+      item.append(head, hex);
+      item.addEventListener("click", () => { void selectSignature(spec, detected); });
+      frag.append(item);
+    }
+    sigList.replaceChildren(frag);
+  };
+
+  sigToggleBtn.addEventListener("click", () => {
+    sigPanel.hidden = !sigPanel.hidden;
+    sigToggleBtn.setAttribute("aria-pressed", String(!sigPanel.hidden));
+  });
+  detectedTabBtn.addEventListener("click", () => {
+    sigTab = "detected";
+    renderSignatureList();
+  });
+  allTabBtn.addEventListener("click", () => {
+    sigTab = "all";
+    renderSignatureList();
+  });
+  sigFilterInput.addEventListener("input", () => renderSignatureList());
+  sigCategorySelect.addEventListener("change", () => renderSignatureList());
+
   const runSearch = async (forward: boolean) => {
     if (disposed) return;
     const mode = modeSelect.value as BinarySearchMode;
@@ -492,13 +692,7 @@ export function createBinaryPreviewController(
         await renderVisibleRange(true);
         return;
       }
-      activeMatch = { start: found, end: found + parsed.bytes.length };
-      const offsetHex = found.toString(16).toUpperCase().padStart(hexDigits, "0");
-      searchStatus.textContent = `一致: 0x${offsetHex}`;
-      const targetLine = Math.floor(found / BINARY_BYTES_PER_LINE);
-      const contextLine = Math.max(0, targetLine - Math.floor(metrics.visibleRows() / 3));
-      viewport.scrollTop = metrics.lineToPx(contextLine);
-      await renderVisibleRange(true);
+      await highlightAndScroll(found, parsed.bytes.length, `一致: ${formatOffsetHex(found)}`);
     } catch (error) {
       if (disposed || generation !== searchGeneration) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -566,6 +760,19 @@ export function createBinaryPreviewController(
       spacer.style.height = totalLines > 0 ? `${metrics.scrollHeight}px` : "auto";
       updateHeader();
       await renderVisibleRange(true);
+      const myScanGen = ++scanGeneration;
+      detectedSignatures = [];
+      selectedSigId = null;
+      selectedSigHitIndex = 0;
+      renderSignatureList();
+      void scanBinarySignatures(source, totalBytes).then((found) => {
+        if (disposed || myScanGen !== scanGeneration) return;
+        detectedSignatures = found;
+        renderSignatureList();
+      }).catch((error) => {
+        if (disposed || myScanGen !== scanGeneration) return;
+        console.error("バイナリシグネチャの検出に失敗しました", error);
+      });
     } catch (error) {
       if (disposed || myLoadGen !== loadGeneration) return;
       renderError(error);
@@ -591,6 +798,7 @@ export function createBinaryPreviewController(
     loadGeneration++;
     renderGeneration++;
     searchGeneration++;
+    scanGeneration++;
     if (scrollRaf) {
       window.cancelAnimationFrame(scrollRaf);
       scrollRaf = 0;

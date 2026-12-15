@@ -1,5 +1,5 @@
 import { BmNode, loadBookmarks, pathIsDirectory, saveBookmarks } from "./api";
-import { hideMenu, showMenu, MenuItem } from "./menu";
+import { hideMenu, showContextMenu, showMenu, MenuItem } from "./menu";
 import { promptFields } from "./prompt";
 import { DRAG_THRESHOLD, isMiddleClick } from "./interaction-constants";
 import { favoriteIconClass, MENU_ICON } from "./menu-icons";
@@ -152,7 +152,7 @@ export class FavBar {
         favPath: path.join("."),
         iconClass: favoriteIconClass(child.kind),
       };
-      const onContextMenu = (x: number, y: number) => showMenu(x, y, this.contextItems(child, path));
+      const onContextMenu = (x: number, y: number) => showContextMenu(x, y, this.contextItems(child, path));
       return child.kind === "group"
         ? {
             ...common,

@@ -739,6 +739,7 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
 #st-delimiter[hidden] { display: none; }
 #st-mode:empty { display: none; }
 #st-mode { background: #c586c0; color: #1e1e1e; padding: 0 6px; border-radius: 3px; flex-shrink: 0; }
+#st-privacy[aria-pressed="true"] { background: #c586c0; color: #1e1e1e; border-radius: 3px; }
 #st-size.is-huge { background: #8a9a3c; color: #1e1e1e; padding: 0 4px; border-radius: 3px; flex-shrink: 0; }
 
 /* ---- ドロップダウンメニュー ---- */
@@ -750,6 +751,8 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
   padding: 4px; min-width: 220px;
 }
 .dd-menu.dd-submenu { z-index: 1001; }
+.dd-menu.dd-context-menu { z-index: 1002; }
+.dd-menu.dd-context-menu.dd-submenu { z-index: 1003; }
 .dd-menu .dd-item {
   display: flex; justify-content: space-between; gap: 24px;
   padding: 5px 10px; border-radius: 4px; font-size: 13px;

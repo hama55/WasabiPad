@@ -313,4 +313,44 @@ describe("Feature: FavBar", () => {
       reveal.mockRestore();
     }
   });
+
+  // Feature: お気に入りグループの項目右クリック時の表示維持
+  // Scenario: グループ内の項目を右クリックしても開いていたグループメニューを維持し、操作後に両方閉じる
+  // Given: お気に入りグループ「仕事」の中に `a.txt` と `b.txt` がある
+  // When: グループを開いて `a.txt` を右クリックし、コンテキストメニューから「新規タブで開く」を実行する
+  // Then: 右クリック直後はグループメニューの項目が残ったままコンテキストメニューが重なり、操作実行後は両方閉じる
+  it("Scenario: グループ内項目の右クリックでグループメニューを閉じずにコンテキストメニューを重ねる", async () => {
+    const { favbar, opened } = mount([
+      {
+        kind: "group",
+        name: "仕事",
+        children: [
+          { kind: "file", name: "a.txt", path: "C:/work/a.txt" },
+          { kind: "file", name: "b.txt", path: "C:/work/b.txt" },
+        ],
+      },
+    ]);
+    await favbar.init();
+
+    document.querySelector<HTMLButtonElement>("#favbar button")!.click();
+    const dropdown = document.getElementById("dropdown")!;
+    const groupItemA = [...dropdown.querySelectorAll<HTMLElement>(":scope > .dd-item")]
+      .find((item) => item.textContent === "a.txt")!;
+    groupItemA.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+
+    expect(dropdown.hidden).toBe(false);
+    expect([...dropdown.querySelectorAll<HTMLElement>(":scope > .dd-item")].map((item) => item.textContent))
+      .toEqual(["a.txt", "b.txt"]);
+    const contextMenu = dropdown.querySelector<HTMLElement>(".dd-context-menu");
+    expect(contextMenu).not.toBeNull();
+    const openNewTab = [...contextMenu!.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "新規タブで開く");
+    expect(openNewTab).toBeDefined();
+
+    openNewTab!.click();
+
+    expect(opened).toEqual([{ path: "C:/work/a.txt", newTab: true }]);
+    expect(dropdown.hidden).toBe(true);
+    expect(dropdown.childElementCount).toBe(0);
+  });
 });

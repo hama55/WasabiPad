@@ -16,6 +16,7 @@ function mount(overrides: Partial<StatusBarPorts> = {}) {
       <span id="st-notice" hidden></span>
       <select id="st-font"></select><select id="st-font-size"></select>
       <select id="st-indent"></select><button id="st-wrap"></button>
+      <button id="st-privacy" type="button" aria-pressed="false">プライバシー: オフ</button>
       <select id="st-source-enc"></select><select id="st-eol"></select>
     </div>
   `;
@@ -25,6 +26,7 @@ function mount(overrides: Partial<StatusBarPorts> = {}) {
     onFontFamily: vi.fn(),
     onFontSize: vi.fn(),
     onWrap: vi.fn(),
+    onPrivacyMode: vi.fn(),
     onIndent: vi.fn(),
     onPreviewDelimiter: vi.fn(),
     onReadEncoding: vi.fn(async () => true),
@@ -417,5 +419,25 @@ describe("Feature: statusbar preview controls", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Feature: プライバシーモードのステータスバートグル
+  // Scenario: プライバシーボタンをクリックするたびにON/OFFが切り替わりポートへ通知される
+  // Given: 初期状態OFFのEditingStatusBarがある
+  // When: #st-privacy を2回クリックする
+  // Then: 1回目でオン(true)、2回目でオフ(false)にラベル・aria-pressed・ポート通知が切り替わる
+  it("Scenario: プライバシーモードのON/OFFをステータスバーから切り替えられる", () => {
+    const { host, ports } = mount();
+    const button = host.querySelector<HTMLButtonElement>("#st-privacy")!;
+
+    button.click();
+    expect(button.textContent).toBe("プライバシー: オン");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(ports.onPrivacyMode).toHaveBeenNthCalledWith(1, true);
+
+    button.click();
+    expect(button.textContent).toBe("プライバシー: オフ");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(ports.onPrivacyMode).toHaveBeenNthCalledWith(2, false);
   });
 });

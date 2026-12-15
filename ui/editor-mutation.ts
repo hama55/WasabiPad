@@ -12,6 +12,7 @@ import {
   selectedLineRangeForUnindent,
 } from "./editor-edit-plan";
 import { LineCache } from "./line-cache";
+import { planLinePrefixEdit, selectedMultiLineRange, type LinePrefixAction } from "./line-prefix";
 import { blockRangeForLine, Selection } from "./selection";
 
 export interface EditorMutationPorts {
@@ -300,6 +301,34 @@ export class EditorMutationController {
       }
       if (!isCurrent() || this.ports.isReadOnly()) return;
       const plan = planLineUnindent(selection.anchor, selection.caret, lines, range);
+      if (!plan) return;
+      const result = await this.ports.doc.editMany(plan.edits, selection.caret, plan.primaryIndex);
+      if (!isCurrent()) return;
+      this.ports.applyResult(
+        { caret: plan.nextCaret, line_count: result.line_count },
+        plan.fromLine,
+        plan.edits,
+      );
+      selection.anchor = plan.nextAnchor;
+      selection.caret = plan.nextCaret;
+      await this.ports.renderAfterEdit();
+    });
+  }
+
+  editLinePrefixes(action: LinePrefixAction): Promise<void> {
+    if (this.ports.isReadOnly()) return Promise.resolve();
+    const selection = this.ports.selection;
+    if (selection.blockBounds()) return Promise.resolve();
+    const range = selectedMultiLineRange(selection.anchor, selection.caret);
+    if (!range) return Promise.resolve();
+    return this.run(async (isCurrent) => {
+      const lines: string[] = [];
+      for (let line = range.first; line <= range.last; line += 1) {
+        lines.push(await this.ports.lineCache.line(line));
+        if (!isCurrent()) return;
+      }
+      if (!isCurrent() || this.ports.isReadOnly()) return;
+      const plan = planLinePrefixEdit(selection.anchor, selection.caret, lines, range, action);
       if (!plan) return;
       const result = await this.ports.doc.editMany(plan.edits, selection.caret, plan.primaryIndex);
       if (!isCurrent()) return;

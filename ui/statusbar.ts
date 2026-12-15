@@ -30,6 +30,7 @@ export interface StatusBarPorts {
   onPreviewFontFamily?: (family: string) => void | Promise<void>;
   onPreviewFontSize?: (size: number) => void | Promise<void>;
   onWrap: (on: boolean) => void;
+  onPrivacyMode?: (on: boolean) => void;
   onIndent: (size: number) => void;
   onPreviewDelimiter?: () => void;
   // 再読込を受け入れたら true。false なら選択を元へ戻す (成否の判断は呼び出し側に残す)
@@ -71,6 +72,7 @@ export class EditingStatusBar {
   private currentLine = 1;
   private lineCount = 1;
   private wrap = false;
+  private privacyMode = false;
   // change 後の select からは元の値が読めないため、直近に表示した値を控えておく
   private shownReadEncoding: ReadEncoding = "utf8";
   private shownEol: Eol = "crlf";
@@ -145,6 +147,15 @@ export class EditingStatusBar {
         this.wrap = !this.wrap;
         this.pick("st-wrap").textContent = `折り返し: ${this.wrap ? "オン" : "オフ"}`;
         this.ports.onWrap(this.wrap);
+      });
+    });
+    const privacyButton = this.host.querySelector<HTMLButtonElement>("#st-privacy");
+    privacyButton?.addEventListener("click", () => {
+      this.run("プライバシーモードを切り替えられませんでした", () => {
+        this.privacyMode = !this.privacyMode;
+        privacyButton.textContent = `プライバシー: ${this.privacyMode ? "オン" : "オフ"}`;
+        privacyButton.setAttribute("aria-pressed", String(this.privacyMode));
+        this.ports.onPrivacyMode?.(this.privacyMode);
       });
     });
     this.indentSelect.addEventListener("change", () => {

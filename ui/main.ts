@@ -61,7 +61,13 @@ import { runAsyncBoundary, reportUnhandledRejection } from "./async-boundary";
 import { openPath as openPathInTabs, reopenFolderPreservingTree } from "./path-opener";
 import { runAppStartup } from "./app-startup";
 import { applyUserSettingsToUi } from "./settings-sync";
-import { promptRegisteredCommand, saveRegisteredCommand } from "./registered-command-menu";
+import {
+  createRegisteredCommandMenu,
+  promptRegisteredCommand,
+  saveRegisteredCommand,
+} from "./registered-command-menu";
+import { showMenu } from "./menu";
+import { MENU_ICON } from "./menu-icons";
 import type { CommandValueKind, RegisteredCommand } from "./registered-commands";
 import { promptExternalPreviewAdapter } from "./external-preview-adapter-dialog";
 import {
@@ -90,6 +96,7 @@ import { classificationPathOf, documentPathOf, isFolderDraftInfo, type DocumentS
 import {
   effectivePreviewFormat,
   isCurrentPreviewDocument,
+  shouldReopenBinaryPreviewOnSourceChange,
   isPreviewFullscreen,
   isPreviewShown,
   isPreviewOpenButtonShown,
@@ -182,6 +189,7 @@ let sidebarAvailable = false;
 let sidebarCollapsed = false;
 let previewAvailable = false;
 let previewCollapsed = false;
+let privacyMode = false;
 let previewFullscreen = false;
 let previewFullscreenTabId: string | null = null;
 const confirmedExistingPreviewHtmlPaths = new Set<string>();
@@ -308,9 +316,10 @@ function paneVisibilityAt(mainWidth: number) {
   const sidebarWidth = Number.parseFloat(sidebarEl.style.width)
     || Math.max(SIDEBAR_MIN_WIDTH, sidebarEl.getBoundingClientRect().width || SIDEBAR_DEFAULT_WIDTH);
   const mainHeight = mainEl.getBoundingClientRect().height;
+  const effectivePreviewCollapsed = previewCollapsed || privacyMode;
   const initial = resolvePaneVisibility({
     mainWidth, mainHeight, previewPlacement, sidebarAvailable, sidebarCollapsed, sidebarWidth,
-    previewAvailable, previewCollapsed, fullscreen: previewFullscreen,
+    previewAvailable, previewCollapsed: effectivePreviewCollapsed, fullscreen: previewFullscreen,
   });
   const splitWidth = mainWidth - (initial.sidebarShown ? sidebarWidth + PANE_SPLITTER_WIDTH : 0);
   return resolvePaneVisibility({
@@ -321,7 +330,7 @@ function paneVisibilityAt(mainWidth: number) {
     sidebarCollapsed,
     sidebarWidth,
     previewAvailable,
-    previewCollapsed,
+    previewCollapsed: effectivePreviewCollapsed,
     previewWidth: previewSplitSize(splitWidth, previewRightRatio, "right"),
     fullscreen: previewFullscreen,
   });
@@ -361,7 +370,7 @@ function applyPaneVisibility(mainWidth: number) {
   const fullscreen = isPreviewFullscreen(previewState);
   const returnFocusToCloseButton = previewShown && previewOpenButtons.some((button) => button.matches(":focus-visible"));
   previewEl.hidden = !previewShown;
-  inlinePreview.setVisibility(previewShown, previewCollapsed);
+  inlinePreview.setVisibility(previewShown, previewCollapsed || privacyMode);
   previewSplitter.hidden = !isPreviewSplitterShown(previewState);
   mainEl.classList.toggle("preview-fullscreen", fullscreen);
   mainEl.classList.toggle("preview-vertical", previewShown && !fullscreen && previewPlacement !== "right");
@@ -458,7 +467,7 @@ const inlinePreviewPorts = {
       if (!isActiveView) return;
     }
     previewAvailable = available;
-    if (available) previewCollapsed = false;
+    if (available && !privacyMode) previewCollapsed = false;
     updatePreviewVisibility();
   },
   onExternalOutputReleased: (path) => externalPreviewOutputLifecycle.discardGeneratedOutput(path),
@@ -544,6 +553,28 @@ const inlinePreviewPorts = {
     previewFullscreenTabId = previewFullscreen ? tabs.state.activeId : null;
     if (previewFullscreen) previewCollapsed = false;
     updatePreviewVisibility();
+  },
+  onMathContextMenu: (latex, clientX, clientY) => {
+    const mathCommandServices = {
+      ...registeredCommandPorts,
+      run: (title: string, operation: () => void | Promise<unknown>) => {
+        void runBackground(title, operation);
+      },
+    };
+    const commandItem = createRegisteredCommandMenu(
+      { path: doc.current.savePath ?? "", value: latex, valueKind: "string" },
+      mathCommandServices,
+    );
+    showMenu(clientX, clientY, [
+      {
+        label: "LaTeXソースをコピー",
+        iconClass: MENU_ICON.copy,
+        action: () => {
+          void runBackground("LaTeXソースをコピーできませんでした", () => writeClipboardText(latex));
+        },
+      },
+      { ...commandItem, sep: true },
+    ]);
   },
   onSaveExternalPreview: () => runBackground("外部プレビューを保存できませんでした", () => saveCurrentExternalPreview()),
   onError: (error) => reportBackgroundError("プレビュー通知を処理できませんでした", error),
@@ -1172,9 +1203,12 @@ function syncPreviewDocument(session: Readonly<DocumentSession>, force = false, 
     clearPreview(session);
     return;
   }
-  const binarySourceChanged = format === "binary"
-    && previewDocument?.format === "binary"
-    && previewDocument.binaryMemory !== isBinaryMemorySource(session);
+  const binarySourceChanged = shouldReopenBinaryPreviewOnSourceChange(
+    format,
+    previewDocument,
+    isBinaryMemorySource(session),
+    previewCollapsed || privacyMode,
+  );
   if (!force && !binarySourceChanged && isCurrentPreviewDocument(previewDocument, activeTabId, path) && (!isAssetPreview || format === "video")) return;
   if (!format) {
     clearPreview(session);
@@ -1194,6 +1228,11 @@ const editingStatusbarPorts = {
   onPreviewFontSize: (size) => previewEditorFont(getSetting("fontFamily"), size, "size"),
   onPreviewDelimiter: () => inlinePreview.openDelimiter(),
   onWrap: (on) => editor.setWrap(on),
+  onPrivacyMode: (on) => {
+    privacyMode = on;
+    editor.setPrivacyMode(on);
+    updatePreviewVisibility();
+  },
   onIndent: (size) => {
     setSetting("indentSize", size);
     editor.setTabSize(size);
@@ -1219,6 +1258,7 @@ const registeredCommandPorts = {
   promptFields,
   confirmMessage,
   runExternalCommand: api.runExternalCommand,
+  openCommandOutputPreview: api.openCommandOutputPreview,
   writeClipboardText,
 };
 
@@ -1465,6 +1505,8 @@ function applySettingsToUi() {
     setMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
     setMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
     setMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
+    setMarkdownMathEnabled: (enabled) => inlinePreview.setMarkdownMathEnabled(enabled),
+    setMarkdownMathAiCopyRecoveryEnabled: (enabled) => inlinePreview.setMarkdownMathAiCopyRecoveryEnabled(enabled),
     setEnabledStandardPreviews: handleEnabledStandardPreviewsChange,
     setPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
     syncSidebar: () => {
@@ -1511,6 +1553,8 @@ settingsPorts = {
   applyMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
   applyMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
   applyMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
+  applyMarkdownMathEnabled: (enabled) => inlinePreview.setMarkdownMathEnabled(enabled),
+  applyMarkdownMathAiCopyRecoveryEnabled: (enabled) => inlinePreview.setMarkdownMathAiCopyRecoveryEnabled(enabled),
   applyEnabledStandardPreviews: handleEnabledStandardPreviewsChange,
   applyPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
   pickPreviewCacheDirectory: async (defaultPath?: string) => {
@@ -2028,8 +2072,9 @@ function openPreview(placement?: PreviewPlacement) {
     updatePreviewVisibility();
     return;
   }
+  if (privacyMode) return;
   if (previewDocument && !previewDocument.externalAdapter
-    && (previewDocument.format === "markdown" || previewDocument.format === "csv" || previewDocument.format === "html")) {
+    && (previewDocument.format === "markdown" || previewDocument.format === "csv" || previewDocument.format === "html" || previewDocument.format === "binary")) {
     openPreviewFormat(doc.current, previewDocument.path, previewDocument.format, null, { placement });
     return;
   }

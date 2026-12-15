@@ -28,6 +28,7 @@ function hasSubmenu(item: MenuItem): item is SubmenuItem {
 interface MenuState {
   root: HTMLElement;
   panels: HTMLElement[];
+  contextPanels: HTMLElement[];
 }
 
 const dd = () => document.getElementById("dropdown")!;
@@ -52,20 +53,46 @@ function positionMenu(el: HTMLElement, x: number, y: number) {
   el.style.top = `${Math.min(y, window.innerHeight - r.height - 4)}px`;
 }
 
+function clearContextMenus(state: MenuState) {
+  for (const menu of state.contextPanels.splice(0)) {
+    menu.remove();
+  }
+}
+
+function openOverlayPanel(
+  state: MenuState,
+  className: string,
+  targetPanels: HTMLElement[],
+  x: number,
+  y: number,
+  items: MenuItem[],
+) {
+  const panel = document.createElement("div");
+  panel.className = className;
+  state.root.appendChild(panel);
+  targetPanels.push(panel);
+  renderItems(state, panel, items);
+  panel.hidden = false;
+  positionMenu(panel, x, y);
+}
+
 function showSubmenu(state: MenuState, parent: HTMLElement, x: number, y: number, items: MenuItem[]) {
   if (activeMenu !== state) return;
+  const contextIndex = state.contextPanels.indexOf(parent);
+  if (contextIndex >= 0) {
+    for (const menu of state.contextPanels.splice(contextIndex + 1)) {
+      menu.remove();
+    }
+    openOverlayPanel(state, "dd-menu dd-submenu dd-context-menu", state.contextPanels, x, y, items);
+    return;
+  }
   const parentIndex = state.panels.indexOf(parent);
   if (parentIndex < 0) return;
+  clearContextMenus(state);
   for (const menu of state.panels.splice(parentIndex + 1)) {
     menu.remove();
   }
-  const submenu = document.createElement("div");
-  submenu.className = "dd-menu dd-submenu";
-  state.root.appendChild(submenu);
-  state.panels.push(submenu);
-  renderItems(state, submenu, items);
-  submenu.hidden = false;
-  positionMenu(submenu, x, y);
+  openOverlayPanel(state, "dd-menu dd-submenu", state.panels, x, y, items);
 }
 
 function renderItems(state: MenuState, el: HTMLElement, items: MenuItem[]) {
@@ -141,13 +168,23 @@ function renderItems(state: MenuState, el: HTMLElement, items: MenuItem[]) {
 
 export function showMenu(x: number, y: number, items: MenuItem[]) {
   const el = dd();
-  const state: MenuState = { root: el, panels: [el] };
+  const state: MenuState = { root: el, panels: [el], contextPanels: [] };
   activeMenu = state;
   el.classList.add("dd-menu");
   el.replaceChildren();
   renderItems(state, el, items);
   el.hidden = false;
   positionMenu(el, x, y);
+}
+
+export function showContextMenu(x: number, y: number, items: MenuItem[]) {
+  const state = activeMenu;
+  if (!state || state.root.hidden) {
+    showMenu(x, y, items);
+    return;
+  }
+  clearContextMenus(state);
+  openOverlayPanel(state, "dd-menu dd-context-menu", state.contextPanels, x, y, items);
 }
 
 export function hideMenu() {

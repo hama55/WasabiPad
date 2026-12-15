@@ -8,6 +8,7 @@ import {
   resolvePaneVisibility,
   shouldResendPreviewOnRestore,
   shouldKeepPreviewFullscreen,
+  shouldReopenBinaryPreviewOnSourceChange,
   resolvePreviewPlacement,
   previewSplitSize,
   previewSizeFromPointer,
@@ -225,5 +226,18 @@ describe("Feature: preview layout", () => {
       "folder-b",
       { ownerTabId: "folder-a", path: "memo.txt", format: "markdown" },
     )).toBeNull();
+  });
+
+  // Feature: バイナリプレビュー自動再表示の抑止
+  // Scenario: 閉じているバイナリプレビューは編集開始や保存で再表示しない
+  // Given: テキストファイルを一度バイナリプレビューで開いた後に閉じている
+  // When: 未保存編集の開始または保存によってメモリ/ファイルソースが切り替わる
+  // Then: 閉じている間は再オープン対象にせず、開いている間だけ再同期対象にする
+  it("Scenario: 閉じているバイナリプレビューは編集開始や保存で再表示しない", () => {
+    const openedBinary = { ownerTabId: "tab-1", path: "C:\\work\\memo.txt", format: "binary" as const, binaryMemory: true };
+    expect(shouldReopenBinaryPreviewOnSourceChange("binary", openedBinary, false, true)).toBe(false);
+    expect(shouldReopenBinaryPreviewOnSourceChange("binary", { ...openedBinary, binaryMemory: false }, true, true)).toBe(false);
+    expect(shouldReopenBinaryPreviewOnSourceChange("binary", openedBinary, false, false)).toBe(true);
+    expect(shouldReopenBinaryPreviewOnSourceChange("binary", openedBinary, true, false)).toBe(false);
   });
 });

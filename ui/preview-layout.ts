@@ -41,6 +41,7 @@ export interface PreviewDocument {
   ownerTabId: string | null;
   path: string;
   format: ViewerFormat;
+  binaryMemory?: boolean;
 }
 
 export interface PreviewLayoutState {
@@ -115,6 +116,18 @@ export function effectivePreviewFormat(
   return isCurrentPreviewDocument(openedDocument, activeTabId, documentPath)
     ? openedDocument.format
     : detectedFormat;
+}
+
+export function shouldReopenBinaryPreviewOnSourceChange(
+  format: ViewerFormat | null,
+  openedDocument: PreviewDocument | null,
+  binaryMemory: boolean,
+  previewCollapsed: boolean,
+): boolean {
+  return !previewCollapsed
+    && format === "binary"
+    && openedDocument?.format === "binary"
+    && openedDocument.binaryMemory !== binaryMemory;
 }
 
 export function resolvePaneVisibility(input: PaneVisibilityInput): PaneVisibility {

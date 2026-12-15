@@ -787,16 +787,152 @@ mark.office-search-hit-active { background: #f97316; color: #ffffff; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
 }
 .binary-search-status.error {
   color: #f87171;
 }
+.binary-sig-toggle {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-editor);
+  color: var(--fg);
+  cursor: pointer;
+  font: inherit;
+}
+.binary-sig-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.binary-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
 .binary-viewport {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   position: relative;
   padding: 0;
+}
+.binary-sig-panel {
+  width: 240px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-side);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+.binary-sig-panel[hidden] {
+  display: none;
+}
+.binary-sig-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+.binary-sig-tab {
+  flex: 1;
+  padding: 6px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font: inherit;
+}
+.binary-sig-tab.is-active {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+}
+.binary-sig-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.binary-sig-filter,
+.binary-sig-category {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-editor);
+  color: var(--fg);
+  font: inherit;
+}
+.binary-sig-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.binary-sig-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.binary-sig-item:hover {
+  background: var(--hover);
+}
+.binary-sig-item.is-selected {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+.binary-sig-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.binary-sig-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.binary-sig-badge {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-editor);
+  color: var(--accent);
+  font-family: "Consolas", "Cascadia Mono", monospace;
+  font-size: 11px;
+}
+.binary-sig-hex {
+  color: var(--fg-dim);
+  font-family: "Consolas", "Cascadia Mono", monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.binary-sig-empty {
+  padding: 12px 8px;
+  color: var(--fg-dim);
+  text-align: center;
 }
 .binary-header {
   position: sticky;
@@ -1060,3 +1196,12 @@ mark.binary-match {
 .office-search-results-resize { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; }
 .office-search-results-resize-top { position: absolute; top: 0; left: 0; right: 0; height: 4px; cursor: ns-resize; }
 .office-search-results-resize-bottom { position: absolute; bottom: 0; left: 0; right: 12px; height: 4px; cursor: ns-resize; }
+
+.viewer-markdown-math { user-select: none; vertical-align: baseline; border-radius: 3px; }
+.viewer-markdown-math-display { display: block; text-align: center; margin-block: 0.75em; overflow-x: auto; overflow-y: hidden; max-width: 100%; }
+.viewer-markdown-math .katex-display { margin: 0; }
+.viewer-markdown-math-error { font-family: var(--font-mono); color: var(--fg); }
+.command-output-error { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.command-output-error-title { font-weight: 600; color: var(--fg); }
+.command-output-error-message { color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+.command-output-log { margin: 0; padding: 10px 12px; background: var(--bg2); border: 1px solid var(--border); border-radius: 4px; font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; overflow: auto; user-select: text; }
