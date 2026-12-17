@@ -197,9 +197,9 @@ export function checkIpcContract() {
     filePath,
     source: read(filePath),
   }));
-  const mainRs = read("src-tauri/src/main.rs");
+  const mainRs = read("src-tauri/src/lib.rs");
   const documentTypes = read("core/src/document_types.rs");
-  const fileio = read("core/src/fileio.rs");
+  const fileio = read("core/src/encoding.rs");
   const frontend = read("ui/api.ts");
   const folder = read("core/src/folder.rs");
   const gitPreview = read("core/src/git_preview.rs");
@@ -288,7 +288,7 @@ export function checkIpcContract() {
   // 検索途中経過の送出頻度は backend が単独で管理する。UI は届いた batch を描く。
   // 送出上限だけは DOM 上限を超えないことを検証する。
   const progressMax = Number(workspaceSearch.match(/PROGRESS_MAX: usize = ([\d_]+);/)?.[1]?.replace(/_/g, ""));
-  const maxRenderedRows = Number(read("ui/workspace-search-panel.ts").match(/MAX_RENDERED_ROWS = ([\d_]+);/)?.[1]?.replace(/_/g, ""));
+  const maxRenderedRows = Number(read("ui/workspace/workspace-search-panel.ts").match(/MAX_RENDERED_ROWS = ([\d_]+);/)?.[1]?.replace(/_/g, ""));
   if (!progressMax || !maxRenderedRows || progressMax > maxRenderedRows) {
     fail(`search progress cap exceeds rendered rows; core=${progressMax}, ui=${maxRenderedRows}`);
   }

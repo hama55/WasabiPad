@@ -1,4 +1,4 @@
-use crate::fileio::{EncodingId, Eol};
+use crate::encoding::{EncodingId, Eol};
 use crate::folder::FolderEntry;
 use serde::Serialize;
 

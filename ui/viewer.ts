@@ -38,34 +38,35 @@ import {
   type ViewerPayload,
 } from "./api";
 import { isArchiveFormat } from "./generated/Protocol";
-import { formatFontFamily } from "./format";
-import { basename } from "./path";
+import { formatFontFamily } from "./shared/format";
+import { basename } from "./shared/path";
 import {
   DEFAULT_ENABLED_STANDARD_PREVIEWS,
   isViewerFormat,
   viewerFormatSpec,
   type EnabledStandardPreviews,
-} from "./viewer-formats";
-import { getSetting, initSettings, setSetting } from "./settings";
-import { clampFontSize, promptFontFamily, promptFontSize as promptFontSizeDialog } from "./font-controls";
-import { normalizeTheme, THEME_STORAGE_KEY } from "./theme";
-import { showError } from "./dialogs";
-import { WindowControls } from "./window-controls";
-import { reportWindowOperationError, runWindowOperation } from "./window-operation";
-import { imageExtensionOf, imageMimeType } from "./image-formats";
+} from "./viewer/viewer-formats";
+import { getSetting, initSettings, setSetting } from "./settings/settings";
+import { clampFontSize, promptFontFamily, promptFontSize as promptFontSizeDialog } from "./settings/font-controls";
+import { normalizeTheme, THEME_STORAGE_KEY } from "./settings/theme";
+import { showError } from "./shared/dialogs";
+import { WindowControls } from "./settings/window-controls";
+import { reportWindowOperationError, runWindowOperation } from "./settings/window-operation";
+import { imageExtensionOf, imageMimeType } from "./viewer/image-formats";
 import {
   createViewerBrowserMenuItem,
   createViewerNewTabMenuItem,
   createViewerChartMenuItem,
   createViewerDelimiterMenuItem,
-} from "./viewer-context-menu";
+} from "./viewer/viewer-context-menu";
 import {
+  decodeInlinePreviewEnvelope,
   INLINE_PREVIEW_MESSAGES,
   type ExternalPreviewHeaderSourceKind,
   type PreviewScrollMode,
   type PreviewStatus,
-} from "./inline-preview-protocol";
-import { isViewerPayload } from "./viewer-payload";
+} from "./preview/inline-preview-protocol";
+import { isViewerPayload } from "./viewer/viewer-payload";
 import {
   createArchiveAssetSession,
   createDefaultImageAssetSourcePorts,
@@ -75,9 +76,9 @@ import {
   imageUrlFromPathWithCacheBust,
   imageUrlFromText,
   revokeImageUrl,
-} from "./viewer-image-source";
-import { composeDiagramPreview } from "./diagram-assets";
-import { createDiagramAssetReader, isDiagramSvgPath } from "./diagram-asset-reader";
+} from "./viewer/viewer-image-source";
+import { composeDiagramPreview } from "./editor/diagram-assets";
+import { createDiagramAssetReader, isDiagramSvgPath } from "./editor/diagram-asset-reader";
 import {
   bindImagePan,
   createImagePreview,
@@ -85,9 +86,9 @@ import {
   markImageLoadFailure,
   setImageZoom,
   zoomImageByWheel,
-} from "./viewer-image";
-import { createPdfPreview, markPdfLoadFailure } from "./viewer-pdf";
-import { createHtmlPreview } from "./viewer-html";
+} from "./viewer/viewer-image";
+import { createPdfPreview, markPdfLoadFailure } from "./viewer/viewer-pdf";
+import { createHtmlPreview } from "./viewer/viewer-html";
 import {
   bindExternalSourceNavigation,
   bindExternalPreviewPreferences,
@@ -96,17 +97,17 @@ import {
   externalOutputFormatOf,
   isMemoryExternalOutputPath,
   resolveExternalOutputSource,
-} from "./viewer-external-output";
-import { createAsyncUnlisten } from "./async-unlisten";
+} from "./viewer/viewer-external-output";
+import { createAsyncUnlisten } from "./shared/async-unlisten";
 import {
   viewerSelectionFromDom,
   type ViewerSelectionWithCaret,
-} from "./viewer-selection";
-import { createViewerFormatButtons, syncViewerActionButtons, syncViewerFormatButtons } from "./viewer-format-buttons";
-import { ViewerAssetTracker } from "./viewer-asset-tracker";
-import { isFindShortcut } from "./commands";
-import { type WindowLayoutCoordinator, type WindowViewport } from "./window-layout";
-import { createWindowLayoutRuntime, type WindowLayoutRuntime } from "./window-layout-runtime";
+} from "./viewer/viewer-selection";
+import { createViewerFormatButtons, syncViewerActionButtons, syncViewerFormatButtons } from "./viewer/viewer-format-buttons";
+import { ViewerAssetTracker } from "./viewer/viewer-asset-tracker";
+import { isFindShortcut } from "./editor/commands";
+import { type WindowLayoutCoordinator, type WindowViewport } from "./settings/window-layout";
+import { createWindowLayoutRuntime, type WindowLayoutRuntime } from "./settings/window-layout-runtime";
 import {
   ViewerSessionManager,
   renderBinarySession,
@@ -119,9 +120,9 @@ import {
   renderVideoSession,
   type ViewerRenderState,
   type ViewerSessionHost,
-} from "./viewer-controller";
-import { createViewerCsvController } from "./viewer-csv-controller";
-import { createViewerMarkdownController } from "./viewer-markdown-controller";
+} from "./viewer/viewer-controller";
+import { createViewerCsvController } from "./viewer/viewer-csv-controller";
+import { createViewerMarkdownController } from "./viewer/viewer-markdown-controller";
 
 await initSettings((error) => showError("設定を読み込めませんでした", error));
 
@@ -887,6 +888,15 @@ async function renderImage(
   }, previewSvg, true, state, nextImageZoom);
 }
 
+function createOneShotReleaser(releaseAction: () => Promise<unknown>, warningMessage: string): () => void {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    void releaseAction().catch((error) => console.warn(warningMessage, error));
+  };
+}
+
 async function renderPdf(
   _text: string,
   state: ViewerRenderState = currentViewerRenderState(),
@@ -913,12 +923,10 @@ async function renderPdf(
   }, undefined, false, state, imageZoom, async (sourcePath, generation) => {
     const id = window.crypto.randomUUID();
     await registerPdfPreview(id, sourcePath);
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      void releasePdfPreview(id).catch((error) => console.warn("PDFプレビューを解放できませんでした", error));
-    };
+    const release = createOneShotReleaser(
+      () => releasePdfPreview(id),
+      "PDFプレビューを解放できませんでした",
+    );
     if (generation !== renderGeneration) {
       release();
       return null;
@@ -951,12 +959,10 @@ async function renderHtml(
     if (state.dynamicHtml) {
       const id = window.crypto.randomUUID();
       await registerHtmlPreview(id, text, state.archivePath ? null : sourcePath);
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        void releaseHtmlPreview(id).catch((error) => console.warn("HTML プレビューを解放できませんでした", error));
-      };
+      const release = createOneShotReleaser(
+        () => releaseHtmlPreview(id),
+        "HTML プレビューを解放できませんでした",
+      );
       pendingHtmlRelease = release;
       if (generation !== renderGeneration || signal.aborted) {
         return false;
@@ -1020,13 +1026,10 @@ async function renderExternalOutput(
     if (format === "html") {
       const id = window.crypto.randomUUID();
       await registerExternalHtmlPreview(id, outputPath);
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        void releaseExternalHtmlPreview(id).catch((error) =>
-          console.warn("外部HTMLプレビューを解放できませんでした", error));
-      };
+      const release = createOneShotReleaser(
+        () => releaseExternalHtmlPreview(id),
+        "外部HTMLプレビューを解放できませんでした",
+      );
       pendingExternalHtmlRelease = release;
       if (generation !== renderGeneration || renderSignal.aborted) {
         return false;
@@ -1058,13 +1061,10 @@ async function renderExternalOutput(
       if (isMemoryExternalOutputPath(outputPath)) {
         const id = window.crypto.randomUUID();
         await registerExternalHtmlPreview(id, outputPath);
-        let released = false;
-        const release = () => {
-          if (released) return;
-          released = true;
-          void releaseExternalHtmlPreview(id).catch((error) =>
-            console.warn("外部メモリSVGプレビューを解放できませんでした", error));
-        };
+        const release = createOneShotReleaser(
+          () => releaseExternalHtmlPreview(id),
+          "外部メモリSVGプレビューを解放できませんでした",
+        );
         pendingExternalHtmlRelease = release;
         if (generation !== renderGeneration || renderSignal.aborted) {
           return false;
@@ -1539,8 +1539,9 @@ async function start() {
     if (isInlineViewer) {
       window.addEventListener("message", (event) => {
         if (event.source !== window.parent || event.origin !== window.location.origin) return;
-        if (event.data && typeof event.data === "object") {
-          handleInlineMessage(event.data as Record<string, unknown>);
+        const envelope = decodeInlinePreviewEnvelope(event.data);
+        if (envelope) {
+          handleInlineMessage(envelope);
         }
       }, { signal: viewerDomListeners.signal });
       postToParent({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });

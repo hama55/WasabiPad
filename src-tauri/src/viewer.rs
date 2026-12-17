@@ -92,9 +92,7 @@ pub(crate) struct ViewerStore(pub(crate) Mutex<HashMap<String, ViewerPayload>>);
 
 impl ViewerStore {
     pub(crate) fn remove_for_owner(&self, owner_label: &str) {
-        if let Ok(mut payloads) = self.0.lock() {
-            payloads.remove(owner_label);
-        }
+        crate::state::lock_recover(&self.0).remove(owner_label);
     }
 }
 
@@ -109,10 +107,7 @@ pub(crate) struct CommandOutputViewerRegistry(pub(crate) Mutex<HashMap<String, C
 
 impl CommandOutputViewerRegistry {
     pub(crate) fn take_for_owner(&self, owner_label: &str) -> Option<CommandOutputWindowEntry> {
-        self.0
-            .lock()
-            .ok()
-            .and_then(|mut entries| entries.remove(owner_label))
+        crate::state::lock_recover(&self.0).remove(owner_label)
     }
 }
 

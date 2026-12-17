@@ -1,7 +1,4 @@
-#[path = "../src/external_preview_runner.rs"]
-mod external_preview_runner;
-
-use external_preview_runner::{
+use wasabipad::external_preview_runner::{
     cleanup_job, cleanup_stale_jobs, existing_output, hash_input_file, is_memory_output_path,
     run_external_preview, run_external_preview_in_memory_with_limit,
     run_external_preview_in_memory_with_runtime, run_external_preview_with_runtime,

@@ -35,18 +35,9 @@ pub(crate) fn archive_join(parent: &str, child: &str) -> String {
     }
 }
 
-pub(crate) fn valid_archive_entry_path(entry: &str) -> bool {
-    if entry.is_empty()
-        || entry.starts_with('/')
-        || entry.starts_with('\\')
-        || entry.contains(':')
-        || entry.chars().any(char::is_control)
-    {
-        return false;
-    }
-    let parts: Vec<&str> = entry.split(['/', '\\']).collect();
-    !parts.is_empty() && parts.iter().all(|part| valid_image_path_part(part))
-}
+pub(crate) use crate::primitives::{
+    valid_archive_entry_path, MAX_IMAGE_TAG_SCAN_BYTES, MAX_IMAGE_TAG_SCAN_LINES,
+};
 
 pub(crate) fn markdown_asset_dir(path: &Path) -> Option<PathBuf> {
     let stem = path.file_stem()?.to_str()?;
@@ -167,8 +158,6 @@ pub(crate) fn image_sources(buf: &TextBuffer) -> HashSet<String> {
     referenced
 }
 
-pub(crate) const MAX_IMAGE_TAG_SCAN_LINES: usize = 64;
-pub(crate) const MAX_IMAGE_TAG_SCAN_BYTES: usize = 64 * 1024;
 
 pub(crate) fn image_references_in_lines(buf: &TextBuffer, first: usize, last: usize) -> HashSet<String> {
     let mut references = HashSet::new();

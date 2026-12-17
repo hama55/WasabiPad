@@ -1,8 +1,8 @@
 // 巨大ファイル用バッファ: seek_read (ReadFile) + 先頭即時インデックス + バックグラウンド行インデックス + 編集チャンクのみ実体化。
 // ファイル本体は RAM に載せず、表示行をオンデマンドでデコードする。
-use crate::buffer::Pos;
+use crate::primitives::Pos;
 use crate::document_types::DocumentIndexProgress;
-use crate::fileio::{Encoding, Eol};
+use crate::encoding::{Encoding, Eol};
 use encoding_rs::{SHIFT_JIS, UTF_16LE};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

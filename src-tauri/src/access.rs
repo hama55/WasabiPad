@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
+use serde::Deserialize;
 use serde_json::Value;
 use tauri::Manager;
 
+use crate::command_security;
 use crate::external_preview_runner::{ExternalPreviewFormat, ExternalPreviewRequest};
+use crate::os_util;
 
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const VIEWER_LABEL_PREFIX: &str = "viewer-";
@@ -100,17 +103,7 @@ fn is_unc_path_str(path: &str) -> bool {
 }
 
 pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        if rest
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"UNC\"))
-        {
-            return format!(r"\\{}", &rest[4..]);
-        }
-        return rest.to_owned();
-    }
-    raw.into_owned()
+    os_util::strip_windows_verbatim_prefix(path)
 }
 
 pub(crate) fn authorize_scoped_path(
@@ -183,6 +176,43 @@ pub(crate) fn authorize_viewer_archive_asset(
     Ok(())
 }
 
+pub(crate) fn authorize_viewer_archive_for_window<F>(
+    app: &tauri::AppHandle,
+    caller_label: &str,
+    requested_archive: &str,
+    requested_entry: &str,
+    allow_related_for_payload: F,
+    denied_message: &str,
+) -> Result<(), String>
+where
+    F: FnOnce(&crate::viewer::ViewerPayload) -> bool,
+{
+    require_viewer_or_main_label(caller_label)?;
+    if is_main_window_label(caller_label) {
+        return Ok(());
+    }
+    let store = app.state::<crate::viewer::ViewerStore>();
+    let guard = store
+        .0
+        .lock()
+        .map_err(|_| "ビュー状態の参照に失敗しました".to_owned())?;
+    let payload = guard.get(caller_label);
+    let expected_archive = payload
+        .and_then(|p| p.archive_path.as_deref())
+        .map(Path::new);
+    let expected_entry = payload.and_then(|p| p.archive_entry.as_deref());
+    let allow_related = payload.is_some_and(allow_related_for_payload);
+    authorize_viewer_archive_asset(
+        caller_label,
+        requested_archive,
+        requested_entry,
+        expected_archive,
+        expected_entry,
+        allow_related,
+        denied_message,
+    )
+}
+
 pub(crate) fn asset_scope_needs_parent_dir(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -223,52 +253,7 @@ pub(crate) fn allow_asset_scope_for_path(app: &tauri::AppHandle, path: &Path) {
 }
 
 pub(crate) fn parse_external_preview_arguments(value: &str) -> Result<Vec<String>, String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut started = false;
-    let chars: Vec<char> = value.chars().collect();
-    let mut index = 0;
-
-    while index < chars.len() {
-        let character = chars[index];
-        if quote == Some('"') && character == '\\' && chars.get(index + 1) == Some(&'"') {
-            current.push('"');
-            started = true;
-            index += 2;
-            continue;
-        }
-        if let Some(open_quote) = quote {
-            if character == open_quote {
-                quote = None;
-            } else {
-                current.push(character);
-            }
-            started = true;
-            index += 1;
-            continue;
-        }
-        if character == '"' || character == '\'' {
-            quote = Some(character);
-            started = true;
-        } else if character.is_whitespace() {
-            if started {
-                args.push(std::mem::take(&mut current));
-                started = false;
-            }
-        } else {
-            current.push(character);
-            started = true;
-        }
-        index += 1;
-    }
-    if quote.is_some() {
-        return Err("外部プレビュー引数の引用符が閉じていません".to_string());
-    }
-    if started {
-        args.push(current);
-    }
-    Ok(args)
+    command_security::parse_external_preview_arguments(value)
 }
 
 fn format_name(format: ExternalPreviewFormat) -> &'static str {
@@ -285,6 +270,82 @@ fn output_mode_name(mode: crate::external_preview_runner::ExternalPreviewOutputM
     }
 }
 
+fn deserialize_lossy_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| serde_json::from_value::<T>(item.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+fn deserialize_opt_trimmed_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ExternalPreviewAdapterSetting {
+    id: Option<String>,
+    command: Option<String>,
+    args: Option<String>,
+    output_format: Option<String>,
+    output_mode: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RegisteredCommandSetting {
+    prefix: Option<String>,
+    command: Option<String>,
+    value_kind: Option<String>,
+    output_preview: Option<bool>,
+    output_format: Option<String>,
+    output_mode: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct AppSettingsSnapshot {
+    #[serde(deserialize_with = "deserialize_lossy_vec")]
+    trusted_external_preview_adapter_ids: Vec<String>,
+    #[serde(deserialize_with = "deserialize_lossy_vec")]
+    external_preview_adapters: Vec<ExternalPreviewAdapterSetting>,
+    #[serde(deserialize_with = "deserialize_opt_trimmed_string")]
+    external_preview_temporary_directory: Option<String>,
+    #[serde(deserialize_with = "deserialize_lossy_vec")]
+    external_preview_temporary_directories: Vec<String>,
+    #[serde(deserialize_with = "deserialize_opt_trimmed_string")]
+    preview_cache_directory: Option<String>,
+    #[serde(deserialize_with = "deserialize_lossy_vec")]
+    registered_commands: Vec<RegisteredCommandSetting>,
+}
+
+fn parse_settings_snapshot(settings_json: &str) -> Result<AppSettingsSnapshot, String> {
+    let root: Value = serde_json::from_str(settings_json)
+        .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
+    if !root.is_object() {
+        return Err("設定形式が不正です".to_string());
+    }
+    serde_json::from_value(root).map_err(|error| format!("設定を読み込めませんでした: {error}"))
+}
+
 pub(crate) fn validate_external_preview_adapter_against_settings(
     settings_json: &str,
     adapter_id: &str,
@@ -293,60 +354,63 @@ pub(crate) fn validate_external_preview_adapter_against_settings(
     output_format: ExternalPreviewFormat,
     output_mode: crate::external_preview_runner::ExternalPreviewOutputMode,
     require_trusted: bool,
-) -> Result<Value, String> {
-    let root: Value = serde_json::from_str(settings_json)
-        .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
-    let object = root
-        .as_object()
-        .ok_or_else(|| "設定形式が不正です".to_string())?;
+) -> Result<(), String> {
+    let settings = parse_settings_snapshot(settings_json)?;
+    validate_external_preview_adapter(
+        &settings,
+        adapter_id,
+        executable,
+        args,
+        output_format,
+        output_mode,
+        require_trusted,
+    )
+}
 
+fn validate_external_preview_adapter(
+    settings: &AppSettingsSnapshot,
+    adapter_id: &str,
+    executable: &str,
+    args: &[String],
+    output_format: ExternalPreviewFormat,
+    output_mode: crate::external_preview_runner::ExternalPreviewOutputMode,
+    require_trusted: bool,
+) -> Result<(), String> {
     let adapter_id = adapter_id.trim();
     if adapter_id.is_empty() {
         return Err("外部プレビューのアダプタIDが指定されていません".to_string());
     }
-    if require_trusted {
-        let trusted = object
-            .get("trustedExternalPreviewAdapterIds")
-            .and_then(Value::as_array)
-            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(adapter_id)));
-        if !trusted {
-            return Err("信頼済みとして許可されていない外部プレビューは実行できません".to_string());
-        }
+    if require_trusted
+        && !settings
+            .trusted_external_preview_adapter_ids
+            .iter()
+            .any(|id| id == adapter_id)
+    {
+        return Err("信頼済みとして許可されていない外部プレビューは実行できません".to_string());
     }
 
-    let adapter = object
-        .get("externalPreviewAdapters")
-        .and_then(Value::as_array)
-        .and_then(|adapters| {
-            adapters.iter().find(|entry| {
-                entry
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    == Some(adapter_id)
-            })
-        })
+    let adapter = settings
+        .external_preview_adapters
+        .iter()
+        .find(|entry| entry.id.as_deref().map(str::trim) == Some(adapter_id))
         .ok_or_else(|| "登録されていない外部プレビューは実行できません".to_string())?;
 
     let expected_command = adapter
-        .get("command")
-        .and_then(Value::as_str)
+        .command
+        .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "外部プレビューの実行ファイル設定が不正です".to_string())?;
     let expected_args_raw = adapter
-        .get("args")
-        .and_then(Value::as_str)
+        .args
+        .as_deref()
         .ok_or_else(|| "外部プレビューの引数設定が不正です".to_string())?;
     let expected_args = parse_external_preview_arguments(expected_args_raw)?;
     let expected_format = adapter
-        .get("outputFormat")
-        .and_then(Value::as_str)
+        .output_format
+        .as_deref()
         .ok_or_else(|| "外部プレビューの出力形式設定が不正です".to_string())?;
-    let expected_mode = adapter
-        .get("outputMode")
-        .and_then(Value::as_str)
-        .unwrap_or("file");
+    let expected_mode = adapter.output_mode.as_deref().unwrap_or("file");
 
     if executable.trim() != expected_command
         || args != expected_args.as_slice()
@@ -356,15 +420,16 @@ pub(crate) fn validate_external_preview_adapter_against_settings(
         return Err("外部プレビューの実行内容が設定と一致しません".to_string());
     }
 
-    Ok(root)
+    Ok(())
 }
 
 pub(crate) fn validate_external_preview_request_against_settings(
     settings_json: &str,
     request: &ExternalPreviewRequest,
 ) -> Result<(), String> {
-    let root = validate_external_preview_adapter_against_settings(
-        settings_json,
+    let settings = parse_settings_snapshot(settings_json)?;
+    validate_external_preview_adapter(
+        &settings,
         &request.adapter_id,
         &request.executable,
         &request.args,
@@ -372,17 +437,11 @@ pub(crate) fn validate_external_preview_request_against_settings(
         request.output_mode,
         true,
     )?;
-    let object = root
-        .as_object()
-        .ok_or_else(|| "設定形式が不正です".to_string())?;
 
     if let Some(requested_work_root) = request.work_root.as_deref() {
-        let configured_work_root = object
-            .get("externalPreviewTemporaryDirectory")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        if configured_work_root != Some(requested_work_root.trim()) {
+        if settings.external_preview_temporary_directory.as_deref()
+            != Some(requested_work_root.trim())
+        {
             return Err("外部プレビューの一時保存先が設定と一致しません".to_string());
         }
     }
@@ -394,33 +453,19 @@ pub(crate) fn validate_external_preview_cleanup_roots_against_settings(
     settings_json: &str,
     work_roots: &[String],
 ) -> Result<Vec<PathBuf>, String> {
-    let settings: Value = serde_json::from_str(settings_json)
-        .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
-    let object = settings
-        .as_object()
-        .ok_or_else(|| "設定形式が不正です".to_string())?;
+    let settings = parse_settings_snapshot(settings_json)?;
     let mut allowed = Vec::new();
-    if let Some(dir) = object
-        .get("externalPreviewTemporaryDirectory")
-        .and_then(Value::as_str)
-        .map(str::trim)
+    if let Some(dir) = settings.external_preview_temporary_directory {
+        allowed.push(dir);
+    }
+    for dir in settings
+        .external_preview_temporary_directories
+        .iter()
+        .map(|value| value.trim())
         .filter(|value| !value.is_empty())
     {
-        allowed.push(dir.to_owned());
-    }
-    if let Some(dirs) = object
-        .get("externalPreviewTemporaryDirectories")
-        .and_then(Value::as_array)
-    {
-        for dir in dirs
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            if !allowed.iter().any(|existing| existing == dir) {
-                allowed.push(dir.to_owned());
-            }
+        if !allowed.iter().any(|existing| existing == dir) {
+            allowed.push(dir.to_owned());
         }
     }
     let mut validated = Vec::new();
@@ -445,15 +490,8 @@ pub(crate) fn validate_preview_cache_directory_against_settings(
     let Some(requested) = requested else {
         return Ok(None);
     };
-    let settings: Value = serde_json::from_str(settings_json)
-        .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
-    let configured = settings
-        .as_object()
-        .and_then(|object| object.get("previewCacheDirectory"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if configured != Some(requested) {
+    let settings = parse_settings_snapshot(settings_json)?;
+    if settings.preview_cache_directory.as_deref() != Some(requested) {
         return Err("プレビューキャッシュ保存先が設定と一致しません".to_string());
     }
     Ok(Some(PathBuf::from(requested)))
@@ -512,36 +550,12 @@ pub(crate) fn validate_registered_command_against_settings(
     if command.is_empty() {
         return Err("コマンドが空です".to_string());
     }
-    let root: Value = serde_json::from_str(settings_json)
-        .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
-    let commands = root
-        .as_object()
-        .and_then(|object| object.get("registeredCommands"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| "登録されていない外部コマンドは実行できません".to_string())?;
-
-    let matched = commands.iter().any(|entry| {
-        let Some(entry) = entry.as_object() else {
-            return false;
-        };
-        let entry_prefix = entry
-            .get("prefix")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let entry_command = entry
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let entry_kind = entry
-            .get("valueKind")
-            .and_then(Value::as_str)
-            .unwrap_or("file");
-        let entry_preview = entry
-            .get("outputPreview")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+    let settings = parse_settings_snapshot(settings_json)?;
+    let matched = settings.registered_commands.iter().any(|entry| {
+        let entry_prefix = entry.prefix.as_deref().map(str::trim).unwrap_or("");
+        let entry_command = entry.command.as_deref().map(str::trim).unwrap_or("");
+        let entry_kind = entry.value_kind.as_deref().unwrap_or("file");
+        let entry_preview = entry.output_preview.unwrap_or(false);
         !entry_preview && entry_prefix == prefix && entry_command == command && entry_kind == value_kind
     });
 
@@ -565,48 +579,16 @@ pub(crate) fn validate_registered_command_preview_against_settings(
     if command.is_empty() {
         return Err("コマンドが空です".to_string());
     }
-    let root: Value = serde_json::from_str(settings_json)
-        .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
-    let object = root
-        .as_object()
-        .ok_or_else(|| "設定形式が不正です".to_string())?;
-    let commands = object
-        .get("registeredCommands")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "登録されていないコマンド出力プレビューは実行できません".to_string())?;
-
+    let settings = parse_settings_snapshot(settings_json)?;
     let expected_format = format_name(output_format);
     let expected_mode = output_mode_name(output_mode);
-    let matched = commands.iter().any(|entry| {
-        let Some(entry) = entry.as_object() else {
-            return false;
-        };
-        let entry_prefix = entry
-            .get("prefix")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let entry_command = entry
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let entry_kind = entry
-            .get("valueKind")
-            .and_then(Value::as_str)
-            .unwrap_or("file");
-        let entry_preview = entry
-            .get("outputPreview")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let entry_format = entry
-            .get("outputFormat")
-            .and_then(Value::as_str)
-            .unwrap_or("html");
-        let entry_mode = entry
-            .get("outputMode")
-            .and_then(Value::as_str)
-            .unwrap_or("memory");
+    let matched = settings.registered_commands.iter().any(|entry| {
+        let entry_prefix = entry.prefix.as_deref().map(str::trim).unwrap_or("");
+        let entry_command = entry.command.as_deref().map(str::trim).unwrap_or("");
+        let entry_kind = entry.value_kind.as_deref().unwrap_or("file");
+        let entry_preview = entry.output_preview.unwrap_or(false);
+        let entry_format = entry.output_format.as_deref().unwrap_or("html");
+        let entry_mode = entry.output_mode.as_deref().unwrap_or("memory");
         entry_kind == "string"
             && entry_preview
             && entry_prefix == prefix
@@ -619,12 +601,7 @@ pub(crate) fn validate_registered_command_preview_against_settings(
     }
 
     if let Some(requested_work_root) = work_root.map(str::trim).filter(|value| !value.is_empty()) {
-        let configured_work_root = object
-            .get("externalPreviewTemporaryDirectory")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        if configured_work_root != Some(requested_work_root) {
+        if settings.external_preview_temporary_directory.as_deref() != Some(requested_work_root) {
             return Err("外部プレビューの一時保存先が設定と一致しません".to_string());
         }
     }
@@ -632,48 +609,7 @@ pub(crate) fn validate_registered_command_preview_against_settings(
 }
 
 pub(crate) fn ensure_non_shell_preview_executable(executable: &str) -> Result<(), String> {
-    let trimmed = executable.trim();
-    if trimmed.is_empty() {
-        return Err("実行ファイルが指定されていません".to_string());
-    }
-    let file_name = std::path::Path::new(trimmed)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or(trimmed)
-        .to_ascii_lowercase();
-    const DISALLOWED_EXES: &[&str] = &[
-        "cmd",
-        "cmd.exe",
-        "powershell",
-        "powershell.exe",
-        "pwsh",
-        "pwsh.exe",
-        "bash",
-        "bash.exe",
-        "sh",
-        "sh.exe",
-        "wsl",
-        "wsl.exe",
-        "wt",
-        "wt.exe",
-        "conhost",
-        "conhost.exe",
-        "wscript",
-        "wscript.exe",
-        "cscript",
-        "cscript.exe",
-        "mshta",
-        "mshta.exe",
-    ];
-    const DISALLOWED_EXTS: &[&str] = &[
-        ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".sh",
-    ];
-    if DISALLOWED_EXES.contains(&file_name.as_str())
-        || DISALLOWED_EXTS.iter().any(|ext| file_name.ends_with(ext))
-    {
-        return Err("コマンド出力プレビューではシェルやスクリプト実行ファイルを直接指定できません".to_string());
-    }
-    Ok(())
+    command_security::ensure_non_shell_preview_executable(executable)
 }
 
 pub(crate) fn resolve_authorized_source_path(

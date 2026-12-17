@@ -5,7 +5,6 @@ use tauri::{AppHandle, Manager};
 
 use crate::access::{self, resolve_authorized_source_path};
 use crate::state::{self, DocState};
-use crate::viewer::ViewerStore;
 
 type BinaryArchiveCacheEntry = (PathBuf, String, std::sync::Arc<Vec<u8>>);
 
@@ -14,19 +13,19 @@ pub(crate) struct BinaryArchiveCache(Mutex<Option<BinaryArchiveCacheEntry>>);
 
 impl BinaryArchiveCache {
     fn get(&self, archive: &std::path::Path, entry: &str) -> Option<std::sync::Arc<Vec<u8>>> {
-        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = state::lock_recover(&self.0);
         guard.as_ref().and_then(|(cached_archive, cached_entry, bytes)| {
             (cached_archive == archive && cached_entry == entry).then(|| std::sync::Arc::clone(bytes))
         })
     }
 
     fn put(&self, archive: PathBuf, entry: String, bytes: std::sync::Arc<Vec<u8>>) {
-        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = state::lock_recover(&self.0);
         *guard = Some((archive, entry, bytes));
     }
 
     pub(crate) fn clear(&self) {
-        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = state::lock_recover(&self.0);
         *guard = None;
     }
 }
@@ -37,24 +36,14 @@ fn load_authorized_archive_binary(
     archive_path: &str,
     entry: &str,
 ) -> Result<std::sync::Arc<Vec<u8>>, String> {
-    if !access::is_main_window_label(label) {
-        let store = app.state::<ViewerStore>();
-        let guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
-        let payload = guard.get(label);
-        let expected_archive = payload
-            .and_then(|p| p.archive_path.as_deref())
-            .map(std::path::Path::new);
-        let expected_entry = payload.and_then(|p| p.archive_entry.as_deref());
-        access::authorize_viewer_archive_asset(
-            label,
-            archive_path,
-            entry,
-            expected_archive,
-            expected_entry,
-            false,
-            "別のアーカイブまたはエントリのバイナリは読み込めません",
-        )?;
-    }
+    access::authorize_viewer_archive_for_window(
+        app,
+        label,
+        archive_path,
+        entry,
+        |_| false,
+        "別のアーカイブまたはエントリのバイナリは読み込めません",
+    )?;
     let archive = std::path::Path::new(archive_path);
     let cache = app.state::<BinaryArchiveCache>();
     if let Some(bytes) = cache.get(archive, entry) {

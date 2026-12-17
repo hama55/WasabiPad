@@ -5,11 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
-pub struct Pos {
-    pub line: usize,
-    pub col: usize, // 行内 UTF-8 バイトオフセット (char 境界)
-}
+pub use crate::primitives::Pos;
 
 #[derive(Clone)]
 pub enum TextSnapshot {
@@ -61,7 +57,7 @@ impl TextBuffer {
                     return None;
                 }
                 let start = line.min(total - 1);
-                let min_line = start.saturating_sub(crate::document_assets::MAX_IMAGE_TAG_SCAN_LINES);
+                let min_line = start.saturating_sub(crate::primitives::MAX_IMAGE_TAG_SCAN_LINES);
                 let mut scanned_bytes = 0usize;
                 for current in (min_line..=start).rev() {
                     let text = h.line(current);
@@ -69,7 +65,7 @@ impl TextBuffer {
                     if Self::has_image_tag(&text) {
                         return Some(current);
                     }
-                    if scanned_bytes >= crate::document_assets::MAX_IMAGE_TAG_SCAN_BYTES {
+                    if scanned_bytes >= crate::primitives::MAX_IMAGE_TAG_SCAN_BYTES {
                         break;
                     }
                 }

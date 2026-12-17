@@ -457,30 +457,8 @@ fn send_window_request(endpoint: &InstanceEndpoint, request: &WindowRequest) -> 
     }
 }
 
-#[cfg(target_os = "windows")]
 fn is_process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    if pid == 0 {
-        return false;
-    }
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
-        let mut exit_code: u32 = 0;
-        let ok = GetExitCodeProcess(handle, &mut exit_code);
-        let _ = CloseHandle(handle);
-        ok != 0 && exit_code == STILL_ACTIVE as u32
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn is_process_alive(_pid: u32) -> bool {
-    true
+    crate::os_util::is_process_alive_strict(pid)
 }
 
 pub(crate) fn forward_to_latest_instance(request: &WindowRequest) -> bool {

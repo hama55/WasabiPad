@@ -23,10 +23,22 @@ impl DocumentOpenGeneration {
     }
 }
 
-fn lock_doc(state: &Mutex<DocState>) -> Result<MutexGuard<'_, DocState>, String> {
-    state
+pub(crate) fn lock_or_err<'a, T>(
+    mutex: &'a Mutex<T>,
+    context: &str,
+) -> Result<MutexGuard<'a, T>, String> {
+    mutex
         .lock()
-        .map_err(|_| "文書状態のロックが壊れているため操作できません".to_string())
+        .map_err(|_| format!("{context}のロックが壊れているため操作できません"))
+}
+
+/// クリーンアップやベストエフォート参照向けに poison 状態から復旧してロックを取得する。
+pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_doc(state: &Mutex<DocState>) -> Result<MutexGuard<'_, DocState>, String> {
+    lock_or_err(state, "文書状態")
 }
 
 pub(crate) fn with_doc<R>(state: &State<'_>, operation: impl FnOnce(&mut Doc) -> R) -> Result<R, String> {

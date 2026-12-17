@@ -5,7 +5,7 @@
 // (workspace_search) も同じものを使う。両者が別々に当て方を持つと、同じ語を
 // 探したのに片方でしか出ない、という説明できない差になる。
 use crate::buffer::{Pos, TextBuffer};
-use crate::doc::FindCursor;
+use crate::document_types::FindCursor;
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 

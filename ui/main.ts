@@ -7,34 +7,34 @@ import { desktopDir, documentDir, join as joinPath, tempDir } from "@tauri-apps/
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import * as api from "./api";
-import { applyDocumentLoadProgress, applyDocumentSaveProgress } from "./document-load-progress";
-import type { EditorPorts } from "./editor";
-import { createDiagramAssetReader, diagramAssetPrefix } from "./diagram-asset-reader";
-import { EditingSurfaceHost } from "./editing-surface-host";
-import { WorkspaceHost } from "./workspace-host";
-import type { StatusBarPorts } from "./statusbar";
-import { WindowChrome } from "./window-chrome";
-import { canPollExternalDocument, ExternalWatch } from "./external-watch";
-import { confirmExternalMerge, isExternalMergeRetryError } from "./external-merge";
+import { applyDocumentLoadProgress, applyDocumentSaveProgress } from "./document/document-load-progress";
+import type { EditorPorts } from "./editor/editor";
+import { createDiagramAssetReader, diagramAssetPrefix } from "./editor/diagram-asset-reader";
+import { EditingSurfaceHost } from "./editor/editing-surface-host";
+import { WorkspaceHost } from "./workspace/workspace-host";
+import type { StatusBarPorts } from "./document/statusbar";
+import { WindowChrome } from "./settings/window-chrome";
+import { canPollExternalDocument, ExternalWatch } from "./shared/external-watch";
+import { confirmExternalMerge, isExternalMergeRetryError } from "./shared/external-merge";
 import {
   FolderActions,
   openInOtherApp,
   revealInExplorer,
   type FolderActionsServices,
-} from "./folder-actions";
+} from "./workspace/folder-actions";
 import {
   DocumentController,
   SAVE_EXTENSIONS,
   type DocumentControllerServices,
-} from "./document-controller";
-import { showError } from "./dialogs";
-import { confirmMessage, confirmSaveDiscard, promptFields, showLog } from "./prompt";
-import { promptSaveFormat, saveFormatFields, saveFormatFromValues } from "./save-format";
-import { isPasswordCancelled, withArchivePassword } from "./archive-password";
-import { archiveRelOf } from "./archive-path";
-import { comparableDocumentPath, comparablePath, joinWindowsRoot, parentDirectory } from "./path";
-import { createCommandRegistry, globalCommandForEvent, runFindForTarget } from "./commands";
-import { TabManager } from "./tabs";
+} from "./document/document-controller";
+import { showError } from "./shared/dialogs";
+import { confirmMessage, confirmSaveDiscard, promptFields, showLog } from "./shared/prompt";
+import { promptSaveFormat, saveFormatFields, saveFormatFromValues } from "./document/save-format";
+import { isPasswordCancelled, withArchivePassword } from "./workspace/archive-password";
+import { archiveRelOf } from "./workspace/archive-path";
+import { comparableDocumentPath, comparablePath, joinWindowsRoot, parentDirectory } from "./shared/path";
+import { createCommandRegistry, globalCommandForEvent, runFindForTarget } from "./editor/commands";
+import { TabManager } from "./document/tabs";
 import {
   getSetting,
   clampSidebarWidth,
@@ -44,63 +44,52 @@ import {
   resetUserSettings,
   saveSearchOptions,
   setSetting,
-} from "./settings";
-import { normalizeTheme, THEME_STORAGE_KEY } from "./theme";
+} from "./settings/settings";
+import { normalizeTheme, THEME_STORAGE_KEY } from "./settings/theme";
 import {
   createSettingsOpener,
   openSettingsModal,
   returnToSettings,
   type SettingsModalState,
   type SettingsPanelPorts,
-} from "./settings-panel";
-import { searchResultGoto } from "./search-results";
-import { runAsyncBoundary, reportUnhandledRejection } from "./async-boundary";
-import { openPath as openPathInTabs, reopenFolderPreservingTree } from "./path-opener";
-import { runAppStartup } from "./app-startup";
-import { applyUserSettingsToUi } from "./settings-sync";
+} from "./settings/settings-panel";
+import { searchResultGoto } from "./editor/search-results";
+import { runAsyncBoundary, reportUnhandledRejection } from "./shared/async-boundary";
+import { openPath as openPathInTabs, reopenFolderPreservingTree } from "./workspace/path-opener";
+import { runAppStartup } from "./settings/app-startup";
+import { applyUserSettingsToUi } from "./settings/settings-sync";
 import {
   promptRegisteredCommand,
   saveRegisteredCommand,
-} from "./registered-command-menu";
-import type { CommandValueKind, RegisteredCommand } from "./registered-commands";
-import { promptExternalPreviewAdapter } from "./external-preview-adapter-dialog";
+} from "./settings/registered-command-menu";
+import type { CommandValueKind, RegisteredCommand } from "./settings/registered-commands";
+import { promptExternalPreviewAdapter } from "./preview/external-preview-adapter-dialog";
+import type { ExternalPreviewAdapter } from "./preview/external-preview-adapter-model";
+import { promptAndSaveRegisteredString } from "./settings/registered-string-dialog";
+import { openSearchSettings as openSearchSettingsDialog } from "./editor/search-settings-dialog";
+import { isStandardPreviewEnabled } from "./viewer/viewer-formats";
+import { documentPathOf } from "./document/session";
 import {
-  externalPreviewOutputMode,
-  type ExternalPreviewAdapter,
-} from "./external-preview-adapter-model";
-import { promptAndSaveRegisteredString } from "./registered-string-dialog";
-import { openSearchSettings as openSearchSettingsDialog } from "./search-settings-dialog";
-import { isStandardPreviewEnabled } from "./viewer-formats";
-import { documentPathOf } from "./session";
-import {
-  isPreviewFullscreen,
-  isPreviewShown,
-  isPreviewOpenButtonShown,
-  isPreviewSplitterShown,
   PREVIEW_MIN_WIDTH,
-  EDITOR_MIN_WIDTH,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MIN_WIDTH,
   PANE_SPLITTER_WIDTH,
-  resolvePaneVisibility,
   type PreviewPlacement,
-  previewSplitSize,
-} from "./preview-layout";
-import { bindPreviewResize, bindSplitterDrag } from "./preview-resize";
+} from "./preview/preview-layout";
+import { bindPreviewResize, bindSplitterDrag } from "./preview/preview-resize";
 import {
   PREVIEW_TOGGLE_DEFAULT_WIDTH,
   isPreviewTogglePeekPoint,
-  paneToggleView,
-  previewToggleLeft,
-  sidebarToggleLeft,
-} from "./pane-toggle";
-import { reportErrorSafely } from "./report-error";
-import { processExternalWindowRequests } from "./external-window-request";
-import { canCloseWindow } from "./close-request";
-import { createAsyncUnlisten } from "./async-unlisten";
-import { type WindowViewport } from "./window-layout";
-import { createWindowLayoutRuntime, type WindowLayoutRuntime } from "./window-layout-runtime";
-import { createPreviewController } from "./preview-controller";
+} from "./preview/pane-toggle";
+import { reportErrorSafely } from "./shared/report-error";
+import { processExternalWindowRequests } from "./settings/external-window-request";
+import { canCloseWindow } from "./settings/close-request";
+import { createAsyncUnlisten } from "./shared/async-unlisten";
+import { type WindowViewport } from "./settings/window-layout";
+import { createWindowLayoutRuntime, type WindowLayoutRuntime } from "./settings/window-layout-runtime";
+import { computeExternalPreviewSettingsUpdate } from "./preview/external-preview-settings-sync";
+import { createPaneLayoutController } from "./preview/pane-layout-controller";
+import { createPreviewController } from "./preview/preview-controller";
 
 const win = getCurrentWindow();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -250,141 +239,35 @@ function setSidebar(on: boolean, label = "") {
   editingStatusbar.setMode(label);
 }
 
-function measuredMainWidth(): number {
-  const width = mainEl.getBoundingClientRect().width;
-  return Number.isFinite(width) && width > 0 ? width : 0;
-}
+const paneLayout = createPaneLayoutController({
+  mainEl,
+  sidebarEl,
+  splitterEl: splitter,
+  sidebarToggleButton: $<HTMLButtonElement>("sidebar-toggle"),
+  previewEl,
+  previewSplitterEl: previewSplitter,
+  editorHost,
+  previewOpenButtons,
+  getSidebarAvailable: () => sidebarAvailable,
+  getSidebarCollapsed: () => sidebarCollapsed,
+  getPreviewLayoutState: () => preview.getLayoutState(),
+  getTreeAutoFitWidth: () => getSetting("treeAutoFitWidth"),
+  getDefaultSidebarWidthSetting: () => getSetting("sidebarWidth"),
+  requestLayoutRefresh: () => layoutRuntime?.coordinator.request(),
+  fitSidebarWidth: () => sidebar?.fitWidth(),
+  setInlinePreviewVisibility: (shown, resetWhenHidden) => inlinePreview.setVisibility(shown, resetWhenHidden),
+  setInlinePreviewFullscreen: (fullscreen) => inlinePreview.setFullscreen(fullscreen),
+  focusInlinePreviewCloseButton: () => inlinePreview.focusCloseButton(),
+});
 
-let manualSidebarWidth = SIDEBAR_DEFAULT_WIDTH;
-function setSidebarWidth(width: unknown) {
-  manualSidebarWidth = clampSidebarWidth(width);
-  sidebarEl.style.width = `${manualSidebarWidth}px`;
-}
-
-function readSidebarWidth(): number {
-  const width = Number.parseFloat(sidebarEl.style.width);
-  return Number.isFinite(width) ? clampSidebarWidth(width) : clampSidebarWidth(getSetting("sidebarWidth"));
-}
-
-function autoFitMaximum(mainWidth: number): number {
-  const ps = preview.getLayoutState();
-  const previewOpen = ps.available && !ps.collapsed;
-  const contentMinimum = previewOpen && ps.fullscreen ? PREVIEW_MIN_WIDTH : EDITOR_MIN_WIDTH;
-  const previewReserve = previewOpen && !ps.fullscreen && ps.placement === "right"
-    ? PREVIEW_MIN_WIDTH + PANE_SPLITTER_WIDTH : 0;
-  return Math.max(SIDEBAR_MIN_WIDTH, Math.floor(mainWidth - contentMinimum - PANE_SPLITTER_WIDTH - previewReserve));
-}
-
-function paneVisibilityAt(mainWidth: number) {
-  const ps = preview.getLayoutState();
-  const sidebarWidth = Number.parseFloat(sidebarEl.style.width)
-    || Math.max(SIDEBAR_MIN_WIDTH, sidebarEl.getBoundingClientRect().width || SIDEBAR_DEFAULT_WIDTH);
-  const mainHeight = mainEl.getBoundingClientRect().height;
-  const effectivePreviewCollapsed = ps.collapsed || ps.privacyMode;
-  const initial = resolvePaneVisibility({
-    mainWidth, mainHeight, previewPlacement: ps.placement, sidebarAvailable, sidebarCollapsed, sidebarWidth,
-    previewAvailable: ps.available, previewCollapsed: effectivePreviewCollapsed, fullscreen: ps.fullscreen,
-  });
-  const splitWidth = mainWidth - (initial.sidebarShown ? sidebarWidth + PANE_SPLITTER_WIDTH : 0);
-  return resolvePaneVisibility({
-    mainWidth,
-    mainHeight,
-    previewPlacement: ps.placement,
-    sidebarAvailable,
-    sidebarCollapsed,
-    sidebarWidth,
-    previewAvailable: ps.available,
-    previewCollapsed: effectivePreviewCollapsed,
-    previewWidth: previewSplitSize(splitWidth, ps.rightRatio, "right"),
-    fullscreen: ps.fullscreen,
-  });
-}
-
-function applyPaneVisibility(mainWidth: number) {
-  if (!Number.isFinite(mainWidth) || mainWidth <= 0) {
-    layoutRuntime?.coordinator.request();
-    return;
-  }
-  if (getSetting("treeAutoFitWidth")) {
-    sidebarEl.style.width = `${Math.min(readSidebarWidth(), autoFitMaximum(mainWidth))}px`;
-  }
-  const layout = paneVisibilityAt(mainWidth);
-  const ps = preview.getLayoutState();
-  const sidebarShown = layout.sidebarShown;
-  sidebarEl.hidden = !sidebarShown;
-  if (sidebarShown && getSetting("treeAutoFitWidth")) requestAnimationFrame(() => sidebar?.fitWidth());
-  splitter.hidden = !sidebarShown;
-  const sidebarToggle = $<HTMLButtonElement>("sidebar-toggle");
-  const sidebarView = paneToggleView("sidebar", sidebarShown);
-  sidebarToggle.hidden = !sidebarAvailable;
-  sidebarToggle.textContent = sidebarView.icon;
-  sidebarToggle.title = sidebarView.title;
-  sidebarToggle.setAttribute("aria-label", sidebarView.title);
-  sidebarToggle.style.left = `${sidebarToggleLeft(
-    sidebarShown,
-    sidebarEl.getBoundingClientRect().width,
-    sidebarToggle.offsetWidth || PREVIEW_TOGGLE_DEFAULT_WIDTH,
-  )}px`;
-
-  const previewState = {
-    available: ps.available,
-    collapsed: !layout.previewShown,
-    fullscreen: layout.fullscreen,
-  };
-  const previewShown = isPreviewShown(previewState);
-  const fullscreen = isPreviewFullscreen(previewState);
-  const returnFocusToCloseButton = previewShown && previewOpenButtons.some((button) => button.matches(":focus-visible"));
-  previewEl.hidden = !previewShown;
-  inlinePreview.setVisibility(previewShown, ps.collapsed || ps.privacyMode);
-  previewSplitter.hidden = !isPreviewSplitterShown(previewState);
-  mainEl.classList.toggle("preview-fullscreen", fullscreen);
-  mainEl.classList.toggle("preview-vertical", previewShown && !fullscreen && ps.placement !== "right");
-  mainEl.dataset.previewPlacement = ps.placement;
-  mainEl.style.setProperty("--visible-sidebar-width", `${sidebarShown ? readSidebarWidth() : 0}px`);
-  mainEl.style.setProperty("--visible-sidebar-splitter", `${sidebarShown ? PANE_SPLITTER_WIDTH : 0}px`);
-  const splitWidth = mainWidth - (sidebarShown ? readSidebarWidth() + PANE_SPLITTER_WIDTH : 0);
-  const splitHeight = mainEl.getBoundingClientRect().height;
-  previewEl.style.width = ps.placement === "right"
-    ? `${previewSplitSize(splitWidth, ps.rightRatio, "right")}px` : "auto";
-  previewEl.style.height = ps.placement === "right" ? "auto"
-    : `${previewSplitSize(splitHeight, ps.verticalRatio, ps.placement)}px`;
-  mainEl.style.setProperty("--preview-height", previewEl.style.height);
-  previewSplitter.setAttribute("aria-orientation", ps.placement === "right" ? "vertical" : "horizontal");
-  previewSplitter.setAttribute("aria-label", ps.placement === "right" ? "プレビュー幅" : "プレビュー高さ");
-  inlinePreview.setFullscreen(fullscreen);
-  const mainRect = mainEl.getBoundingClientRect();
-  const editorRect = editorHost.getBoundingClientRect();
-  mainEl.style.setProperty("--preview-editor-top", `${editorRect.top - mainRect.top}px`);
-  mainEl.style.setProperty("--preview-editor-height", `${editorRect.height}px`);
-  mainEl.style.setProperty("--preview-editor-bottom", `${mainRect.bottom - editorRect.bottom}px`);
-  for (const button of previewOpenButtons) {
-    const placement = button.dataset.previewPlacement as PreviewPlacement;
-    button.hidden = !isPreviewOpenButtonShown(previewState, ps.placement, placement);
-    button.style.left = `${previewToggleLeft(
-      false, mainRect.left, editorRect.right, editorRect.right - mainRect.left,
-      button.offsetWidth || PREVIEW_TOGGLE_DEFAULT_WIDTH,
-    )}px`;
-  }
-  if (returnFocusToCloseButton) inlinePreview.focusCloseButton();
-}
-
-function updateSidebarVisibility() {
-  const width = measuredMainWidth();
-  if (width <= 0) {
-    layoutRuntime?.coordinator.request();
-    return;
-  }
-  applyPaneVisibility(width);
-}
-
-function updatePreviewVisibility() {
-  const width = measuredMainWidth();
-  if (width <= 0) {
-    layoutRuntime?.coordinator.request();
-    return;
-  }
-  applyPaneVisibility(width);
-}
+const measuredMainWidth = () => paneLayout.measuredMainWidth();
+const setSidebarWidth = (width: unknown) => paneLayout.setSidebarWidth(width);
+const readSidebarWidth = () => paneLayout.readSidebarWidth();
+const autoFitMaximum = (mainWidth: number) => paneLayout.autoFitMaximum(mainWidth);
+const paneVisibilityAt = (mainWidth: number) => paneLayout.paneVisibilityAt(mainWidth);
+const applyPaneVisibility = (mainWidth: number) => paneLayout.applyPaneVisibility(mainWidth);
+const updateSidebarVisibility = () => paneLayout.refreshVisibility();
+const updatePreviewVisibility = () => paneLayout.refreshVisibility();
 
 const registeredCommandPorts = {
   promptFields,
@@ -476,25 +359,14 @@ function openExternalPreviewAdapterSettings(current?: ExternalPreviewAdapter, on
   runBackground("外部プレビューを保存できませんでした", async () => {
     const value = await promptExternalPreviewAdapter({ promptFields }, current);
     if (!value) return;
-    if (current) {
-      const selections = { ...getSetting("externalPreviewAdapterSelections") };
-      for (const [extension, id] of Object.entries(selections)) {
-        if (id === current.id && !value.extensions.includes(extension)) delete selections[extension];
-      }
-      setSetting("externalPreviewAdapterSelections", selections);
-    }
-    if (current && (
-      current.command !== value.command
-      || current.args !== value.args
-      || externalPreviewOutputMode(current) !== externalPreviewOutputMode(value)
-    )) {
-      setSetting("trustedExternalPreviewAdapterIds",
-        getSetting("trustedExternalPreviewAdapterIds").filter((id) => id !== current.id));
-    }
-    const adapters = getSetting("externalPreviewAdapters");
-    setSetting("externalPreviewAdapters", current
-      ? adapters.map((adapter) => adapter === current ? value : adapter)
-      : [...adapters, value]);
+    const update = computeExternalPreviewSettingsUpdate(current, value, {
+      adapters: getSetting("externalPreviewAdapters"),
+      selections: getSetting("externalPreviewAdapterSelections"),
+      trustedIds: getSetting("trustedExternalPreviewAdapterIds"),
+    });
+    if (update.selections) setSetting("externalPreviewAdapterSelections", update.selections);
+    if (update.trustedIds) setSetting("trustedExternalPreviewAdapterIds", update.trustedIds);
+    setSetting("externalPreviewAdapters", update.adapters);
     await flushSettings();
     onSaved?.();
   });
@@ -815,7 +687,7 @@ const workspaceHost = new WorkspaceHost(
       onFolderMetadata: (paths, includeCounts) => api.folderMetadata(paths, includeCounts),
       onAutoFitChange: (enabled, width) => {
         if (!enabled) {
-          sidebarEl.style.width = `${manualSidebarWidth}px`;
+          sidebarEl.style.width = `${paneLayout.getManualSidebarWidth()}px`;
         } else {
           const mainWidth = measuredMainWidth();
           if (width <= 18 || mainWidth <= 0 || sidebarEl.hidden) return;
@@ -1349,7 +1221,7 @@ await runAppStartup({
         if (!secondaryInstance) setSetting("openTabs", state);
       },
       workspace: {
-        capture: () => ({ ...sidebar.captureViewState(), fileTreeWidth: manualSidebarWidth, gitPreviewPath: preview.getGitPreviewPath() }),
+        capture: () => ({ ...sidebar.captureViewState(), fileTreeWidth: paneLayout.getManualSidebarWidth(), gitPreviewPath: preview.getGitPreviewPath() }),
         reset: () => { preview.resetGitPreview(); sidebar.resetViewState(); },
         isLinkPath: (relPath) => sidebar.hasLinkInPath(relPath),
         restore: async (state) => {

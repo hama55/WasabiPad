@@ -1,5 +1,5 @@
 use crate::archive_port::ArchivePort;
-use crate::document_assets::valid_archive_entry_path;
+use crate::primitives::valid_archive_entry_path;
 use crate::document_source::{
     classification_path, detect_image_open_as_bytes, is_binary_image_path,
     is_binary_image_with_extension, is_office_with_extension, is_pdf_classified_path,

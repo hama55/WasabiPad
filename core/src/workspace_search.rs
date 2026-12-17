@@ -4,7 +4,7 @@
 //
 // 外部 rg.exe を同梱せずクレートを組み込むのは、配布物を1つに保ちたいのと、
 // 検索条件を JSON へ組み立て直さずそのまま渡せるため。
-use crate::doc::WorkspaceSearchResult;
+use crate::document_types::WorkspaceSearchResult;
 use crate::fuzzy::{has_contiguous_match_with, match_path_with, to_ranges, FuzzyScratch};
 use crate::protocol;
 use grep_matcher::Matcher;

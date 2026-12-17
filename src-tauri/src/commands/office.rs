@@ -6,7 +6,6 @@ use wasabipad_core::{OfficeExcelSheetChunk, OfficePreview};
 use crate::access::{self, resolve_authorized_source_path};
 use crate::office_preview;
 use crate::state::DocState;
-use crate::viewer::ViewerStore;
 
 #[tauri::command]
 pub(crate) async fn read_office_preview(
@@ -23,17 +22,14 @@ pub(crate) async fn read_office_preview(
     tauri::async_runtime::spawn_blocking(move || {
         let (bytes, target_name) = match (archive_path, archive_entry) {
             (Some(arc_path), Some(arc_entry)) => {
-                if !access::is_main_window_label(&label) {
-                    let store = app.state::<ViewerStore>();
-                    let guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
-                    let authorized = guard.get(&label).is_some_and(|payload| {
-                        payload.archive_path.as_deref() == Some(arc_path.as_str())
-                            && payload.archive_entry.as_deref() == Some(arc_entry.as_str())
-                    });
-                    if !authorized {
-                        return Err("Office preview archive entry is not authorized.".to_string());
-                    }
-                }
+                access::authorize_viewer_archive_for_window(
+                    &app,
+                    &label,
+                    &arc_path,
+                    &arc_entry,
+                    |_| false,
+                    "Office preview archive entry is not authorized.",
+                )?;
                 let plan = {
                     let state = app.state::<Mutex<DocState>>();
                     let mut guard = state.lock().map_err(|_| "文書ロックに失敗しました".to_string())?;

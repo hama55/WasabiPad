@@ -4,10 +4,12 @@
 // (外部変更は FileStamp の比較で検知する)。保存はストリーム書き。
 use crate::buffer::{Store, TextBuffer};
 use crate::document_types::{DocumentSaveProgress, SaveProgressPhase};
+pub use crate::encoding::{
+    modified_at, modified_at_from_stamp_or_path, stamp, Encoding, EncodingId, Eol, FileStamp,
+};
+use crate::encoding::stamp_of;
 use crate::hugebuf::HugeBuf;
-use crate::protocol;
 use encoding_rs::SHIFT_JIS;
-use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -18,82 +20,6 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Encoding {
-    Utf8 { bom: bool },
-    ShiftJis,
-    Utf16Le,
-}
-
-impl Encoding {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Encoding::Utf8 { bom: false } => protocol::encoding_label("utf8"),
-            Encoding::Utf8 { bom: true } => protocol::encoding_label("utf8bom"),
-            Encoding::ShiftJis => protocol::encoding_label("sjis"),
-            Encoding::Utf16Le => protocol::encoding_label("utf16le"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export, rename = "Encoding")]
-pub enum EncodingId {
-    #[serde(rename = "utf8")]
-    Utf8,
-    #[serde(rename = "utf8bom")]
-    Utf8Bom,
-    #[serde(rename = "sjis")]
-    ShiftJis,
-    #[serde(rename = "utf16le")]
-    Utf16Le,
-}
-
-impl From<Encoding> for EncodingId {
-    fn from(value: Encoding) -> Self {
-        match value {
-            Encoding::Utf8 { bom: false } => Self::Utf8,
-            Encoding::Utf8 { bom: true } => Self::Utf8Bom,
-            Encoding::ShiftJis => Self::ShiftJis,
-            Encoding::Utf16Le => Self::Utf16Le,
-        }
-    }
-}
-
-impl From<EncodingId> for Encoding {
-    fn from(value: EncodingId) -> Self {
-        match value {
-            EncodingId::Utf8 => Self::Utf8 { bom: false },
-            EncodingId::Utf8Bom => Self::Utf8 { bom: true },
-            EncodingId::ShiftJis => Self::ShiftJis,
-            EncodingId::Utf16Le => Self::Utf16Le,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "lowercase")]
-#[ts(export)]
-pub enum Eol {
-    Crlf,
-    Lf,
-}
-
-impl Eol {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Eol::Crlf => protocol::eol_label("crlf"),
-            Eol::Lf => protocol::eol_label("lf"),
-        }
-    }
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Eol::Crlf => "\r\n",
-            Eol::Lf => "\n",
-        }
-    }
-}
 
 pub const MMAP_THRESHOLD: u64 = 100 * 1024 * 1024;
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -106,51 +32,6 @@ pub fn load_cancelled_error() -> io::Error {
 
 pub fn is_load_cancelled(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Interrupted && error.to_string() == LOAD_CANCELLED_ERROR
-}
-
-// 外部変更検知用のスナップショット。ハンドルを保持しない文書は開いた時点で記録し、
-// ポーリングや保存時に現在値と比較する。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct FileStamp {
-    len: u64,
-    mtime: std::time::SystemTime,
-}
-
-impl FileStamp {
-    pub fn modified_at(self) -> Option<u64> {
-        self.mtime
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .map(|duration| duration.as_millis() as u64)
-    }
-}
-
-pub fn stamp(path: &Path) -> io::Result<FileStamp> {
-    stamp_of_metadata(std::fs::metadata(path)?)
-}
-
-fn stamp_of(file: &File) -> io::Result<FileStamp> {
-    stamp_of_metadata(file.metadata()?)
-}
-
-fn stamp_of_metadata(meta: std::fs::Metadata) -> io::Result<FileStamp> {
-    Ok(FileStamp {
-        len: meta.len(),
-        mtime: meta.modified()?,
-    })
-}
-
-pub fn modified_at(path: &Path) -> Option<u64> {
-    stamp(path).ok()?.modified_at()
-}
-
-pub fn modified_at_from_stamp_or_path(
-    stamp: Option<FileStamp>,
-    path: Option<&Path>,
-) -> Option<u64> {
-    stamp
-        .and_then(FileStamp::modified_at)
-        .or_else(|| path.and_then(modified_at))
 }
 
 pub struct Opened {

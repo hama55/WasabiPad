@@ -1,5 +1,5 @@
 use crate::document_types::OpenAs;
-use crate::fileio::FileStamp;
+use crate::encoding::FileStamp;
 use crate::protocol;
 use crate::ziptext::Entry;
 use std::fs::File;
