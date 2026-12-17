@@ -1,4 +1,6 @@
-use std::sync::{atomic::{AtomicU64, Ordering}, Mutex, MutexGuard};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, MutexGuard};
 use wasabipad_core::Doc;
 
 pub(crate) struct DocState(pub(crate) Doc);
@@ -46,6 +48,51 @@ pub(crate) fn with_doc<R>(state: &State<'_>, operation: impl FnOnce(&mut Doc) ->
     Ok(operation(&mut guard.0))
 }
 
+#[derive(Default)]
+pub(crate) struct AllowedDiffTargets(Mutex<HashMap<String, PathBuf>>);
+
+impl AllowedDiffTargets {
+    pub(crate) fn set(&self, owner: &str, path: PathBuf) {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.insert(owner.to_owned(), path);
+        }
+    }
+
+    pub(crate) fn get(&self, owner: &str) -> Option<PathBuf> {
+        self.0.lock().ok().and_then(|guard| guard.get(owner).cloned())
+    }
+
+    pub(crate) fn remove_for_owner(&self, owner: &str) {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.remove(owner);
+        }
+    }
+}
+
+type BinaryArchiveCacheEntry = (PathBuf, String, Arc<Vec<u8>>);
+
+#[derive(Default)]
+pub(crate) struct BinaryArchiveCache(Mutex<Option<BinaryArchiveCacheEntry>>);
+
+impl BinaryArchiveCache {
+    pub(crate) fn get(&self, archive: &Path, entry: &str) -> Option<Arc<Vec<u8>>> {
+        let guard = lock_recover(&self.0);
+        guard.as_ref().and_then(|(cached_archive, cached_entry, bytes)| {
+            (cached_archive == archive && cached_entry == entry).then(|| Arc::clone(bytes))
+        })
+    }
+
+    pub(crate) fn put(&self, archive: PathBuf, entry: String, bytes: Arc<Vec<u8>>) {
+        let mut guard = lock_recover(&self.0);
+        *guard = Some((archive, entry, bytes));
+    }
+
+    pub(crate) fn clear(&self) {
+        let mut guard = lock_recover(&self.0);
+        *guard = None;
+    }
+}
+
 pub(crate) fn release_window_stores(app: &tauri::AppHandle, label: &str) {
     use tauri::Manager;
     app.state::<crate::html_preview::HtmlPreviews>()
@@ -56,12 +103,10 @@ pub(crate) fn release_window_stores(app: &tauri::AppHandle, label: &str) {
         .remove_for_owner(label);
     app.state::<crate::office_preview::OfficeSessionStore>()
         .remove_for_owner(label);
-    app.state::<crate::commands::diff::AllowedDiffTargets>()
-        .remove_for_owner(label);
+    app.state::<AllowedDiffTargets>().remove_for_owner(label);
     crate::viewer::cleanup_for_owner(app, label);
     if crate::access::is_main_window_label(label) {
-        app.state::<crate::commands::binary::BinaryArchiveCache>()
-            .clear();
+        app.state::<BinaryArchiveCache>().clear();
         // 外部プレビューの一時生成物・子プロセス回収は RunEvent::Exit 側で実施し、
         // イベントループの同期ブロックと viewer-* 表示中生成物の先行削除を防ぐ。
     }
@@ -75,8 +120,7 @@ pub(crate) fn release_all_stores_on_exit(app: &tauri::AppHandle) {
     app.state::<crate::pdf_preview::PdfPreviews>().clear();
     app.state::<crate::office_preview::OfficeSessionStore>()
         .clear();
-    app.state::<crate::commands::binary::BinaryArchiveCache>()
-        .clear();
+    app.state::<BinaryArchiveCache>().clear();
     let _ = app
         .state::<crate::external_preview_runner::ExternalPreviewOperations>()
         .cleanup_all();

@@ -1,34 +1,9 @@
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager};
 
 use crate::access::{self, resolve_authorized_source_path};
-use crate::state::{self, DocState};
-
-type BinaryArchiveCacheEntry = (PathBuf, String, std::sync::Arc<Vec<u8>>);
-
-#[derive(Default)]
-pub(crate) struct BinaryArchiveCache(Mutex<Option<BinaryArchiveCacheEntry>>);
-
-impl BinaryArchiveCache {
-    fn get(&self, archive: &std::path::Path, entry: &str) -> Option<std::sync::Arc<Vec<u8>>> {
-        let guard = state::lock_recover(&self.0);
-        guard.as_ref().and_then(|(cached_archive, cached_entry, bytes)| {
-            (cached_archive == archive && cached_entry == entry).then(|| std::sync::Arc::clone(bytes))
-        })
-    }
-
-    fn put(&self, archive: PathBuf, entry: String, bytes: std::sync::Arc<Vec<u8>>) {
-        let mut guard = state::lock_recover(&self.0);
-        *guard = Some((archive, entry, bytes));
-    }
-
-    pub(crate) fn clear(&self) {
-        let mut guard = state::lock_recover(&self.0);
-        *guard = None;
-    }
-}
+use crate::state::{self, BinaryArchiveCache, DocState};
 
 fn load_authorized_archive_binary(
     app: &AppHandle,

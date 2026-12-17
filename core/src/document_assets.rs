@@ -515,12 +515,49 @@ fn read_utf8_file_limit(path: &Path, max_bytes: u64) -> io::Result<String> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "UTF-8ではありません"))
 }
 
-pub(crate) fn read_file_asset_with_cache(
+pub struct FileAssetReadPlan {
+    path: PathBuf,
+    source_file: Option<std::fs::File>,
+    path_open_as: Option<OpenAs>,
+}
+
+impl FileAssetReadPlan {
+    pub fn read_with_cache(self, cache: Option<&PreviewCache>) -> io::Result<Vec<u8>> {
+        let cache_allowed =
+            cache.is_some() && !is_pdf_classified_path(&self.path, self.path_open_as);
+        let cache_key = cache_allowed.then(|| preview_cache::file_key(&self.path));
+        let fingerprint = cache_allowed
+            .then(|| preview_cache::fingerprint(&self.path))
+            .flatten();
+        if let Some(bytes) =
+            preview_cache::load_cached(cache, cache_key.as_deref(), fingerprint.as_deref())
+        {
+            return Ok(bytes);
+        }
+        let mut file = match self.source_file {
+            Some(source_file) => source_file,
+            None => std::fs::File::open(&self.path)?,
+        };
+        file.seek(SeekFrom::Start(0))?;
+        let mut bytes = Vec::new();
+        file.take(FILE_ASSET_MAX_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > FILE_ASSET_MAX_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "画像サイズが大きすぎます",
+            ));
+        }
+        preview_cache::save_cached(cache, cache_key.as_deref(), fingerprint.as_deref(), &bytes);
+        Ok(bytes)
+    }
+}
+
+pub(crate) fn prepare_file_asset_read(
     target: &Target,
     open_as: Option<OpenAs>,
     path: &Path,
-    cache: Option<&PreviewCache>,
-) -> io::Result<Vec<u8>> {
+) -> io::Result<FileAssetReadPlan> {
     let Target::File {
         path: current,
         source_file,
@@ -541,32 +578,15 @@ pub(crate) fn read_file_asset_with_cache(
     let path_open_as = (target.display_path() == Some(path))
         .then_some(open_as)
         .flatten();
-    let cache_allowed = cache.is_some() && !is_pdf_classified_path(path, path_open_as);
-    let cache_key = cache_allowed.then(|| preview_cache::file_key(path));
-    let fingerprint = cache_allowed
-        .then(|| preview_cache::fingerprint(path))
-        .flatten();
-    if let Some(bytes) =
-        preview_cache::load_cached(cache, cache_key.as_deref(), fingerprint.as_deref())
-    {
-        return Ok(bytes);
-    }
-    let mut file = match source_file {
-        Some(source_file) => source_file.try_clone()?,
-        None => std::fs::File::open(path)?,
+    let cloned_source = match source_file {
+        Some(file) => Some(file.try_clone()?),
+        None => None,
     };
-    file.seek(SeekFrom::Start(0))?;
-    let mut bytes = Vec::new();
-    file.take(FILE_ASSET_MAX_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FILE_ASSET_MAX_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            "画像サイズが大きすぎます",
-        ));
-    }
-    preview_cache::save_cached(cache, cache_key.as_deref(), fingerprint.as_deref(), &bytes);
-    Ok(bytes)
+    Ok(FileAssetReadPlan {
+        path: path.to_path_buf(),
+        source_file: cloned_source,
+        path_open_as,
+    })
 }
 
 pub(crate) fn check_diagram_source(

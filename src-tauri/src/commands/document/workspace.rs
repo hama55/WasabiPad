@@ -137,7 +137,9 @@ pub(crate) async fn create_folder(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| doc.create_folder(&rel_dir, &name))?
+        let root = with_doc(&state, |doc| doc.prepare_create_folder_root())?
+            .map_err(|e| e.to_string())?;
+        wasabipad_core::create_folder_in_root(&root, &rel_dir, &name)
             .map_err(|e| e.to_string())
     })
     .await

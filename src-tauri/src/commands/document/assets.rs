@@ -193,7 +193,9 @@ pub(crate) async fn read_file_asset(
         let state = app.state::<Mutex<DocState>>();
         let path = PathBuf::from(path);
         let cache = access::validated_preview_cache_optional(cache_directory.as_deref())?;
-        with_doc(&state, |doc| doc.read_file_asset_with_cache(&path, cache.as_ref()))?
+        let plan = with_doc(&state, |doc| doc.prepare_file_asset_read(&path))?
+            .map_err(|error| error.to_string())?;
+        plan.read_with_cache(cache.as_ref())
             .map_err(|error| error.to_string())
     })
     .await

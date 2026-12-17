@@ -1,5 +1,4 @@
-import { join as joinPath } from "@tauri-apps/api/path";
-import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
+import { joinPath, writeClipboardText } from "../platform";
 import * as api from "../api";
 import { isArchiveEntryPath } from "../workspace/archive-path";
 import type { DocumentController } from "../document/document-controller";
@@ -7,11 +6,10 @@ import type { EditingSurfaceHost } from "../editor/editing-surface-host";
 import type { EditorPorts } from "../editor/editor";
 import {
   externalPreviewAdapterForPath,
-  externalPreviewOutputMode,
-  parseExternalPreviewArguments,
   previewSelectionForAdapter,
   type ExternalPreviewAdapter,
 } from "./external-preview-adapter-model";
+import { createExternalPreviewSession, type ManagedPreviewDocument } from "./external-preview-session";
 import { isArchiveFormat } from "../generated/Protocol";
 import type { InlinePreviewPorts } from "./inline-preview";
 import { MAX_TEXT_IN_RANGE_BYTES } from "../editor/line-cache";
@@ -30,7 +28,6 @@ import {
   type PreviewPlacement,
 } from "./preview-layout";
 import {
-  createExternalPreviewOutputLifecycle,
   createPreviewReplacementLifecycle,
 } from "./preview-replacement";
 import {
@@ -189,56 +186,46 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
   let privacyMode = false;
   let previewFullscreen = false;
   let previewFullscreenTabId: string | null = null;
-  const confirmedExistingPreviewHtmlPaths = new Set<string>();
   let previewPlacement = resolvePreviewPlacement(getSetting("previewOpenPlacement"), getSetting("previewLastPlacement"));
   let previewRightRatio = getSetting("previewRightRatio");
   let previewVerticalRatio = getSetting("previewVerticalRatio");
 
-  let previewDocument: (PreviewDocument & { externalAdapter?: ExternalPreviewAdapter; rangeReset?: boolean; binaryMemory?: boolean }) | null = null;
+  let previewDocument: ManagedPreviewDocument | null = null;
   const dynamicHtmlByTab = new Map<string, string | null>();
   let gitPreviewTarget: (GitPreviewTarget & { token: string }) | null = null;
   let gitSelectionGeneration = 0;
   let previewRequestGeneration = 0;
   const previewReplacementLifecycle = createPreviewReplacementLifecycle();
-  const externalPreviewOutputLifecycle = createExternalPreviewOutputLifecycle(cleanupExternalPreviewOutput);
-  let externalPreviewRequestId: string | null = null;
   let openingPreviewRequestGeneration: number | null = null;
-  let externalPreviewRefreshPending = false;
-  let displayedExternalPreviewSource: string | null = null;
-  let displayedExternalPreviewKind: api.ExternalPreviewSourceKind | null = null;
-  let externalPreviewSaving = false;
   let pendingPreviewClear: Promise<void> = Promise.resolve();
 
-  function cleanupExternalPreviewOutput(path: string | null) {
-    if (!path) return;
-    void api.externalPreviewCleanup(path).catch((error) => {
-      console.warn("外部プレビューの一時生成物を削除できませんでした", error);
-    });
-  }
+  const externalSession = createExternalPreviewSession({
+    getDoc: () => host.getDoc(),
+    getTabs: () => host.getTabs(),
+    getEditor: () => host.getEditor(),
+    getInlinePreview: () => host.getInlinePreview(),
+    getSidebar: () => host.getSidebar(),
+    confirmMessage: (title, message, okLabel) => host.confirmMessage(title, message, okLabel),
+    setExternalPreviewLog: (detail) => host.setExternalPreviewLog(detail),
+    notify: (text) => host.notify(text),
+    getPreviewDocument: () => previewDocument,
+    getRequestGeneration: () => previewRequestGeneration,
+    isReplacing: () => previewReplacementLifecycle.isReplacing(),
+    externalPreviewInputPath,
+  });
+  const externalPreviewOutputLifecycle = externalSession.outputLifecycle;
 
   function cancelPendingExternalPreviewRequest() {
-    const oldRequestId = externalPreviewRequestId;
-    externalPreviewRequestId = null;
-    if (!oldRequestId) return;
-    void api.externalPreviewCancel(oldRequestId).catch((error) => {
-      console.warn("外部プレビューの実行を取り消せませんでした", error);
-    });
+    externalSession.cancelPendingRequest();
   }
 
   function clearDisplayedExternalPreviewOutput() {
-    displayedExternalPreviewSource = null;
-    displayedExternalPreviewKind = null;
-    externalPreviewSaving = false;
-    host.getInlinePreview()?.setExternalOutputPath(null);
-    host.getInlinePreview()?.setExternalSaveState(null, false);
-    externalPreviewOutputLifecycle.replaceDisplayedOutput(null);
+    externalSession.clearDisplayedOutput();
   }
 
   function clearExternalPreviewOutput() {
-    cancelPendingExternalPreviewRequest();
     openingPreviewRequestGeneration = null;
-    host.getInlinePreview()?.setPreviewStatus(null);
-    clearDisplayedExternalPreviewOutput();
+    externalSession.clearOutput();
   }
 
   function invalidatePreviewRequest(clearSelection = true) {
@@ -291,6 +278,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     const doc = host.getDoc();
     ++gitSelectionGeneration;
     if (editor.resetPreviewRange() && previewDocument) previewDocument.rangeReset = true;
+    const externalPreviewRefreshPending = externalSession.isRefreshPending();
     if (previewReplacementLifecycle.isReplacing() || externalPreviewRefreshPending) {
       clearPreview(doc.current);
       host.runBackground("プレビューの表示待ちを取り消せませんでした", () => editor.cancelPendingTextViewerOpens());
@@ -438,15 +426,15 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     const restoreAfterDecline = () => {
       if (!isCurrentRequest()) return;
       previewDocument = previousPreviewDocument;
-      inlinePreview.setPreviewStatus(displayedExternalPreviewSource
-        ? { kind: "external", busy: false, message: displayedExternalPreviewSource }
+      const displayedSource = externalSession.getDisplayedSource();
+      inlinePreview.setPreviewStatus(displayedSource
+        ? { kind: "external", busy: false, message: displayedSource }
         : null);
-      inlinePreview.setExternalSaveState(displayedExternalPreviewKind, externalPreviewSaving);
+      inlinePreview.setExternalSaveState(externalSession.getDisplayedKind(), externalSession.isSaving());
       if (!previousPreviewDocument) clearPreview(session);
     };
     host.runBackground(errorTitle, async () => {
       const started = performance.now();
-      let requestId: string | null = null;
       let generatedOutputPath: string | null = null;
       let resolvedExternalKind: api.ExternalPreviewSourceKind = "temporary";
       let displayAttemptFailed = false;
@@ -459,121 +447,20 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
         let resolvedFormat = format;
         let effectiveExtension = session.effectiveExtension;
         if (externalAdapter) {
-          const inputPath = externalPreviewInputPath(session);
-          if (!inputPath) throw new Error("外部プレビューは保存済みの通常ファイルだけに対応しています");
-          const parsedArgs = parseExternalPreviewArguments(externalAdapter.args);
-          const resolved = keepCurrentUntilOpened
-            ? null
-            : await api.externalPreviewResolve({
-              adapterId: externalAdapter.id,
-              inputPath,
-              executable: externalAdapter.command,
-              args: parsedArgs,
-              outputFormat: externalAdapter.outputFormat,
-              outputMode: externalPreviewOutputMode(externalAdapter),
-            });
-          if (!isCurrentRequest()) return;
-          if (resolved) {
-            resolvedExternalKind = resolved.kind;
-            if (resolved.kind === "sibling" && externalAdapter.outputFormat === "html") {
-              const existingKey = resolved.outputPath.replaceAll("/", "\\").toLowerCase();
-              if (!confirmedExistingPreviewHtmlPaths.has(existingKey)) {
-                const approved = await host.confirmMessage(
-                  "既存の外部HTMLプレビューの表示確認",
-                  "同じフォルダにある既存のHTMLファイルを外部プレビューとして表示します。このHTML内のスクリプトが実行されます。信頼できるファイルの場合だけ続行してください。\n\n"
-                    + "ファイル: " + resolved.outputPath,
-                  "信頼して表示",
-                );
-                if (!approved || !isCurrentRequest()) {
-                  restoreAfterDecline();
-                  return;
-                }
-                confirmedExistingPreviewHtmlPaths.add(existingKey);
-              }
-            }
-            generatedOutputPath = resolved.outputPath;
-            const navigateSource = await editor.createExternalSourceNavigator(() =>
-              document.ownerTabId === (host.getTabs()?.state.activeId ?? null)
-              && document.path === documentPathOf(host.getDoc().current));
-            if (!isCurrentRequest()) return;
-            inlinePreview.setExternalSourceNavigator(generatedOutputPath, navigateSource);
-          } else {
-            resolvedExternalKind = "temporary";
-            if (!getSetting("trustedExternalPreviewAdapterIds").includes(externalAdapter.id)) {
-              inlinePreview.setPreviewStatus({ kind: "external", message: "実行確認待ち…", busy: true });
-              const isSelectedAdapterCurrent = () => {
-                const classificationPath = classificationPathOf(session);
-                const selectedAdapter = externalPreviewAdapterForPath(
-                  classificationPath,
-                  getSetting("externalPreviewAdapters"),
-                  getSetting("externalPreviewAdapterSelections"),
-                );
-                return selectedAdapter !== null
-                  && selectedAdapter.id === externalAdapter.id
-                  && selectedAdapter.command === externalAdapter.command
-                  && selectedAdapter.args === externalAdapter.args
-                  && previewSelectionForAdapter(
-                    selectedAdapter,
-                    viewerFormatForAutomaticPreview(classificationPath) !== null,
-                  ) === "external";
-              };
-              const approved = await host.confirmMessage(
-                "外部プレビューの実行確認",
-                "実行を許可すると、実行ファイルまたは引数を編集するまで確認を省略します。信頼できる場合だけ続行してください。\n\n"
-                  + "実行ファイル: " + externalAdapter.command + "\n引数: " + externalAdapter.args,
-                "信頼して実行",
-              );
-              if (!approved || !isCurrentRequest() || !isSelectedAdapterCurrent()) {
-                restoreAfterDecline();
-                return;
-              }
-              setSetting("trustedExternalPreviewAdapterIds", [
-                ...getSetting("trustedExternalPreviewAdapterIds"),
-                externalAdapter.id,
-              ]);
-              await flushSettings();
-              if (!isCurrentRequest() || !isSelectedAdapterCurrent()) {
-                restoreAfterDecline();
-                return;
-              }
-            }
-            inlinePreview.setPreviewStatus({
-              kind: "external",
-              message: externalPreviewOutputLifecycle.displayedOutputPath() ? "更新中…" : "変換中…",
-              busy: true,
-            });
-            requestId = window.crypto.randomUUID();
-            externalPreviewRequestId = requestId;
-            const navigateSource = await editor.createExternalSourceNavigator(() =>
-              document.ownerTabId === (host.getTabs()?.state.activeId ?? null)
-              && document.path === documentPathOf(host.getDoc().current));
-            if (!isCurrentRequest()) return;
-            generatedOutputPath = await api.externalPreviewGenerate(
-              {
-                adapterId: externalAdapter.id,
-                inputPath,
-                executable: externalAdapter.command,
-                args: parsedArgs,
-                outputFormat: externalAdapter.outputFormat,
-                outputMode: externalPreviewOutputMode(externalAdapter),
-                requestId,
-                workRoot: getSetting("externalPreviewTemporaryDirectory"),
-              },
-              externalPreviewOutputLifecycle.displayedOutputPath(),
-            );
-            if (externalPreviewRequestId === requestId) externalPreviewRequestId = null;
-            if (!isCurrentRequest()) {
-              externalPreviewOutputLifecycle.discardGeneratedOutput(
-                generatedOutputPath,
-                inlinePreview.mayReferenceExternalOutputPath(generatedOutputPath),
-              );
-              return;
-            }
-            inlinePreview.setExternalSourceNavigator(generatedOutputPath, navigateSource);
+          const prepared = await externalSession.prepareExternalOutput({
+            session,
+            document,
+            externalAdapter,
+            keepCurrentUntilOpened,
+            isCurrentRequest,
+            restoreAfterDecline,
+          });
+          if (prepared.status !== "ready" || !prepared.outputPath || !prepared.sourceKind || !prepared.resolvedFormat) {
+            return;
           }
-          host.setExternalPreviewLog(null);
-          inlinePreview.setPreviewStatus({ message: "読み込み中…", busy: true });
-          resolvedFormat = externalAdapter.outputFormat === "svg" ? "image" : "html";
+          generatedOutputPath = prepared.outputPath;
+          resolvedExternalKind = prepared.sourceKind;
+          resolvedFormat = prepared.resolvedFormat;
           effectiveExtension = null;
         }
         if (format === "sqlite") {
@@ -662,7 +549,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
             );
             return;
           }
-          displayedExternalPreviewKind = resolvedExternalKind;
+          externalSession.setDisplayedKind(resolvedExternalKind);
           inlinePreview.setExternalOutputPath(generatedOutputPath);
           inlinePreview.setExternalSaveState(resolvedExternalKind, false);
         } else {
@@ -673,16 +560,17 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
           previewCollapsed = true;
           host.updatePreviewVisibility();
         }
-        displayedExternalPreviewSource = generatedOutputPath && resolvedExternalKind === "sibling"
+        const nextDisplayedSource = generatedOutputPath && resolvedExternalKind === "sibling"
           ? `同じフォルダの ${basename(generatedOutputPath)} を表示中` : null;
-        inlinePreview.setPreviewStatus(displayedExternalPreviewSource
-          ? { kind: "external", busy: false, message: displayedExternalPreviewSource }
+        externalSession.setDisplayedSource(nextDisplayedSource);
+        inlinePreview.setPreviewStatus(nextDisplayedSource
+          ? { kind: "external", busy: false, message: nextDisplayedSource }
           : null);
         editingStatusbar.setPreviewFormat(resolvedFormat);
         inlinePreview.syncCsvEditState();
         if (fragment !== null && resolvedFormat === "markdown") inlinePreview.setMarkdownFragment(fragment);
       } catch (error) {
-        if (requestId && externalPreviewRequestId === requestId) cancelPendingExternalPreviewRequest();
+        if (externalSession.getRequestId()) cancelPendingExternalPreviewRequest();
         if (generatedOutputPath) {
           if (displayAttemptFailed && resolvedExternalKind === "temporary"
             && generatedOutputPath !== externalPreviewOutputLifecycle.displayedOutputPath()) {
@@ -704,7 +592,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
         if (isCurrentRequest()) inlinePreview.setPendingExternalOutputPath(externalPreviewOutputLifecycle.displayedOutputPath());
         previewReplacementLifecycle.finish(requestGeneration);
         if (openingPreviewRequestGeneration === requestGeneration) openingPreviewRequestGeneration = null;
-        if (requestId && externalPreviewRequestId === requestId) externalPreviewRequestId = null;
+        externalSession.clearRequestIdIfMatches(externalSession.getRequestId());
       }
     }, async (error) => {
       if (!isCurrentRequest()) return;
@@ -722,7 +610,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       host.setExternalPreviewLog(detail);
       inlinePreview.setPreviewStatus({
         kind: "external",
-        message: [displayedExternalPreviewSource,
+        message: [externalSession.getDisplayedSource(),
           "変換失敗: " + detail + "\n「更新」から再試行できます。ログは上部の「実行ログ」から確認できます。"]
           .filter(Boolean).join("\n"),
         busy: false,
@@ -881,88 +769,18 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
   }
 
   async function saveCurrentExternalPreview() {
-    if (externalPreviewSaving || previewReplacementLifecycle.isReplacing() || externalPreviewRefreshPending) return;
-    const opened = previewDocument;
-    const adapter = opened?.externalAdapter;
-    const outputPath = externalPreviewOutputLifecycle.displayedOutputPath();
-    const doc = host.getDoc();
-    const tabs = host.getTabs()!;
-    const inlinePreview = host.getInlinePreview();
-    const inputPath = externalPreviewInputPath(doc.current);
-    if (!opened || !adapter || !outputPath || !inputPath
-      || displayedExternalPreviewKind !== "temporary"
-      || !isCurrentPreviewDocument(opened, tabs.state.activeId, documentPathOf(doc.current))) return;
-
-    const saveGeneration = previewRequestGeneration;
-    const isSameSaveTarget = () => saveGeneration === previewRequestGeneration
-      && previewDocument === opened
-      && displayedExternalPreviewKind === "temporary"
-      && externalPreviewOutputLifecycle.displayedOutputPath() === outputPath
-      && externalPreviewInputPath(doc.current) === inputPath;
-
-    externalPreviewSaving = true;
-    inlinePreview.setExternalSaveState("temporary", true);
-    try {
-      let outcome = await api.externalPreviewSave(inputPath, outputPath, adapter.outputFormat, false);
-      if (!isSameSaveTarget()) return;
-      if (outcome.kind === "overwriterequired") {
-        const approved = await host.confirmMessage(
-          "保存済み外部プレビューの上書き確認",
-          "すでに保存済み外部プレビューが存在します。上書き保存しますか？\n\n保存先: " + outcome.directory_path,
-          "上書き保存",
-        );
-        if (!approved || !isSameSaveTarget()) return;
-        outcome = await api.externalPreviewSave(inputPath, outputPath, adapter.outputFormat, true);
-        if (!isSameSaveTarget()) return;
-      }
-      if (outcome.kind === "saved") {
-        displayedExternalPreviewKind = "saved";
-        externalPreviewOutputLifecycle.adoptSavedOutputPath(outcome.output_path);
-        inlinePreview.promoteSavedExternalOutputPath(outputPath, outcome.output_path);
-        if (doc.current.folderRoot) void host.getSidebar()?.refreshFolderEntries();
-        host.notify("外部プレビューを保存しました");
-      }
-    } finally {
-      externalPreviewSaving = false;
-      if (saveGeneration === previewRequestGeneration && previewDocument === opened) {
-        inlinePreview.setExternalSaveState(displayedExternalPreviewKind, false);
-      }
-    }
+    return externalSession.saveCurrentExternalPreview();
   }
 
   async function refreshExternalPreview() {
-    if (previewReplacementLifecycle.isReplacing() || externalPreviewRefreshPending) return;
-    const opened = previewDocument;
-    const adapter = opened?.externalAdapter;
-    const doc = host.getDoc();
-    const tabs = host.getTabs()!;
-    if (!opened || !adapter
-      || !isCurrentPreviewDocument(opened, tabs.state.activeId, documentPathOf(doc.current))) return;
-
-    const refreshGeneration = previewRequestGeneration;
-    externalPreviewRefreshPending = true;
-    try {
-      if (doc.current.dirty) {
-        const save = await host.confirmMessage(
-          "外部プレビューを更新",
-          "未保存の編集を保存してからプレビューを更新しますか？",
-          "保存して更新",
-        );
-        if (!save || previewDocument !== opened || refreshGeneration !== previewRequestGeneration) return;
-        if (!await doc.save() || doc.current.dirty) return;
-      }
-
-      if (refreshGeneration !== previewRequestGeneration || previewDocument !== opened
-        || !isCurrentPreviewDocument(opened, tabs.state.activeId, documentPathOf(doc.current))) return;
-      openPreviewFormat(doc.current, documentPathOf(doc.current), opened.format, null, {
+    return externalSession.refreshExternalPreview((session, path, format, adapter) => {
+      openPreviewFormat(session, path, format, null, {
         keepPreviewRange: true,
         keepCurrentUntilOpened: true,
         errorTitle: "外部プレビューを更新できませんでした",
         externalAdapter: adapter,
       });
-    } finally {
-      externalPreviewRefreshPending = false;
-    }
+    });
   }
 
   const inlinePreviewPorts: InlinePreviewPorts = {

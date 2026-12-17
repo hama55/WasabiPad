@@ -1,6 +1,11 @@
 // This file was generated from shared/protocol.json by scripts/sync-protocol.mjs.
 export const ARCHIVE_ENTRY_SEPARATOR = "::" as const;
 export const PASSWORD_ERROR_MARKER = "7z-password" as const;
+export const ERROR_CODES = {
+  "documentNotFound": "document_not_found",
+  "documentOpenCancelled": "document_open_cancelled",
+  "externalMergeRetry": "external_merge_retry"
+} as const;
 export const ARCHIVE_FORMATS = ["zip","7z","xls"] as const;
 export const OFFICE_EXTENSIONS = ["docx","docm","xlsx","xlsm","pptx","pptm"] as const;
 export const VIDEO_EXTENSIONS = ["mov","mp4"] as const;

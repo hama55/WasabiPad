@@ -4,7 +4,7 @@ import type { ViewerFormat } from "../api";
 import { InlinePreview, INLINE_PREVIEW_MESSAGES } from "./inline-preview";
 import { createExternalPreviewOutputLifecycle } from "./preview-replacement";
 import { resolveAssetPath } from "../viewer/viewer-assets";
-import { LiveViewers } from "../shared/live-viewers";
+import { LiveViewers } from "./live-viewers";
 
 const { setInlinePreviewFocusMock } = vi.hoisted(() => ({
   setInlinePreviewFocusMock: vi.fn(async () => undefined),

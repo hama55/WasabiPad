@@ -14,10 +14,14 @@ import {
   isSameOrDescendantDocumentPath,
   joinWindowsRoot,
   movedRelativePath,
+  parentRelPath,
   relativePathFromRoot,
   type PathRebase,
 } from "../shared/path";
-import { isArchiveEntryPath } from "./archive-path";
+import { isArchiveEntryPath } from "../shared/archive-path";
+import { createFolderTransfer, nextDuplicateName } from "./folder-transfer";
+import { createFolderHistoryReplay } from "./folder-history-replay";
+export { nextDuplicateName };
 import { createRegisteredCommandMenu, type RegisteredCommandMenuPorts } from "../settings/registered-command-menu";
 import { MENU_ICON } from "../shared/menu-icons";
 import { MENU_LABELS } from "../shared/menu-labels";
@@ -30,43 +34,6 @@ import type { FileTreeDropRequest, FileTreeDropResult } from "./file-tree-drop";
 import { getSetting } from "../settings/settings";
 import { isStandardPreviewEnabled } from "../viewer/viewer-formats";
 export { isImagePath } from "../viewer/image-formats";
-
-type PasteConflictAction = "rename" | "replace" | "skip" | "cancel";
-
-type FileEntryRef = Pick<ContextTarget, "relPath">;
-
-function isPasteConflictAction(value: string | undefined): value is PasteConflictAction {
-  return value === "rename" || value === "replace" || value === "skip" || value === "cancel";
-}
-
-function isAlreadyExistsError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /already\s*exists|alreadyexists|同名/i.test(message);
-}
-
-function splitFileName(fileName: string): { stem: string; extension: string } {
-  const extensionIndex = fileName.lastIndexOf(".");
-  const hasExtension = extensionIndex > 0;
-  return {
-    stem: hasExtension ? fileName.slice(0, extensionIndex) : fileName,
-    extension: hasExtension ? fileName.slice(extensionIndex) : "",
-  };
-}
-
-export function nextDuplicateName(originalName: string, existingNames: ReadonlySet<string>): string {
-  const { stem, extension } = splitFileName(originalName);
-  const match = /^(.+)_(\d+)$/.exec(stem);
-  const parsed = match ? Number(match[2]) : NaN;
-  const hasNumericSuffix = match !== null && Number.isSafeInteger(parsed);
-  const base = hasNumericSuffix ? match[1] : stem;
-  let index = hasNumericSuffix ? parsed + 1 : 1;
-  let candidate = `${base}_${index}${extension}`;
-  while (existingNames.has(candidate.toLocaleLowerCase("en-US"))) {
-    index += 1;
-    candidate = `${base}_${index}${extension}`;
-  }
-  return candidate;
-}
 
 function isRealFileTarget(item: ContextTarget): boolean {
   return !!item.relPath && !item.isDir && !isArchiveEntryPath(item.relPath);
@@ -141,12 +108,65 @@ export class FolderActions {
   private operationRoot: string | null | undefined;
   private operationGeneration = 0;
   private creatingNote = false;
+  private readonly transfer: ReturnType<typeof createFolderTransfer>;
+  private readonly historyReplay: ReturnType<typeof createFolderHistoryReplay>;
 
   constructor(
     private doc: FolderDocumentPort,
     private ports: FolderActionsPorts,
     private services: FolderActionsServices,
-  ) {}
+  ) {
+    this.transfer = createFolderTransfer({
+      getRoot: () => this.root,
+      syncOperationRoot: (clearForeign) => this.syncOperationRoot(clearForeign),
+      nextOperationGeneration: () => ++this.operationGeneration,
+      getClipboard: () => this.clipboard,
+      clearClipboard: () => { this.clipboard = null; },
+      onClipboardChange: () => this.services.onClipboardChange?.(),
+      getDocCurrent: () => this.doc.current,
+      applyMoved: (info, selectedRelPath) => this.doc.applyMoved(info, selectedRelPath),
+      onRebasePath: (rebase) => this.services.onRebasePath?.(rebase),
+      promptFields: this.services.promptFields,
+      api: this.services.api,
+      refreshFolderEntries: () => this.ports.sidebar.refreshFolderEntries(),
+      selectByRelPath: (relPath) => this.ports.sidebar.selectByRelPath(relPath),
+      selectTreeEntries: (relPaths) => this.selectTreeEntries(relPaths),
+      toAbsolute: (relPath) => this.toAbsolute(relPath),
+      pathContains: (candidate, target) => this.pathContains(candidate, target),
+      isSameOperationContext: (expectedRoot, expectedSession, expectedSelected, opGen) =>
+        this.isSameOperationContext(expectedRoot, expectedSession, expectedSelected, opGen),
+      reloadSelectedEntry: (selectedRelPath, affectedRelPath, expectedRoot, opGen) =>
+        this.reloadSelectedEntry(selectedRelPath, affectedRelPath, expectedRoot, opGen),
+      recordOperations: (operations, drop) => this.recordOperations(operations, drop),
+      reportError: (title, error) => this.reportError(title, error),
+    });
+    this.historyReplay = createFolderHistoryReplay({
+      history: this.history,
+      getRoot: () => this.root,
+      isReplaying: () => this.replayingHistory,
+      setReplaying: (value) => { this.replayingHistory = value; },
+      nextOperationGeneration: () => ++this.operationGeneration,
+      getDocCurrent: () => this.doc.current,
+      setSelectedRelPath: (relPath) => this.doc.setSelectedRelPath(relPath),
+      applyDocInfo: (info) => this.doc.applyDocInfo(info),
+      applyMoved: (info, selectedRelPath) => this.doc.applyMoved(info, selectedRelPath),
+      markDeleted: () => this.doc.markDeleted(),
+      api: this.services.api,
+      refreshFolderEntries: () => this.ports.sidebar.refreshFolderEntries(),
+      selectByRelPath: (relPath) => this.ports.sidebar.selectByRelPath(relPath),
+      selectTreeEntries: (relPaths) => this.selectTreeEntries(relPaths),
+      isSameRootSession: (expectedRoot, expectedSession) =>
+        this.isSameRootSession(expectedRoot, expectedSession),
+      isSameOperationContext: (expectedRoot, expectedSession, expectedSelected, opGen) =>
+        this.isSameOperationContext(expectedRoot, expectedSession, expectedSelected, opGen),
+      pathContains: (candidate, target) => this.pathContains(candidate, target),
+      reloadSelectedEntry: (selectedRelPath, affectedRelPath, expectedRoot, opGen) =>
+        this.reloadSelectedEntry(selectedRelPath, affectedRelPath, expectedRoot, opGen),
+      rebaseTabs: (oldRelPath, newRelPath) => this.rebaseTabs(oldRelPath, newRelPath),
+      renameEntryForHistory: (relPath, newName, expectedRoot, opGen) =>
+        this.renameEntryForHistory(relPath, newName, expectedRoot, opGen),
+    });
+  }
 
   private get root(): string | null {
     return this.doc.current.folderRoot;
@@ -518,104 +538,7 @@ export class FolderActions {
   }
 
   private async paste(target: ContextTarget | null) {
-    this.syncOperationRoot();
-    const root = this.root;
-    if (!root || !this.clipboard || (target && !target.isDir)) return;
-    const opGen = ++this.operationGeneration;
-    const clipboard = this.clipboard;
-    const targetRelDir = target?.relPath ?? "";
-    const result = await this.pasteEntries(clipboard.mode, clipboard.entries, targetRelDir, root, opGen);
-    if (!sameWindowsPath(this.root, root)) return;
-    this.recordOperations(result.operations);
-    if (clipboard.mode === "cut" && result.completedSources.size) {
-      clipboard.entries = clipboard.entries.filter((entry) => !result.completedSources.has(entry.relPath));
-      if (!clipboard.entries.length) this.clipboard = null;
-      this.services.onClipboardChange?.();
-    }
-    await this.ports.sidebar.refreshFolderEntries();
-  }
-
-  private async pasteEntries(
-    mode: "copy" | "cut",
-    entries: FileEntryRef[],
-    targetRelDir: string,
-    expectedRoot: string,
-    opGen: number,
-  ): Promise<{
-    operations: FileOperation[];
-    completedSources: Set<string>;
-  }> {
-    let applyToAll = false;
-    let conflictAction: PasteConflictAction | null = null;
-    const completedSources = new Set<string>();
-    const operations: FileOperation[] = [];
-    for (const entry of entries) {
-      if (!sameWindowsPath(this.root, expectedRoot)) break;
-      try {
-        const operation = await this.performPaste(mode, entry, targetRelDir, expectedRoot, opGen);
-        if (!sameWindowsPath(this.root, expectedRoot)) break;
-        operations.push(operation);
-        completedSources.add(entry.relPath);
-      } catch (error) {
-        if (!sameWindowsPath(this.root, expectedRoot)) break;
-        if (!isAlreadyExistsError(error)) {
-          await this.reportError("貼り付けできませんでした", error);
-          continue;
-        }
-        let action: PasteConflictAction | null = applyToAll ? conflictAction : null;
-        if (!action) {
-          const choice = await this.services.promptFields("同名項目の処理", [
-            {
-              label: "処理",
-              value: "rename",
-              options: [
-                { label: "自動で名前を変更", value: "rename" },
-                { label: "置き換える", value: "replace" },
-                { label: "スキップ", value: "skip" },
-                { label: "キャンセル", value: "cancel" },
-              ],
-            },
-            {
-              label: "適用範囲",
-              value: "one",
-              options: [
-                { label: "この項目だけ", value: "one" },
-                { label: "以後すべて", value: "all" },
-              ],
-            },
-          ]);
-          if (!sameWindowsPath(this.root, expectedRoot)) break;
-          action = isPasteConflictAction(choice?.[0]) ? choice[0] : "cancel";
-          applyToAll = choice?.[1] === "all";
-          conflictAction = action;
-        }
-        if (action === "cancel") break;
-        if (action === "skip") continue;
-        try {
-          const name = action === "rename"
-            ? await this.nextAvailableName(entry.relPath, targetRelDir)
-            : basename(entry.relPath);
-          if (!sameWindowsPath(this.root, expectedRoot)) break;
-          const operation = await this.performPaste(
-            mode,
-            entry,
-            targetRelDir,
-            expectedRoot,
-            opGen,
-            name,
-            action === "replace",
-          );
-          if (!sameWindowsPath(this.root, expectedRoot)) break;
-          operations.push(operation);
-          completedSources.add(entry.relPath);
-        } catch (retryError) {
-          if (sameWindowsPath(this.root, expectedRoot)) {
-            await this.reportError("貼り付けできませんでした", retryError);
-          }
-        }
-      }
-    }
-    return { operations, completedSources };
+    return this.transfer.paste(target);
   }
 
   private recordOperations(operations: FileOperation[], drop = false) {
@@ -625,110 +548,13 @@ export class FolderActions {
   }
 
   async dropEntries(request: FileTreeDropRequest): Promise<FileTreeDropResult> {
-    this.syncOperationRoot();
-    const root = this.root;
-    if (!root) return { undoable: false };
-    const opGen = ++this.operationGeneration;
-    const entries = request.sourceRelPaths.map((relPath) => ({ relPath }));
-    const result = await this.pasteEntries(
-      request.mode === "copy" ? "copy" : "cut",
-      entries,
-      request.targetRelDir,
-      root,
-      opGen,
-    );
-    if (!sameWindowsPath(this.root, root)) return { undoable: false };
-    this.recordOperations(result.operations, true);
-    const sessionAfterPaste = this.doc.current;
-    const selectedAfterPaste = this.doc.current.selectedRelPath;
-    await this.ports.sidebar.refreshFolderEntries();
-    if (!this.isSameOperationContext(root, sessionAfterPaste, selectedAfterPaste, opGen)) {
-      return { undoable: result.operations.length > 0 };
-    }
-    const selectedRelPath = [...result.operations]
-      .reverse()
-      .find((operation): operation is Extract<FileOperation, { kind: "copy" | "move" }> =>
-        operation.kind === "copy" || operation.kind === "move")?.targetRelPath ?? "";
-    if (selectedRelPath) await this.ports.sidebar.selectByRelPath(selectedRelPath);
-    return { undoable: result.operations.length > 0 };
+    return this.transfer.dropEntries(request);
   }
 
   async undoLastDrop(): Promise<boolean> {
     if (this.replayingHistory || !this.history.lastDropUndo()) return false;
     await this.undoFileOperation();
     return true;
-  }
-
-  private async performPaste(
-    mode: "copy" | "cut",
-    entry: FileEntryRef,
-    targetRelDir: string,
-    expectedRoot: string,
-    opGen: number,
-    targetName?: string,
-    overwrite = false,
-  ): Promise<FileOperation> {
-    const name = targetName ?? basename(entry.relPath);
-    const targetRelPath = targetRelDir ? `${targetRelDir}/${name}` : name;
-    const sessionBefore = this.doc.current;
-    const selectedBefore = this.doc.current.selectedRelPath;
-    let info: api.DocInfo;
-    if (targetName) {
-      if (mode === "copy") {
-        info = await this.services.api.copyEntryAs(entry.relPath, targetRelDir, targetName, overwrite);
-      } else {
-        info = await this.services.api.moveEntryAs(entry.relPath, targetRelDir, targetName, overwrite);
-      }
-    } else if (mode === "copy") {
-      info = await this.services.api.copyEntry(entry.relPath, targetRelDir);
-    } else {
-      info = await this.services.api.moveEntry(entry.relPath, targetRelDir);
-    }
-    if (!sameWindowsPath(this.root, expectedRoot)) {
-      return {
-        kind: mode === "cut" ? "move" : "copy",
-        sourceRelPath: entry.relPath,
-        targetRelPath,
-        targetRelDir,
-        targetName: name,
-        overwrite,
-      };
-    }
-    if (mode === "cut") {
-      const selectedAfter = movedRelativePath(selectedBefore, entry.relPath, targetRelDir, name);
-      if (this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) {
-        this.doc.applyMoved(info, selectedAfter);
-      }
-      const root = this.root;
-      if (root) {
-        this.services.onRebasePath?.({
-          oldAbsolute: this.toAbsolute(entry.relPath),
-          newAbsolute: this.toAbsolute(targetRelPath),
-          oldRelPath: entry.relPath,
-          newRelPath: targetRelPath,
-        });
-      }
-    }
-    const reloadSession = this.doc.current;
-    const reloadSelected = this.doc.current.selectedRelPath;
-    if (
-      overwrite
-      && this.pathContains(selectedBefore, targetRelPath)
-      && this.isSameOperationContext(expectedRoot, reloadSession, reloadSelected, opGen)
-    ) {
-      const selectedAfter = mode === "cut"
-        ? movedRelativePath(selectedBefore, entry.relPath, targetRelDir, name)
-        : selectedBefore;
-      await this.reloadSelectedEntry(selectedAfter, targetRelPath, expectedRoot, opGen);
-    }
-    return {
-      kind: mode === "cut" ? "move" : "copy",
-      sourceRelPath: entry.relPath,
-      targetRelPath,
-      targetRelDir,
-      targetName: name,
-      overwrite,
-    };
   }
 
   private async selectTreeEntries(relPaths: readonly string[]): Promise<void> {
@@ -741,293 +567,15 @@ export class FolderActions {
   }
 
   private async duplicateEntries(entries: ContextTarget[]) {
-    this.syncOperationRoot();
-    const root = this.root;
-    if (!root) return;
-    const files: ContextTarget[] = [];
-    const seen = new Set<string>();
-    for (const entry of entries) {
-      if (!isRealFileTarget(entry)) continue;
-      const comparable = comparableDocumentPath(entry.relPath);
-      if (seen.has(comparable)) continue;
-      seen.add(comparable);
-      files.push(entry);
-    }
-    if (!files.length) return;
-    const opGen = ++this.operationGeneration;
-    const dirNames = new Map<string, Set<string>>();
-    const operations: FileOperation[] = [];
-    const createdRelPaths: string[] = [];
-    for (const entry of files) {
-      if (!sameWindowsPath(this.root, root)) return;
-      const targetRelDir = parentRelPath(entry.relPath);
-      const dirKey = comparableDocumentPath(targetRelDir);
-      let names = dirNames.get(dirKey);
-      if (!names) {
-        try {
-          const folderEntries = await this.services.api.listFolderEntries(targetRelDir);
-          names = new Set(folderEntries.map((item) => item.name.toLocaleLowerCase("en-US")));
-          dirNames.set(dirKey, names);
-        } catch (error) {
-          if (sameWindowsPath(this.root, root)) await this.reportError("複製できませんでした", error);
-          continue;
-        }
-      }
-      if (!sameWindowsPath(this.root, root)) return;
-      const originalName = basename(entry.relPath);
-      for (let attempt = 0; attempt < 1000; attempt++) {
-        const targetName = nextDuplicateName(originalName, names);
-        names.add(targetName.toLocaleLowerCase("en-US"));
-        try {
-          await this.services.api.copyEntryAs(entry.relPath, targetRelDir, targetName, false);
-          if (!sameWindowsPath(this.root, root)) return;
-          const targetRelPath = targetRelDir ? `${targetRelDir}/${targetName}` : targetName;
-          operations.push({
-            kind: "copy",
-            sourceRelPath: entry.relPath,
-            targetRelPath,
-            targetRelDir,
-            targetName,
-            overwrite: false,
-          });
-          createdRelPaths.push(targetRelPath);
-          break;
-        } catch (error) {
-          if (isAlreadyExistsError(error)) continue;
-          if (sameWindowsPath(this.root, root)) await this.reportError("複製できませんでした", error);
-          break;
-        }
-      }
-    }
-    if (!operations.length || !sameWindowsPath(this.root, root)) return;
-    this.recordOperations(operations);
-    const sessionAfter = this.doc.current;
-    const selectedAfter = this.doc.current.selectedRelPath;
-    await this.ports.sidebar.refreshFolderEntries();
-    if (!this.isSameOperationContext(root, sessionAfter, selectedAfter, opGen)) return;
-    await this.selectTreeEntries(createdRelPaths);
-  }
-
-  private async nextAvailableName(sourceRelPath: string, targetRelDir: string): Promise<string> {
-    const entries = await this.services.api.listFolderEntries(targetRelDir);
-    const names = new Set(entries.map((entry) => entry.name.toLocaleLowerCase("en-US")));
-    const { stem, extension } = splitFileName(basename(sourceRelPath));
-    let index = 1;
-    let candidate = `${stem} (${index})${extension}`;
-    while (names.has(candidate.toLocaleLowerCase("en-US"))) {
-      index += 1;
-      candidate = `${stem} (${index})${extension}`;
-    }
-    return candidate;
+    return this.transfer.duplicateEntries(entries);
   }
 
   private async undoFileOperation() {
-    if (this.replayingHistory) return;
-    const root = this.root;
-    if (!root) return;
-    const operations = this.history.takeUndo();
-    if (!operations) return;
-    const opGen = ++this.operationGeneration;
-    this.replayingHistory = true;
-    try {
-      for (const operation of [...operations].reverse()) {
-        if (!sameWindowsPath(this.root, root)) return;
-        await this.replayOperation(operation, "undo", root, opGen);
-      }
-      if (!sameWindowsPath(this.root, root)) return;
-      this.history.completeUndo(operations);
-    } catch (error) {
-      if (sameWindowsPath(this.root, root)) this.history.restoreUndo(operations);
-      throw error;
-    } finally {
-      this.replayingHistory = false;
-    }
-    if (!sameWindowsPath(this.root, root)) return;
-    const sessionAfterReplay = this.doc.current;
-    const selectedAfterReplay = this.doc.current.selectedRelPath;
-    await this.ports.sidebar.refreshFolderEntries();
-    if (!this.isSameOperationContext(root, sessionAfterReplay, selectedAfterReplay, opGen)) return;
-    const restored = [...operations]
-      .reverse()
-      .find((operation): operation is Extract<FileOperation, { kind: "delete" }> =>
-        operation.kind === "delete" && !!operation.restoreRelPath)?.restoreRelPath;
-    if (restored) await this.ports.sidebar.selectByRelPath(restored);
+    return this.historyReplay.undoFileOperation();
   }
 
   private async redoFileOperation() {
-    if (this.replayingHistory) return;
-    const root = this.root;
-    if (!root) return;
-    const operations = this.history.takeRedo();
-    if (!operations) return;
-    const opGen = ++this.operationGeneration;
-    this.replayingHistory = true;
-    try {
-      for (const operation of operations) {
-        if (!sameWindowsPath(this.root, root)) return;
-        await this.replayOperation(operation, "redo", root, opGen);
-      }
-      if (!sameWindowsPath(this.root, root)) return;
-      this.history.completeRedo(operations);
-    } catch (error) {
-      if (sameWindowsPath(this.root, root)) this.history.restoreRedo(operations);
-      throw error;
-    } finally {
-      this.replayingHistory = false;
-    }
-    if (!sameWindowsPath(this.root, root)) return;
-    const sessionAfterReplay = this.doc.current;
-    const selectedAfterReplay = this.doc.current.selectedRelPath;
-    await this.ports.sidebar.refreshFolderEntries();
-    if (!this.isSameOperationContext(root, sessionAfterReplay, selectedAfterReplay, opGen)) return;
-    const createdCopies: string[] = [];
-    for (const operation of operations) {
-      if (operation.kind === "copy" && !operation.overwrite) {
-        createdCopies.push(operation.targetRelPath);
-      }
-    }
-    if (createdCopies.length) await this.selectTreeEntries(createdCopies);
-  }
-
-  private async replayOperation(
-    operation: FileOperation,
-    direction: "undo" | "redo",
-    expectedRoot: string,
-    opGen: number,
-  ) {
-    const undo = direction === "undo";
-    if (!sameWindowsPath(this.root, expectedRoot)) return;
-    const sessionBefore = this.doc.current;
-    const selectedBefore = this.doc.current.selectedRelPath;
-    if (operation.kind === "delete") {
-      if (undo) {
-        await this.services.api.restoreDeletedEntry(operation.relPath);
-        if (!this.isSameRootSession(expectedRoot, sessionBefore)) return;
-        if (operation.restoreRelPath && !this.doc.current.selectedRelPath) {
-          const info = await this.services.api.selectEntry(operation.restoreRelPath);
-          if (!this.isSameOperationContext(expectedRoot, sessionBefore, "", opGen)) return;
-          this.doc.setSelectedRelPath(operation.restoreRelPath);
-          this.doc.applyDocInfo(info);
-        }
-      } else {
-        await this.services.api.deleteEntry(operation.relPath);
-        if (!this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) return;
-        if (operation.restoreRelPath && this.pathContains(selectedBefore, operation.restoreRelPath)) {
-          this.doc.markDeleted();
-        }
-      }
-      return;
-    }
-    if (operation.kind === "copy") {
-      if (undo) {
-        await this.services.api.deleteEntryWithoutBackup(operation.targetRelPath);
-        if (!sameWindowsPath(this.root, expectedRoot)) return;
-        if (operation.overwrite) await this.services.api.restoreDeletedEntry(operation.targetRelPath);
-        if (!this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) return;
-        if (operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
-          await this.reloadSelectedEntry(selectedBefore, operation.targetRelPath, expectedRoot, opGen);
-        } else if (!operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
-          this.doc.setSelectedRelPath("");
-          this.doc.markDeleted();
-        }
-      } else {
-        await this.services.api.copyEntryAs(
-          operation.sourceRelPath,
-          operation.targetRelDir,
-          operation.targetName,
-          operation.overwrite,
-        );
-        if (!this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) return;
-        if (operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
-          await this.reloadSelectedEntry(selectedBefore, operation.targetRelPath, expectedRoot, opGen);
-        } else if (!operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
-          this.doc.setSelectedRelPath("");
-          this.doc.markDeleted();
-        }
-      }
-      return;
-    }
-    if (operation.kind === "move") {
-      if (undo) {
-        const sourceRelDir = parentRelPath(operation.sourceRelPath);
-        const info = await this.services.api.moveEntryAs(
-          operation.targetRelPath,
-          sourceRelDir,
-          basename(operation.sourceRelPath),
-        );
-        if (!sameWindowsPath(this.root, expectedRoot)) return;
-        this.rebaseTabs(operation.targetRelPath, operation.sourceRelPath);
-        if (this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) {
-          this.doc.applyMoved(
-            info,
-            movedRelativePath(selectedBefore, operation.targetRelPath, sourceRelDir, basename(operation.sourceRelPath)),
-          );
-        }
-        const sessionAfterMove = this.doc.current;
-        const selectedAfterMove = this.doc.current.selectedRelPath;
-        if (operation.overwrite) await this.services.api.restoreDeletedEntry(operation.targetRelPath);
-        if (!this.isSameOperationContext(expectedRoot, sessionAfterMove, selectedAfterMove, opGen)) return;
-        if (operation.overwrite && this.pathContains(selectedBefore, operation.targetRelPath)) {
-          await this.reloadSelectedEntry(selectedBefore, operation.targetRelPath, expectedRoot, opGen);
-        }
-      } else {
-        const info = await this.services.api.moveEntryAs(
-          operation.sourceRelPath,
-          operation.targetRelDir,
-          operation.targetName,
-          operation.overwrite,
-        );
-        if (!sameWindowsPath(this.root, expectedRoot)) return;
-        this.rebaseTabs(operation.sourceRelPath, operation.targetRelPath);
-        if (this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) {
-          this.doc.applyMoved(
-            info,
-            movedRelativePath(selectedBefore, operation.sourceRelPath, operation.targetRelDir, operation.targetName),
-          );
-        }
-        if (
-          operation.overwrite
-          && this.pathContains(selectedBefore, operation.targetRelPath)
-          && this.isSameOperationContext(expectedRoot, this.doc.current, this.doc.current.selectedRelPath, opGen)
-        ) {
-          await this.reloadSelectedEntry(selectedBefore, operation.targetRelPath, expectedRoot, opGen);
-        }
-      }
-      return;
-    }
-    if (operation.kind === "create") {
-      if (undo) {
-        await this.services.api.deleteEntryWithoutBackup(operation.relPath);
-        if (!this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) return;
-        if (this.pathContains(selectedBefore, operation.relPath)) {
-          this.doc.setSelectedRelPath("");
-          this.doc.markDeleted();
-        }
-      } else if (operation.isDir) {
-        await this.services.api.createFolder(parentRelPath(operation.relPath), basename(operation.relPath));
-      } else {
-        const info = await this.services.api.createNote(
-          parentRelPath(operation.relPath) || null,
-          basename(operation.relPath),
-          operation.encoding,
-          operation.eol,
-        );
-        if (!this.isSameOperationContext(expectedRoot, sessionBefore, selectedBefore, opGen)) return;
-        const parent = parentRelPath(operation.relPath);
-        const actualName = info.path ? basename(info.path) : basename(operation.relPath);
-        const actualRelPath = parent ? `${parent}/${actualName}` : actualName;
-        operation.relPath = actualRelPath;
-        this.doc.setSelectedRelPath(actualRelPath);
-        this.doc.applyDocInfo(info);
-      }
-      return;
-    }
-    await this.renameEntryForHistory(
-      undo ? operation.targetRelPath : operation.sourceRelPath,
-      undo ? basename(operation.sourceRelPath) : basename(operation.targetRelPath),
-      expectedRoot,
-      opGen,
-    );
+    return this.historyReplay.redoFileOperation();
   }
 
   private registeredCommandMenu(relPath: string): MenuItem {
@@ -1326,12 +874,6 @@ export class FolderActions {
       }
     }
   }
-}
-
-function parentRelPath(relPath: string): string {
-  const normalized = relPath.replace(/\\/g, "/").replace(/\/$/, "");
-  const separator = normalized.lastIndexOf("/");
-  return separator < 0 ? "" : normalized.slice(0, separator);
 }
 
 function sameWindowsPath(left: string | null, right: string | null): boolean {

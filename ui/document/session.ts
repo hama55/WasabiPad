@@ -1,6 +1,7 @@
 import type { DocInfo, Encoding, Eol, ReadEncoding } from "../api";
-import { splitArchiveEntryPath } from "../workspace/archive-path";
+import { splitArchiveEntryPath } from "../shared/archive-path";
 import { isArchiveFormat } from "../generated/Protocol";
+import { formatTitleBar } from "../shared/format";
 import { basename } from "../shared/path";
 
 // BOM の有無は読込時に自動判定される (指定して読み直す対象ではない) ため、
@@ -142,3 +143,6 @@ export function displayName(session: Readonly<DocumentSession>): string {
   const path = session.savePath ?? (session.readOnly ? session.displayPath : "");
   return path ? basename(path) : "無題";
 }
+
+export const formatWindowTitle = (session: Readonly<DocumentSession>) =>
+  formatTitleBar(`${session.dirty ? "● " : ""}${displayName(session)}`);

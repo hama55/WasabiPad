@@ -3,8 +3,8 @@
 // テキストの取り出し方 (どの範囲が全文か) は呼び出し側から受け取る。
 import type { EditManyItem, ViewerFormat, ViewerSelection } from "../api";
 import type { Pos } from "../api";
-import { comparePos } from "../editor/editor-math";
-import type { PreviewScrollMode } from "../preview/inline-preview-protocol";
+import { comparePos } from "../shared/pos";
+import type { PreviewScrollMode } from "./inline-preview-protocol";
 import { transformTrackedRange, type TrackedRange } from "../viewer/viewer-range";
 import { type ViewerSelectionWithCaret } from "../viewer/viewer-selection";
 

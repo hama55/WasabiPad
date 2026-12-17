@@ -1,4 +1,4 @@
-import type { Window } from "@tauri-apps/api/window";
+import type { PlatformWindow as Window } from "../platform";
 import { reportWindowOperationError, runWindowOperation, type WindowErrorHandler } from "./window-operation";
 import { createAsyncUnlisten, type AsyncUnlisten } from "../shared/async-unlisten";
 

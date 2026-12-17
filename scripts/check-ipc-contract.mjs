@@ -302,7 +302,11 @@ export function checkIpcContract() {
 
   // Rust DTO から生成した型のフィールド集合を確認する。生成物のヘッダだけを確認すると、
   // 古い生成物を残したままでも通るため、追加・改名・削除の取りこぼしをここで止める。
+  const settingsRs = read("core/src/settings.rs");
   const wireStructs = [
+    [settingsRs, "AuthorizedSettingsSnapshot", "AuthorizedSettingsSnapshot", true],
+    [settingsRs, "AuthorizedExternalPreviewAdapter", "AuthorizedExternalPreviewAdapter", true],
+    [settingsRs, "AuthorizedRegisteredCommand", "AuthorizedRegisteredCommand", true],
     [documentTypes, "DocInfo", "DocInfo"],
     [documentTypes, "DocumentSaveProgress", "DocumentSaveProgress"],
     [documentTypes, "PosC", "Pos"],

@@ -1,4 +1,4 @@
-import { ARCHIVE_ENTRY_SEPARATOR, splitArchiveEntryPath } from "../workspace/archive-path";
+import { ARCHIVE_ENTRY_SEPARATOR, splitArchiveEntryPath } from "./archive-path";
 
 function normalizedPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -18,6 +18,12 @@ export interface PathRebase {
 export function dirname(relativePath: string): string | null {
   const index = relativePath.lastIndexOf("/");
   return index < 0 ? null : relativePath.slice(0, index);
+}
+
+export function parentRelPath(relPath: string): string {
+  const normalized = normalizedPath(relPath);
+  const index = normalized.lastIndexOf("/");
+  return index >= 0 ? normalized.slice(0, index) : "";
 }
 
 export function parentDirectory(absolutePath: string): string | null {

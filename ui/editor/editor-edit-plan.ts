@@ -1,4 +1,5 @@
 import type { EditManyItem, Pos } from "../api";
+import { comparePos } from "../shared/pos";
 
 export interface LineIndentPlan {
   edits: EditManyItem[];
@@ -10,9 +11,6 @@ export interface LineIndentPlan {
 
 const before = (left: Pos, right: Pos) =>
   left.line < right.line || (left.line === right.line && left.col <= right.col);
-
-const comparePos = (left: Pos, right: Pos) =>
-  left.line !== right.line ? left.line - right.line : left.col - right.col;
 
 export function planMatchReplaceEdits(
   matches: readonly { start: Pos; end: Pos }[],

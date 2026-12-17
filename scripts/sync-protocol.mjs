@@ -34,6 +34,9 @@ export function validateProtocol(source) {
   }
   assertNonEmptyString(source.archiveEntrySeparator, "archiveEntrySeparator");
   assertNonEmptyString(source.passwordErrorMarker, "passwordErrorMarker");
+  if (source.errorCodes !== undefined) {
+    assertNonEmptyStringRecord(source.errorCodes, "errorCodes");
+  }
   assertNonEmptyStringArray(source.archiveFormats, "archiveFormats");
   const officeFormats = source.officeFormats;
   if (!officeFormats || typeof officeFormats !== "object" || Array.isArray(officeFormats)) {
@@ -208,6 +211,7 @@ export function syncProtocol() {
     "// This file was generated from shared/protocol.json by scripts/sync-protocol.mjs.",
     `export const ARCHIVE_ENTRY_SEPARATOR = ${JSON.stringify(source.archiveEntrySeparator)} as const;`,
     `export const PASSWORD_ERROR_MARKER = ${JSON.stringify(source.passwordErrorMarker)} as const;`,
+    `export const ERROR_CODES = ${JSON.stringify(source.errorCodes ?? {}, null, 2)} as const;`,
     `export const ARCHIVE_FORMATS = ${JSON.stringify(source.archiveFormats)} as const;`,
     `export const OFFICE_EXTENSIONS = ${JSON.stringify(officeExtensions)} as const;`,
     `export const VIDEO_EXTENSIONS = ${JSON.stringify(source.videoExtensions)} as const;`,
@@ -235,6 +239,8 @@ export function syncProtocol() {
     "// This file was generated from shared/protocol.json by scripts/sync-protocol.mjs.",
     `pub(crate) const ARCHIVE_ENTRY_SEPARATOR: &str = ${JSON.stringify(source.archiveEntrySeparator)};`,
     `pub(crate) const PASSWORD_ERROR_MARKER: &str = ${JSON.stringify(source.passwordErrorMarker)};`,
+    ...Object.entries(source.errorCodes ?? {}).map(([name, value]) =>
+      `pub const ERR_${screamingSnake(name)}: &str = ${JSON.stringify(value)};`),
     ...Object.entries(source.events).map(([name, value]) =>
       `pub const EVENT_${screamingSnake(name)}: &str = ${JSON.stringify(value)};`),
     "",

@@ -19,7 +19,8 @@ vi.mock("../api", async (importOriginal) => ({
   loadSettings,
   updateSetting,
 }));
-import { fakeDocument, installDomStubs, settle } from "../shared/test-doubles";
+import { fakeDocument } from "./fake-document";
+import { installDomStubs, settle } from "../shared/test-doubles";
 import { VirtualEditor, type EditorPorts } from "./editor";
 import { initSettings, setSetting } from "../settings/settings";
 import { promptFields as promptFieldsImpl } from "../shared/prompt";

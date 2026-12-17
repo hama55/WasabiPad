@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EditorMutationController } from "./editor-mutation";
 import { LineCache } from "./line-cache";
 import { Selection } from "./selection";
-import { fakeDocument } from "../shared/test-doubles";
+import { fakeDocument } from "./fake-document";
 
 function setup(initial: string, readOnly = false) {
   const document = fakeDocument(initial);

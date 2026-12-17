@@ -686,7 +686,7 @@ pub(crate) fn create_note_file(
     Ok(path)
 }
 
-pub(crate) fn create_folder(root: &Path, rel_dir: &str, name: &str) -> io::Result<String> {
+pub fn create_folder(root: &Path, rel_dir: &str, name: &str) -> io::Result<String> {
     crate::validate_windows_file_name(name)?;
     let dir = resolve_workspace_dir(root, rel_dir)?;
     let path = next_available_path(&dir, name, "")?;

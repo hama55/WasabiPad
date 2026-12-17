@@ -1,9 +1,10 @@
 import type * as api from "../api";
+import { ERROR_CODES } from "../generated/Protocol";
 import type { ExternalMergePreviewSubscription } from "./external-watch";
 import { openModal } from "./modal";
 
 export type ExternalMergeChoice = "merge" | "keep" | "reload";
-const EXTERNAL_MERGE_RETRY_CODE = "external_merge_retry";
+const EXTERNAL_MERGE_RETRY_CODE = ERROR_CODES.externalMergeRetry;
 
 export function isExternalMergeRetryError(error: unknown): boolean {
   if (error === EXTERNAL_MERGE_RETRY_CODE) return true;

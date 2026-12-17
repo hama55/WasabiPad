@@ -1,5 +1,3 @@
-import type { DocumentSession } from "../document/session";
-import { displayName } from "../document/session";
 import { APP_NAME } from "../app-config";
 import { formatByteSize as formatByteSizeFromProtocol } from "../generated/Protocol";
 export { APP_NAME };
@@ -7,6 +5,20 @@ export { APP_NAME };
 // ウィンドウタイトルの体裁はここだけで決める (メモ本体・ビューで共通)。
 
 export const formatByteSize = formatByteSizeFromProtocol;
+
+export function formatFileSize(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let value = Math.max(0, bytes);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const text = unit === 0
+    ? Math.round(value).toLocaleString()
+    : value.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  return `${text} ${units[unit]}`;
+}
 
 export const formatLineCount = (count: number) => `${count.toLocaleString("ja-JP")} 行`;
 export const formatCursor = (line: number, column: number) => `${line}行 ${column}列`;
@@ -44,5 +56,3 @@ export function formatTreeModified(timestamp: number): string {
   return `${date} ${time}`;
 }
 export const formatTitleBar = (subject: string) => `${subject} — ${APP_NAME}`;
-export const formatWindowTitle = (session: Readonly<DocumentSession>) =>
-  formatTitleBar(`${session.dirty ? "● " : ""}${displayName(session)}`);

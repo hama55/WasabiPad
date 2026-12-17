@@ -8,6 +8,7 @@ mod external_html_preview;
 pub mod external_preview_runner;
 mod html_preview;
 mod instance;
+mod ipc_error;
 mod office_preview;
 mod os_util;
 mod pdf_preview;
@@ -63,8 +64,8 @@ pub fn run() {
         .manage(external_html_preview::ExternalHtmlPreviews::default())
         .manage(pdf_preview::PdfPreviews::default())
         .manage(office_preview::OfficeSessionStore::default())
-        .manage(binary::BinaryArchiveCache::default())
-        .manage(diff::AllowedDiffTargets::default())
+        .manage(state::BinaryArchiveCache::default())
+        .manage(state::AllowedDiffTargets::default())
         .register_asynchronous_uri_scheme_protocol("wasabi-html", |context, request, responder| {
             let app = context.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {

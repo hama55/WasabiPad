@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fakeDocument } from "../shared/test-doubles";
+import { fakeDocument } from "./fake-document";
 import { CHUNK, LineCache } from "./line-cache";
 
 const document20 = () => fakeDocument(Array.from({ length: 20 }, (_, i) => `line${i}`).join("\n"));

@@ -85,14 +85,21 @@ pub use office_preview::{
 };
 pub use preview_cache::PreviewCache;
 pub use protocol::{
+    ERR_DOCUMENT_NOT_FOUND, ERR_DOCUMENT_OPEN_CANCELLED, ERR_EXTERNAL_MERGE_RETRY,
     EVENT_DOCUMENT_INDEX_PROGRESS, EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_DOCUMENT_SAVE_PROGRESS,
     EVENT_DOC_FIND_PROGRESS, EVENT_DOC_SEARCH_ALL_BATCH, EVENT_EXTERNAL_WINDOW_REQUEST,
     EVENT_VIEWER_FIND, EVENT_VIEWER_UPDATE, EVENT_WORKSPACE_SEARCH_BATCH,
 };
-pub use settings::{app_data_root, load as load_settings, update as update_setting};
+pub use settings::{
+    app_data_root, load as load_settings, parse_authorized_settings, update as update_setting,
+    AuthorizedExternalPreviewAdapter, AuthorizedRegisteredCommand, AuthorizedSettingsSnapshot,
+    VIEWER_ALLOWED_SETTING_KEYS,
+};
 pub use sqlite_preview::{
     is_sqlite_preview_eligible, read_sqlite_preview, SqliteCell, SqliteObject, SqlitePreview,
 };
+pub use document_assets::FileAssetReadPlan;
+pub use workspace_ops::create_folder as create_folder_in_root;
 pub use workspace_search::{
     search_workspace, FileNameMatchMode, SearchOptions, WorkspaceSearchOutcome,
 };

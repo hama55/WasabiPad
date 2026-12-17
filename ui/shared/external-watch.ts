@@ -1,6 +1,4 @@
 import type * as api from "../api";
-import { classificationPathOf, type DocumentSession } from "../document/session";
-import { isAssetViewerFormat, viewerFormatForPath } from "../viewer/viewer-formats";
 
 const POLL_INTERVAL_MS = 3000;
 
@@ -31,16 +29,6 @@ export type ExternalWatchApi = Pick<
   typeof api,
   "pollExternal" | "reloadFromDisk" | "ackExternal" | "externalMergePreview"
 >;
-
-export function canPollExternalDocument(
-  session: Pick<DocumentSession, "archivePath" | "archiveEntry" | "displayPath" | "savePath" | "selectedRelPath" | "effectiveExtension">,
-): boolean {
-  const format = viewerFormatForPath(classificationPathOf(session));
-  return session.savePath !== null || (
-    session.archivePath === null
-    && (isAssetViewerFormat(format) || format === "office")
-  );
-}
 
 // 対象文書かどうか (小ファイル=ハンドル非保持) の判定は backend が持つ。
 // 未編集なら backend が自動再読込し、dirty なら競合バナーで再読込/無視を選ばせる。

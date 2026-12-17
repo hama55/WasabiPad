@@ -1,5 +1,6 @@
 import type { EditManyItem, WorkspaceSearchOptions, WorkspaceSearchOutcome, WorkspaceSearchResult } from "../api";
 import type { ContextTarget } from "./context-target";
+import { comparePos } from "../shared/pos";
 import { isMiddleClick } from "../shared/interaction-constants";
 import { CHEVRON_DOWN, CHEVRON_RIGHT, iconButton } from "../shared/icon-button";
 import {
@@ -1059,8 +1060,4 @@ function mapPositionAfterEdit(pos: { line: number; col: number }, edit: EditMany
     };
   }
   return replacementEnd;
-}
-
-function comparePos(a: { line: number; col: number }, b: { line: number; col: number }): number {
-  return a.line - b.line || a.col - b.col;
 }

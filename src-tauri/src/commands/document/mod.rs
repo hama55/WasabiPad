@@ -32,16 +32,10 @@ pub(crate) struct PreviewCacheInfo {
     bytes: u64,
 }
 
-pub(super) const EXTERNAL_MERGE_RETRY_CODE: &str = "external_merge_retry";
+pub(super) const EXTERNAL_MERGE_RETRY_CODE: &str = wasabipad_core::ERR_EXTERNAL_MERGE_RETRY;
 
 pub(super) fn load_error(error: std::io::Error) -> String {
-    if wasabipad_core::is_load_cancelled(&error) {
-        wasabipad_core::LOAD_CANCELLED_ERROR.into()
-    } else if error.kind() == std::io::ErrorKind::NotFound {
-        "document_not_found".into()
-    } else {
-        error.to_string()
-    }
+    crate::ipc_error::IpcError::from_load_io(error).to_wire_string()
 }
 
 #[derive(Clone, serde::Serialize)]

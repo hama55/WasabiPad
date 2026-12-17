@@ -23,7 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 pub const MMAP_THRESHOLD: u64 = 100 * 1024 * 1024;
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-pub const LOAD_CANCELLED_ERROR: &str = "document_open_cancelled";
+pub const LOAD_CANCELLED_ERROR: &str = crate::protocol::ERR_DOCUMENT_OPEN_CANCELLED;
 pub type LoadProgress<'a> = dyn FnMut(u64, u64) -> bool + 'a;
 
 pub fn load_cancelled_error() -> io::Error {

@@ -129,9 +129,7 @@ export function findProgressPercent(cursor: FindCursor, fromLine: number, totalL
   return Math.min(99, Math.max(0, Math.round((scanned / totalLines) * 100)));
 }
 
-export function comparePos(a: Pos, b: Pos): number {
-  return a.line !== b.line ? a.line - b.line : a.col - b.col;
-}
+export { comparePos } from "../shared/pos";
 
 export function positionAfterDeletion(start: Pos, end: Pos, target: Pos): Pos {
   if (target.line !== end.line) return { line: target.line - (end.line - start.line), col: target.col };

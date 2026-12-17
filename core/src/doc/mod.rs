@@ -227,6 +227,10 @@ impl Doc {
             .read_with_cache(cache)
     }
 
+    pub fn prepare_file_asset_read(&self, path: &Path) -> io::Result<document_assets::FileAssetReadPlan> {
+        document_assets::prepare_file_asset_read(&self.source.target, self.open_as, path)
+    }
+
     pub fn read_file_asset(&self, path: &Path) -> io::Result<Vec<u8>> {
         self.read_file_asset_with_cache(path, None)
     }
@@ -236,7 +240,7 @@ impl Doc {
         path: &Path,
         cache: Option<&PreviewCache>,
     ) -> io::Result<Vec<u8>> {
-        document_assets::read_file_asset_with_cache(&self.source.target, self.open_as, path, cache)
+        self.prepare_file_asset_read(path)?.read_with_cache(cache)
     }
 
     pub fn empty() -> Doc {
@@ -1070,6 +1074,10 @@ impl Doc {
         d.delete_backups = std::mem::take(&mut self.delete_backups);
         *self = d;
         Ok(info)
+    }
+
+    pub fn prepare_create_folder_root(&self) -> io::Result<PathBuf> {
+        self.require_folder_root()
     }
 
     // ファイルツリーの作成ボタン/右クリック用。指定ディレクトリ直下へ空フォルダを1つ作る。

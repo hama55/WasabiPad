@@ -1,5 +1,5 @@
 import { EXTERNAL_SOURCE_NAVIGATION_RESULT, isExternalSourceNavigationRequest, type ExternalSourceNavigationRequest } from "../preview/external-source-navigation";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc } from "../platform";
 import { EXTERNAL_PREFERENCE_READY, isExternalPreferenceRequest, isExternalPreferenceResult,
   type ExternalPreferenceRequest } from "../preview/external-preview-preferences";
 

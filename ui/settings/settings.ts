@@ -82,6 +82,14 @@ export interface Settings {
 
 type UserSettingKey = Exclude<keyof Settings, "openTabs">;
 
+// Rust 側 (core/src/settings.rs) の認可スキーマと Settings のキー名ドリフトをコンパイル時に検出する。
+type AssertSubset<Sub extends Super, Super> = Sub;
+type _AuthorizedSettingKeysMatch = AssertSubset<
+  keyof import("../generated/AuthorizedSettingsSnapshot").AuthorizedSettingsSnapshot,
+  keyof Settings
+>;
+void (null as unknown as _AuthorizedSettingKeysMatch);
+
 const DEFAULT_USER_SETTINGS: Pick<Settings, UserSettingKey> = {
   indentSize: DEFAULT_INDENT_SIZE,
   sidebarWidth: SIDEBAR_DEFAULT_WIDTH,

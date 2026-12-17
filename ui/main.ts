@@ -1,11 +1,17 @@
 // アプリの組み立て場所。ここでは部品の生成と配線だけを行い、
 // 文書の状態は DocumentController、画面の状態は各部品が持つ。
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { listen } from "@tauri-apps/api/event";
-import { desktopDir, documentDir, join as joinPath, tempDir } from "@tauri-apps/api/path";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
+import {
+  desktopDir,
+  documentDir,
+  getCurrentWebview,
+  getCurrentWindow,
+  joinPath,
+  listen,
+  openDialog,
+  saveDialog,
+  tempDir,
+  writeClipboardText,
+} from "./platform";
 import * as api from "./api";
 import { applyDocumentLoadProgress, applyDocumentSaveProgress } from "./document/document-load-progress";
 import type { EditorPorts } from "./editor/editor";
@@ -14,7 +20,7 @@ import { EditingSurfaceHost } from "./editor/editing-surface-host";
 import { WorkspaceHost } from "./workspace/workspace-host";
 import type { StatusBarPorts } from "./document/statusbar";
 import { WindowChrome } from "./settings/window-chrome";
-import { canPollExternalDocument, ExternalWatch } from "./shared/external-watch";
+import { ExternalWatch } from "./shared/external-watch";
 import { confirmExternalMerge, isExternalMergeRetryError } from "./shared/external-merge";
 import {
   FolderActions,
@@ -23,6 +29,7 @@ import {
   type FolderActionsServices,
 } from "./workspace/folder-actions";
 import {
+  canPollExternalDocument,
   DocumentController,
   SAVE_EXTENSIONS,
   type DocumentControllerServices,
@@ -45,7 +52,7 @@ import {
   saveSearchOptions,
   setSetting,
 } from "./settings/settings";
-import { normalizeTheme, THEME_STORAGE_KEY } from "./settings/theme";
+import { applyTheme, normalizeTheme, THEME_STORAGE_KEY } from "./settings/theme";
 import {
   createSettingsOpener,
   openSettingsModal,
@@ -327,14 +334,9 @@ const editingStatusbarPorts = {
   onEol: (eol) => doc.setEol(eol),
   onError: showError,
 } satisfies StatusBarPorts;
-function applyTheme(theme: ReturnType<typeof normalizeTheme>) {
-  document.documentElement.setAttribute("data-theme", theme);
-  localStorage.setItem(THEME_STORAGE_KEY, theme);
-}
-
-applyTheme(normalizeTheme(localStorage.getItem(THEME_STORAGE_KEY)));
+applyTheme();
 window.addEventListener("storage", (event) => {
-  if (event.key === THEME_STORAGE_KEY) applyTheme(normalizeTheme(event.newValue));
+  if (event.key === THEME_STORAGE_KEY) applyTheme(event.newValue);
 });
 
 function openRegisteredStringSettings(current?: string) {

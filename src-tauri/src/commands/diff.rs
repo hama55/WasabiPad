@@ -1,32 +1,9 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager};
 
 use crate::access;
-use crate::state::{self, State};
-
-#[derive(Default)]
-pub(crate) struct AllowedDiffTargets(Mutex<HashMap<String, PathBuf>>);
-
-impl AllowedDiffTargets {
-    pub(crate) fn set(&self, owner: &str, path: PathBuf) {
-        if let Ok(mut guard) = self.0.lock() {
-            guard.insert(owner.to_owned(), path);
-        }
-    }
-
-    pub(crate) fn get(&self, owner: &str) -> Option<PathBuf> {
-        self.0.lock().ok().and_then(|guard| guard.get(owner).cloned())
-    }
-
-    pub(crate) fn remove_for_owner(&self, owner: &str) {
-        if let Ok(mut guard) = self.0.lock() {
-            guard.remove(owner);
-        }
-    }
-}
+use crate::state::{self, AllowedDiffTargets, State};
 
 #[tauri::command]
 pub(crate) async fn pick_diff_target_file(

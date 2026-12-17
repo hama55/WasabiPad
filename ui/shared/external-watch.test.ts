@@ -2,11 +2,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
 import {
-  canPollExternalDocument,
   ExternalWatch,
   type ExternalMergePreviewSubscription,
   type ExternalWatchPorts,
 } from "./external-watch";
+import { canPollExternalDocument } from "../document/document-controller";
 import { initialSession } from "../document/session";
 
 let active: ExternalWatch | undefined;

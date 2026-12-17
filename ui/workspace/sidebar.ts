@@ -13,15 +13,15 @@ import type { TreeMetadata } from "../api";
 import { runAsyncBoundary } from "../shared/async-boundary";
 import {
   comparableDocumentPath,
-  isDescendantPath,
   isSameOrDescendantDocumentPath,
   joinWindowsRoot,
+  parentRelPath,
 } from "../shared/path";
 import { pathSegments, type BreadcrumbSegment } from "../shared/addressbar";
 import type { FileTreeDropRequest, FileTreeDropResult } from "./file-tree-drop";
 import { clampSearchOptions } from "./workspace-search-options";
 import { isFindShortcut } from "../editor/commands";
-import { formatTreeModifiedParts } from "../shared/format";
+import { formatFileSize, formatTreeModifiedParts } from "../shared/format";
 import { isGitPreviewPath } from "../viewer/viewer-formats";
 import {
   DEFAULT_TREE_SORT,
@@ -32,6 +32,7 @@ import {
   type TreeSortColumn,
   type TreeSortState,
 } from "./tree-sort";
+import { SidebarDragDropController } from "./sidebar-drag-drop";
 export type { ContextTarget } from "./context-target";
 export type SidebarFileCommand = "copy" | "cut" | "paste" | "rename" | "delete" | "undo" | "redo";
 
@@ -61,32 +62,6 @@ export interface SidebarViewState {
   search: WorkspaceSearchViewState | null;
   fileTreeWidth?: number;
   fileTreeSort?: TreeSortState;
-}
-
-interface PointerDrag {
-  sourceRelPaths: string[];
-  startX: number;
-  startY: number;
-  clientX: number;
-  clientY: number;
-  moved: boolean;
-  targetRelDir: string | null;
-  cleanup: () => void;
-}
-
-const DRAG_SCROLL_EDGE = 40;
-const DRAG_SCROLL_STEP = 12;
-const DRAG_SCROLL_INTERVAL = 16;
-
-function formatFileSize(bytes: number): string {
-  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value.toLocaleString(undefined, { maximumFractionDigits: unit === 0 ? 0 : 1 })} ${units[unit]}`;
 }
 
 // 行頭の記号 [閉じているとき, 開いているとき]。種別を足したらここも足りなくなる
@@ -152,15 +127,11 @@ export class Sidebar {
   private onUndoLastDrop: () => Promise<boolean>;
   private onTreeError: (error: unknown) => Promise<void>;
   private onExpandedLinkLost?: SidebarPorts["onExpandedLinkLost"];
-  private dropTarget: HTMLElement | null = null;
-  private pointerDrag: PointerDrag | null = null;
+  private readonly dragDrop: SidebarDragDropController;
   private suppressRowClick = false;
-  private managedDropUndo = false;
-  private entryMoveInProgress = false;
   private workspaceRoot: string | null = null;
   private viewKind: SidebarViewState["kind"] = null;
   private defaultSearchOptions: WorkspaceSearchOptions;
-  private dragScrollTimer: number | null = null;
   private renamingRelPath: string | null = null;
   private metadata = new Map<string, TreeMetadata>();
   private metadataGeneration = 0;
@@ -220,6 +191,19 @@ export class Sidebar {
     });
     this.tree = document.createElement("div");
     this.tree.className = "fv-tree";
+    this.dragDrop = new SidebarDragDropController({
+      host: this.host,
+      tree: this.tree,
+      getRows: () => this.rows,
+      isSelected: (relPath) => this.selected.has(relPath),
+      getSelectedTargets: () => this.selectedTargets(),
+      isMovable: (row) => isMovable(row as Row),
+      focusTree: () => this.focusTree(),
+      setSuppressRowClick: (value) => { this.suppressRowClick = value; },
+      onDropEntries: (request) => this.onDropEntries(request),
+      onUndoLastDrop: () => this.onUndoLastDrop(),
+      reportTreeError: (error) => this.reportTreeError(error),
+    });
     this.syncAutoFitClass();
     this.tree.tabIndex = 0;
     this.tree.addEventListener("keydown", (event) => this.onTreeKeyDown(event));
@@ -238,8 +222,8 @@ export class Sidebar {
         this.render();
       }, (error) => this.reportTreeError(error));
     });
-    this.host.addEventListener("mousedown", (event) => this.onBackButton(event), true);
-    this.host.addEventListener("auxclick", (event) => this.onBackButton(event), true);
+    this.host.addEventListener("mousedown", (event) => this.dragDrop.onBackButton(event), true);
+    this.host.addEventListener("auxclick", (event) => this.dragDrop.onBackButton(event), true);
     document.addEventListener("pointerdown", (event) => {
       if (!this.keyboardFocusLock) return;
       const target = event.target;
@@ -300,7 +284,7 @@ export class Sidebar {
     this.treeStructureGeneration++;
     this.invalidateOpenRequests();
     if (folderRoot !== this.workspaceRoot) {
-      this.managedDropUndo = false;
+      this.dragDrop.clearDropUndo();
       this.sort = { ...DEFAULT_TREE_SORT };
     }
     this.workspaceRoot = folderRoot;
@@ -466,7 +450,7 @@ export class Sidebar {
   }
 
   clearFolderMoveUndo() {
-    this.managedDropUndo = false;
+    this.dragDrop.clearDropUndo();
   }
 
   acceptSearchBatch(searchId: number, results: WorkspaceSearchResult[]) {
@@ -612,7 +596,7 @@ export class Sidebar {
     this.invalidateOpenRequests();
     this.metadataGeneration++;
     this.metadata.clear();
-    this.managedDropUndo = false;
+    this.dragDrop.clearDropUndo();
     this.rows = this.buildRows(names, 0, "", () => "archiveEntry");
     this.sel = null;
     this.selected.clear();
@@ -843,7 +827,7 @@ export class Sidebar {
     this.refreshRequest++;
     this.treeStructureGeneration++;
     this.invalidateOpenRequests();
-    this.managedDropUndo = false;
+    this.dragDrop.clearDropUndo();
     this.rows = [{ label: displayName, relPath: "", depth: 0, kind: "archive", expanded: false, childrenLoaded: false }];
     this.sel = null;
     this.selected.clear();
@@ -1288,10 +1272,10 @@ export class Sidebar {
   }
 
   private onTreeKeyDown(event: KeyboardEvent) {
-    if (isUndoShortcut(event) && (this.managedDropUndo || this.entryMoveInProgress)) {
+    if (isUndoShortcut(event) && this.dragDrop.hasActiveOrUndoableDrop()) {
       event.preventDefault();
       event.stopPropagation();
-      void this.undoLastFolderMove();
+      void this.dragDrop.undoLastFolderMove();
       return;
     }
     const command = fileCommandForEvent(event);
@@ -1415,226 +1399,8 @@ export class Sidebar {
       .map((row) => ({ relPath: row.relPath, isDir: row.kind === "dir" || row.kind === "archiveDir" }));
   }
 
-  private dragSources(row: Row): string[] {
-    const candidates = this.selected.has(row.relPath)
-      ? this.selectedTargets()
-      : [{ relPath: row.relPath, isDir: row.kind === "dir" }];
-    const result: ContextTarget[] = [];
-    const seen = new Set<string>();
-    for (const candidate of candidates) {
-      const comparable = candidate.relPath.replace(/\\/g, "/").toLocaleLowerCase("en-US");
-      if (!comparable || seen.has(comparable)) continue;
-      seen.add(comparable);
-      if (result.some((parent) => parent.isDir && isDescendantPath(candidate.relPath, parent.relPath))) continue;
-      for (let i = result.length - 1; i >= 0; i--) {
-        if (candidate.isDir && isDescendantPath(result[i].relPath, candidate.relPath)) result.splice(i, 1);
-      }
-      result.push(candidate);
-    }
-    return result.map((candidate) => candidate.relPath);
-  }
-
-  private canDrop(sourceRelPaths: string[] | null, targetRelDir: string): sourceRelPaths is string[] {
-    if (!sourceRelPaths?.length) return false;
-    const target = targetRelDir.replace(/\\/g, "/").replace(/\/$/, "");
-    return sourceRelPaths.every((sourceRelPath) => {
-      if (isArchiveEntryPath(sourceRelPath)) return false;
-      const source = sourceRelPath.replace(/\\/g, "/").replace(/\/$/, "");
-      return !target || (source !== target && !target.startsWith(`${source}/`));
-    });
-  }
-
-  private setDropTarget(target: HTMLElement) {
-    if (this.dropTarget === target) return;
-    this.clearDropTarget();
-    this.dropTarget = target;
-    target.classList.add("fv-drop-target");
-  }
-
-  private clearDropTarget(target?: HTMLElement) {
-    if (target && this.dropTarget !== target) return;
-    this.dropTarget?.classList.remove("fv-drop-target");
-    this.dropTarget = null;
-  }
-
-  private clearDragState() {
-    this.pointerDrag?.cleanup();
-    this.pointerDrag = null;
-    this.clearDropTarget();
-    this.host.classList.remove("fv-drop-root");
-    this.host.classList.remove("fv-dragging");
-    document.body.classList.remove("fv-dragging");
-  }
-
   private beginPointerDrag(row: Row, event: PointerEvent) {
-    if (!isMovable(row) || event.button !== 0 || event.isPrimary === false) return;
-    const sourceRelPaths = this.dragSources(row);
-    if (!sourceRelPaths.length) return;
-    this.focusTree();
-    this.clearDragState();
-    const onMove = (move: PointerEvent) => this.updatePointerDrag(move);
-    const onEnd = (end: PointerEvent) => {
-      this.pointerDrag?.cleanup();
-      this.finishPointerDrag(end);
-    };
-    const onCancel = () => this.clearDragState();
-    const onBlur = () => this.clearDragState();
-    const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onEnd);
-      window.removeEventListener("pointercancel", onCancel);
-      window.removeEventListener("blur", onBlur);
-      this.stopDragAutoScroll();
-    };
-    this.pointerDrag = {
-      sourceRelPaths,
-      startX: event.clientX,
-      startY: event.clientY,
-      clientX: event.clientX,
-      clientY: event.clientY,
-      moved: false,
-      targetRelDir: null,
-      cleanup,
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onEnd);
-    window.addEventListener("pointercancel", onCancel);
-    window.addEventListener("blur", onBlur);
-  }
-
-  private startDragAutoScroll() {
-    if (this.dragScrollTimer !== null) return;
-    this.dragScrollTimer = window.setInterval(
-      () => this.autoScrollDuringDrag(),
-      DRAG_SCROLL_INTERVAL,
-    );
-  }
-
-  private stopDragAutoScroll() {
-    if (this.dragScrollTimer === null) return;
-    window.clearInterval(this.dragScrollTimer);
-    this.dragScrollTimer = null;
-  }
-
-  private autoScrollDuringDrag() {
-    const drag = this.pointerDrag;
-    if (!drag?.moved) return;
-    const rect = this.tree.getBoundingClientRect();
-    const maxScrollTop = Math.max(0, this.tree.scrollHeight - this.tree.clientHeight);
-    if (!maxScrollTop) return;
-    const delta = drag.clientY < rect.top + DRAG_SCROLL_EDGE
-      ? -DRAG_SCROLL_STEP
-      : drag.clientY > rect.bottom - DRAG_SCROLL_EDGE
-        ? DRAG_SCROLL_STEP
-        : 0;
-    if (!delta) return;
-    const previous = this.tree.scrollTop;
-    this.tree.scrollTop = Math.max(0, Math.min(maxScrollTop, previous + delta));
-    if (this.tree.scrollTop !== previous) {
-      this.updateDropTarget(drag.clientX, drag.clientY, drag.sourceRelPaths);
-    }
-  }
-
-  private updatePointerDrag(event: PointerEvent) {
-    const drag = this.pointerDrag;
-    if (!drag) return;
-    if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
-    drag.clientX = event.clientX;
-    drag.clientY = event.clientY;
-    drag.moved = true;
-    event.preventDefault();
-    document.body.classList.add("fv-dragging");
-    this.host.classList.add("fv-dragging");
-    if (this.dragScrollTimer === null) this.startDragAutoScroll();
-    this.updateDropTarget(event.clientX, event.clientY, drag.sourceRelPaths);
-  }
-
-  private updateDropTarget(x: number, y: number, sourceRelPaths: string[]) {
-    const drag = this.pointerDrag;
-    if (!drag) return;
-    const target = this.pointerDropTarget(x, y, sourceRelPaths);
-    drag.targetRelDir = target?.relPath ?? null;
-    if (!target) {
-      this.clearDropTarget();
-      this.host.classList.remove("fv-drop-root");
-    } else if (target.element === this.tree) {
-      this.clearDropTarget();
-      this.host.classList.add("fv-drop-root");
-    } else {
-      this.host.classList.remove("fv-drop-root");
-      this.setDropTarget(target.element);
-    }
-  }
-
-  private pointerDropTarget(x: number, y: number, sourceRelPaths: string[]): { relPath: string; element: HTMLElement } | null {
-    const element = document.elementFromPoint(x, y);
-    if (!(element instanceof Element)) return null;
-    const rowElement = element.closest<HTMLElement>(".fv-row");
-    const row = rowElement && this.tree.contains(rowElement)
-      ? this.rows.find((candidate) => candidate.kind === "dir" && candidate.relPath === rowElement.dataset.relPath)
-      : undefined;
-    if (row && rowElement && this.canDrop(sourceRelPaths, row.relPath)) return { relPath: row.relPath, element: rowElement };
-    if (rowElement) return null;
-    if (this.host.contains(element) && !element.closest(".fv-toolbar, .ws-search, .fv-header") && this.canDrop(sourceRelPaths, "")) {
-      return { relPath: "", element: this.tree };
-    }
-    return null;
-  }
-
-  private finishPointerDrag(event: PointerEvent) {
-    const drag = this.pointerDrag;
-    if (!drag) return;
-    if (drag.moved) this.updatePointerDrag(event);
-    const targetRelDir = drag.targetRelDir;
-    const shouldMove = drag.moved && targetRelDir !== null;
-    this.clearDragState();
-    if (!shouldMove) return;
-    event.preventDefault();
-    this.suppressRowClick = true;
-    window.setTimeout(() => { this.suppressRowClick = false; }, 0);
-    this.dropEntry({
-      sourceRelPaths: drag.sourceRelPaths,
-      targetRelDir,
-      mode: event.ctrlKey ? "copy" : "move",
-    });
-  }
-
-  private dropEntry(request: FileTreeDropRequest) {
-    if (this.entryMoveInProgress) return;
-    this.entryMoveInProgress = true;
-    runAsyncBoundary(
-      async () => {
-        try {
-          const result = await this.onDropEntries(request);
-          this.managedDropUndo = result.undoable;
-        } finally {
-          this.entryMoveInProgress = false;
-        }
-      },
-      (error) => this.reportTreeError(error),
-    );
-  }
-
-  private onBackButton(event: MouseEvent) {
-    if (event.button !== 3 || (!this.managedDropUndo && !this.entryMoveInProgress)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    void this.undoLastFolderMove();
-  }
-
-  private async undoLastFolderMove(): Promise<boolean> {
-    if (!this.managedDropUndo || this.entryMoveInProgress) return false;
-    this.entryMoveInProgress = true;
-    try {
-      const undone = await this.onUndoLastDrop();
-      if (undone) this.managedDropUndo = false;
-      return undone;
-    } catch (error) {
-      await this.reportTreeError(error);
-      return false;
-    } finally {
-      this.entryMoveInProgress = false;
-    }
+    this.dragDrop.beginPointerDrag(row, event);
   }
 
   // ---- フォルダ/アーカイブのツリー ----
@@ -1889,12 +1655,6 @@ function isMovable(row: Row): boolean {
 
 function isGitRow(row: Row): boolean {
   return (row.kind === "file" || row.kind === "dir") && isGitPreviewPath(row.relPath);
-}
-
-function parentRelPath(relPath: string): string {
-  const path = normalizeRelPath(relPath);
-  const slash = path.lastIndexOf("/");
-  return slash < 0 ? "" : path.slice(0, slash);
 }
 
 function isAncestorRelPath(ancestor: string, descendant: string): boolean {

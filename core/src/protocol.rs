@@ -1,6 +1,9 @@
 // This file was generated from shared/protocol.json by scripts/sync-protocol.mjs.
 pub(crate) const ARCHIVE_ENTRY_SEPARATOR: &str = "::";
 pub(crate) const PASSWORD_ERROR_MARKER: &str = "7z-password";
+pub const ERR_DOCUMENT_NOT_FOUND: &str = "document_not_found";
+pub const ERR_DOCUMENT_OPEN_CANCELLED: &str = "document_open_cancelled";
+pub const ERR_EXTERNAL_MERGE_RETRY: &str = "external_merge_retry";
 pub const EVENT_EXTERNAL_WINDOW_REQUEST: &str = "external-window-request";
 pub const EVENT_WORKSPACE_SEARCH_BATCH: &str = "workspace-search-batch";
 pub const EVENT_DOCUMENT_LOAD_PROGRESS: &str = "document-load-progress";

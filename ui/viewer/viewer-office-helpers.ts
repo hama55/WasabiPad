@@ -1,6 +1,36 @@
-import type { ExcelSheetMeta, OfficeKind } from "../api";
+import type {
+  ExcelSheetMeta,
+  OfficeExcelSheetChunk,
+  OfficeKind,
+  OfficePreview,
+  OfficeSearchOutcome,
+  OfficeSearchQuery,
+} from "../api";
 import { charToU16 } from "../editor/editor-math";
-import type { OfficePreviewPorts } from "./viewer-office";
+
+export interface OfficePreviewPorts {
+  readPreview: (
+    path: string | null,
+    archivePath: string | null,
+    archiveEntry: string | null,
+    effectiveExtension: string | null,
+    cacheDirectory?: string | null,
+  ) => Promise<OfficePreview>;
+  readSheetRange: (
+    sessionId: string,
+    sheetIndex: number,
+    rowStart: number,
+    rowCount: number,
+    colStart: number,
+    colCount: number,
+  ) => Promise<OfficeExcelSheetChunk>;
+  readMedia: (sessionId: string, mediaId: string) => Promise<ArrayBuffer>;
+  searchOffice?: (sessionId: string, query: OfficeSearchQuery) => Promise<OfficeSearchOutcome>;
+  releaseSession: (sessionId: string) => Promise<void>;
+  openExternalUrl: (url: string) => Promise<void>;
+  createObjectUrl?: (bytes: Uint8Array, mimeType: string) => string;
+  revokeObjectUrl?: (url: string) => void;
+}
 
 export const EXCEL_PAGE_ROWS = 200;
 export const EXCEL_PAGE_COLS = 100;

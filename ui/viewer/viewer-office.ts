@@ -1,8 +1,6 @@
 import type {
   OfficeKind,
-  OfficePreview,
   OfficeSearchMatch,
-  OfficeSearchOutcome,
   OfficeSearchQuery,
   OfficeSearchScope,
 } from "../api";
@@ -18,11 +16,13 @@ import {
   isAllowedOfficeExternalUrl,
   unwrapSearchHighlights,
   type ExcelNavigator,
+  type OfficePreviewPorts,
   type OfficeRenderHost,
 } from "./viewer-office-helpers";
 import { renderPowerPoint } from "./viewer-office-powerpoint";
 
 export { isAllowedOfficeExternalUrl };
+export type { OfficePreviewPorts };
 
 export interface OfficePreviewSource {
   readonly sourcePath: string | null;
@@ -30,30 +30,6 @@ export interface OfficePreviewSource {
   readonly archiveEntry: string | null;
   readonly effectiveExtension: string | null;
   readonly cacheDirectory?: string | null;
-}
-
-export interface OfficePreviewPorts {
-  readPreview: (
-    path: string | null,
-    archivePath: string | null,
-    archiveEntry: string | null,
-    effectiveExtension: string | null,
-    cacheDirectory?: string | null,
-  ) => Promise<OfficePreview>;
-  readSheetRange: (
-    sessionId: string,
-    sheetIndex: number,
-    rowStart: number,
-    rowCount: number,
-    colStart: number,
-    colCount: number,
-  ) => Promise<import("../api").OfficeExcelSheetChunk>;
-  readMedia: (sessionId: string, mediaId: string) => Promise<ArrayBuffer>;
-  searchOffice?: (sessionId: string, query: OfficeSearchQuery) => Promise<OfficeSearchOutcome>;
-  releaseSession: (sessionId: string) => Promise<void>;
-  openExternalUrl: (url: string) => Promise<void>;
-  createObjectUrl?: (bytes: Uint8Array, mimeType: string) => string;
-  revokeObjectUrl?: (url: string) => void;
 }
 
 export interface OfficePreviewController {

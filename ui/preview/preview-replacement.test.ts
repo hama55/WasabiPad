@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { LiveViewers } from "../shared/live-viewers";
+import { LiveViewers } from "./live-viewers";
 import { InlinePreview, INLINE_PREVIEW_MESSAGES } from "./inline-preview";
 import { createExternalPreviewOutputLifecycle, createPreviewReplacementLifecycle } from "./preview-replacement";
 import { isCurrentPreviewDocument, type PreviewDocument } from "./preview-layout";

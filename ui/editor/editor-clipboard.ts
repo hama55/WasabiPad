@@ -1,4 +1,4 @@
-import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-manager";
+import { readClipboardText } from "../platform";
 import { getSetting } from "../settings/settings";
 
 export class RectangularClipboard {

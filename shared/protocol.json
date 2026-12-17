@@ -1,6 +1,11 @@
 {
   "archiveEntrySeparator": "::",
   "passwordErrorMarker": "7z-password",
+  "errorCodes": {
+    "documentNotFound": "document_not_found",
+    "documentOpenCancelled": "document_open_cancelled",
+    "externalMergeRetry": "external_merge_retry"
+  },
   "archiveFormats": ["zip", "7z", "xls"],
   "officeFormats": {
     "word": ["docx", "docm"],

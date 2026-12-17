@@ -8,7 +8,7 @@ import { installDomStubs, settle } from "../shared/test-doubles";
 const text = "# outside\nselected one\nselected two\nnot selected";
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  const { fakeDocument } = await import("../shared/test-doubles");
+  const { fakeDocument } = await import("../editor/fake-document");
   return {
     ...actual,
     documentClient: fakeDocument("# outside\nselected one\nselected two\nnot selected").client,

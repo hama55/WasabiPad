@@ -1,7 +1,7 @@
 import { sourceTextHash, sourcePositionAtOffset, type ExternalSourceNavigator } from "../preview/external-source-navigation";
 import * as api from "../api";
 import type { Pos } from "../api";
-import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
+import { writeClipboardText } from "../platform";
 import {
   handlePasteEvent,
   insertPastedImage,
@@ -12,8 +12,8 @@ import {
 } from "./editor-clipboard";
 import { showEditorContextMenu } from "./editor-context-menu";
 import { runEditorDiagramEdit } from "./editor-diagram";
-import { findForward } from "./editor-find-loop";
-import { FindBar } from "../shared/findbar";
+import { createEditorFindController } from "./editor-find-controller";
+import { FindBar } from "./findbar";
 import { EditorSearchResults } from "./editor-search-results";
 import { clampFontSize, DEFAULT_INDENT_SIZE } from "../settings/font-controls";
 import { DEFAULT_EDITOR_CONFIG, EditorConfig } from "./editor-config";
@@ -23,7 +23,7 @@ import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
 import { selectedMultiLineRange } from "./line-prefix";
 import { maskLineForPrivacy, type PrivacyMaskContext } from "../preview/privacy-mode";
 import { EditorMutationController } from "./editor-mutation";
-import { LiveViewers } from "../shared/live-viewers";
+import { LiveViewers } from "../preview/live-viewers";
 import { lineNumberGroups, lineNumberWidth } from "./line-number";
 import { blockRangeForLine, Selection } from "./selection";
 import { MAX_SAFE_HEIGHT, ViewportMetrics } from "../shared/viewport-metrics";
@@ -34,15 +34,13 @@ import {
   charToU16,
   clampImeAnchor,
   comparePos as cmp,
-  findProgressPercent,
   u16ToChar,
   unescapePattern,
   WrapHeightMap,
   wordBounds,
 } from "./editor-math";
 import type { EditorViewState } from "./editor-view-state";
-import { planMatchReplaceEdits, selectedLineRange } from "./editor-edit-plan";
-import { transformTrackedRange } from "../viewer/viewer-range";
+import { selectedLineRange } from "./editor-edit-plan";
 import type { PreviewEditCommand, PreviewScrollMode } from "../preview/inline-preview-protocol";
 import type { ViewerSelectionWithCaret } from "../viewer/viewer-selection";
 import type { SearchHighlightQuery } from "../workspace/workspace-search-options";
@@ -2933,258 +2931,64 @@ export class VirtualEditor {
   // ---- 検索 ----
   // 1回のIPC呼び出しで最大この行数だけ走査する。巨大ファイルで一致が見つからない場合でも
   // 呼び出し毎にbackendのMutexを解放するため、その間にスクロール/入力が割り込める。
-  private static readonly FIND_BUDGET = 20_000;
-  private static readonly REPLACE_BUDGET = 2_000;
-  private static readonly REPLACE_WARN_THRESHOLD = 5_000;
   private static readonly FIND_WRAP_MAX_WIDTH = 920;
   private static readonly MAX_HIGHLIGHT_LINE_CHARS = 50_000;
   private static readonly MAX_HIGHLIGHT_HITS_PER_LINE = 200;
   private static readonly HUGE_HIGHLIGHT_DEBOUNCE_MS = 60;
+  private findControllerCache: ReturnType<typeof createEditorFindController> | null = null;
+
+  private get findController() {
+    this.findControllerCache ??= createEditorFindController({
+      doc: this.doc,
+      sel: this.sel,
+      lineCache: this.lineCache,
+      findBar: this.findBar,
+      findResults: this.findResults,
+      mutation: this.mutation,
+      getLineCount: () => this.lineCount,
+      getDocumentGeneration: () => this.documentGeneration,
+      isReadOnly: () => this.readOnly,
+      isHuge: () => this.isHuge,
+      isBusy: () => this.busy,
+      setBusy: (busy) => { this.busy = busy; },
+      getFindGen: () => this.findGen,
+      nextFindGen: () => ++this.findGen,
+      getLastFindMatch: () => this.lastFindMatch,
+      setLastFindMatch: (match) => { this.lastFindMatch = match; },
+      nextDocFindSeq: () => ++this.docFindSeq,
+      getActiveDocFindId: () => this.activeDocFindId,
+      setActiveDocFindId: (id) => { this.activeDocFindId = id; },
+      cancelActiveDocFind: () => this.cancelActiveDocFind(),
+      setFindHighlightQuery: (pat, matchCase, useRegex, wholeWord) =>
+        this.setFindHighlightQuery(pat, matchCase, useRegex, wholeWord),
+      hasPanelSelection: () => this.hasPanelSelection(),
+      getReplacementSelection: () => this.replacementSelection,
+      applyResult: (result, fromLine, edits) => this.applyResult(result, fromLine, edits),
+      selectAndCenter: (start, end, focus) => this.selectAndCenter(start, end, focus),
+      ensureVisible: () => this.ensureVisible(),
+      render: () => this.render(),
+      notifyCursor: () => this.notifyCursor(),
+      onError: (title, error) => this.onError(title, error),
+    });
+    return this.findControllerCache;
+  }
 
   private async doFind(pat: string, forward: boolean, matchCase: boolean, useRegex = false, wholeWord = false): Promise<boolean> {
-    if (this.busy) return false;
-    this.cancelActiveDocFind();
-    const myGen = ++this.findGen;
-    const previousMatch = this.lastFindMatch;
-    const p = useRegex ? pat : unescapePattern(pat);
-    this.setFindHighlightQuery(p, matchCase, useRegex, wholeWord);
-    this.findResults.refresh({ pat: p, matchCase, useRegex, wholeWord }, this.isHuge ? 350 : 80);
-    this.lastFindMatch = null;
-    if (!p) return false;
-    const selectionIsPrevious = previousMatch
-      && cmp(this.sel.anchor, previousMatch.start) === 0
-      && cmp(this.sel.caret, previousMatch.end) === 0;
-    const refiningCurrent = forward && selectionIsPrevious
-      && (previousMatch.pat !== p || previousMatch.matchCase !== matchCase || previousMatch.useRegex !== useRegex || previousMatch.wholeWord !== wholeWord);
-    let from = forward ? (refiningCurrent ? previousMatch.start : this.sel.norm()[1]) : this.sel.norm()[0];
-    if (!refiningCurrent && selectionIsPrevious && cmp(previousMatch.start, previousMatch.end) === 0) {
-      const length = await this.lineCache.lineLength(from.line);
-      if (myGen !== this.findGen) return false;
-      if (forward) from = from.col < length ? { ...from, col: from.col + 1 }
-        : from.line + 1 < this.lineCount ? { line: from.line + 1, col: 0 } : { line: 0, col: 0 };
-      else from = from.col > 0 ? { ...from, col: from.col - 1 }
-        : { line: (from.line + this.lineCount - 1) % this.lineCount, col: await this.lineCache.lineLength((from.line + this.lineCount - 1) % this.lineCount) };
-      if (myGen !== this.findGen) return false;
-    }
-    if (this.doc.docFind) {
-      const searchId = ++this.docFindSeq;
-      this.activeDocFindId = searchId;
-      const outcome = await this.doc.docFind(p, from, forward, matchCase, useRegex, wholeWord, true, searchId);
-      if (this.activeDocFindId === searchId) this.activeDocFindId = 0;
-      if (myGen !== this.findGen || outcome.kind === "Cancelled") return false;
-      if (outcome.kind !== "Found") {
-        this.lastFindMatch = null;
-        return false;
-      }
-      this.findBar.setProgress("");
-      this.selectAndCenter(outcome.start, outcome.end, false);
-      this.lastFindMatch = { start: outcome.start, end: outcome.end, pat: p, matchCase, useRegex, wholeWord };
-      return true;
-    }
-    if (!forward) {
-      const r = await this.doc.find(p, from, false, matchCase, useRegex, wholeWord);
-      if (myGen !== this.findGen) return false;
-      if (!r) { this.lastFindMatch = null; return false; }
-      this.selectAndCenter(r.start, r.end, false);
-      this.lastFindMatch = { start: r.start, end: r.end, pat: p, matchCase, useRegex, wholeWord };
-      return true;
-    }
-    const outcome = await findForward(
-      this.doc,
-      p,
-      from,
-      matchCase,
-      VirtualEditor.FIND_BUDGET,
-      () => myGen === this.findGen,
-      (cursor) => this.findBar.setProgress(
-        `検索中… ${findProgressPercent(cursor, from.line, this.lineCount)}%`,
-      ),
-      useRegex,
-      wholeWord,
-    );
-    if (myGen !== this.findGen) return false;
-    if (!outcome || outcome.kind !== "Found") {
-      this.lastFindMatch = null;
-      return false;
-    }
-    this.findBar.setProgress("");
-    this.selectAndCenter(outcome.start, outcome.end, false);
-    this.lastFindMatch = { start: outcome.start, end: outcome.end, pat: p, matchCase, useRegex, wholeWord };
-    return true;
+    return this.findController.doFind(pat, forward, matchCase, useRegex, wholeWord);
   }
 
   // 現在の選択が直前の検索結果そのものであれば置換してから次を検索する。
   // そうでなければ (まだ何も検索していない等) 次の一致を探すだけに留める。
   private async doReplaceNext(pat: string, rep: string, matchCase: boolean, useRegex = false, wholeWord = false): Promise<boolean> {
-    if (this.busy) return false;
-    if (this.readOnly) return this.doFind(pat, true, matchCase, useRegex, wholeWord);
-    const p = useRegex ? pat : unescapePattern(pat);
-    if (!p) return false;
-    const generation = this.documentGeneration;
-    const m = this.lastFindMatch;
-    if (
-      m && m.pat === p && m.matchCase === matchCase && m.useRegex === useRegex && m.wholeWord === wholeWord &&
-      cmp(this.sel.anchor, m.start) === 0 && cmp(this.sel.caret, m.end) === 0
-    ) {
-      const r = unescapePattern(rep);
-      const replaced = await this.mutation.enqueue(async (isCurrent) => {
-        if (!isCurrent() || this.readOnly || this.busy) return false;
-        if (
-          this.lastFindMatch !== m
-          || cmp(this.sel.anchor, m.start) !== 0
-          || cmp(this.sel.caret, m.end) !== 0
-        ) return false;
-        const res = await this.doc.edit(m.start, m.end, this.sel.caret, r, false);
-        if (!isCurrent()) return false;
-        this.lastFindMatch = null;
-        this.applyResult(res, m.start.line, [{ start: m.start, end: m.end, text: r }]);
-        if (cmp(m.start, m.end) === 0) {
-          this.lastFindMatch = { ...m, start: { ...this.sel.caret }, end: { ...this.sel.caret } };
-        }
-        this.ensureVisible();
-        this.render();
-        this.notifyCursor();
-        return true;
-      }, false);
-      if (!replaced || generation !== this.documentGeneration) return false;
-    }
-    if (generation !== this.documentGeneration) return false;
-    return this.doFind(pat, true, matchCase, useRegex, wholeWord);
+    return this.findController.doReplaceNext(pat, rep, matchCase, useRegex, wholeWord);
   }
 
   private async doReplaceSelection(pat: string, rep: string, matchCase: boolean, useRegex = false, wholeWord = false): Promise<number> {
-    if (this.readOnly || this.busy) return 0;
-    const usePanel = this.hasPanelSelection();
-    if (!usePanel && !this.replacementSelection) return 0;
-    const p = useRegex ? pat : unescapePattern(pat);
-    if (!p) return 0;
-    const r = unescapePattern(rep);
-    const selection = this.replacementSelection;
-
-    return this.mutation.enqueue(async (isCurrent) => {
-      if (!isCurrent() || this.readOnly || this.busy) return 0;
-      const maxSelectionReplaceMatches = 50_000;
-      if (this.hasPanelSelection()) {
-        const panelQuery = this.findResults.currentQuery;
-        if (
-          !panelQuery
-          || panelQuery.pat !== p
-          || panelQuery.matchCase !== matchCase
-          || panelQuery.useRegex !== useRegex
-          || panelQuery.wholeWord !== wholeWord
-        ) {
-          return 0;
-        }
-        const selectedMatches = this.findResults.selectedMatches();
-        if (selectedMatches.length > maxSelectionReplaceMatches) {
-          await this.onError(
-            "選択範囲の置換を実行できませんでした",
-            "選択範囲内の一致件数が上限（50,000件）を超えています。すべて置換を使用してください",
-          );
-          return 0;
-        }
-        const edits = planMatchReplaceEdits(selectedMatches, r);
-        if (edits.length === 0) return 0;
-        this.busy = true;
-        try {
-          const primaryIndex = edits.length - 1;
-          const result = await this.doc.editMany(edits, this.sel.caret, primaryIndex);
-          if (!isCurrent()) return 0;
-          this.findResults.clearSelection();
-          this.applyResult({ caret: result.carets[primaryIndex] ?? this.sel.caret, line_count: result.line_count }, edits[0].start.line, edits);
-          this.ensureVisible();
-          this.render();
-          this.notifyCursor();
-          return edits.length;
-        } finally {
-          this.busy = false;
-        }
-      }
-      if (usePanel || !selection) return 0;
-      const { start, end, backwards } = selection;
-      this.busy = true;
-      try {
-        const matches = await this.doc.findAllInRange(
-          p,
-          start.line,
-          end.line + 1,
-          matchCase,
-          useRegex,
-          wholeWord,
-          maxSelectionReplaceMatches + 1,
-        );
-        if (!isCurrent()) return 0;
-        if (matches.length > maxSelectionReplaceMatches) {
-          await this.onError(
-            "選択範囲の置換を実行できませんでした",
-            "選択範囲内の一致件数が上限（50,000件）を超えています。すべて置換を使用してください",
-          );
-          return 0;
-        }
-        const edits = planMatchReplaceEdits(
-          matches.filter(match => cmp(match.start, start) >= 0 && cmp(match.end, end) <= 0),
-          r,
-        );
-        if (edits.length === 0) return 0;
-        const primaryIndex = edits.length - 1;
-        const result = await this.doc.editMany(edits, this.sel.caret, primaryIndex);
-        if (!isCurrent()) return 0;
-        const updated = transformTrackedRange({ start, end }, edits);
-        this.applyResult({ caret: result.carets[primaryIndex] ?? this.sel.caret, line_count: result.line_count }, start.line, edits);
-        this.sel.anchor = backwards ? updated.end : updated.start;
-        this.sel.caret = backwards ? updated.start : updated.end;
-        this.ensureVisible();
-        this.render();
-        this.notifyCursor();
-        return edits.length;
-      } finally {
-        this.busy = false;
-      }
-    }, 0);
+    return this.findController.doReplaceSelection(pat, rep, matchCase, useRegex, wholeWord);
   }
 
   private async doReplaceAll(pat: string, rep: string, matchCase: boolean, useRegex = false, wholeWord = false): Promise<number> {
-    if (this.readOnly || this.busy) return 0;
-    const p = useRegex ? pat : unescapePattern(pat);
-    if (!p) return 0;
-    const r = unescapePattern(rep);
-    return this.mutation.enqueue(async (isCurrent) => {
-      if (!isCurrent() || this.readOnly || this.busy) return 0;
-      this.busy = true;
-      try {
-        let warned = false;
-        for (;;) {
-          if (!isCurrent()) return 0;
-          const res = await this.doc.replaceAllChunk(p, r, matchCase, VirtualEditor.REPLACE_BUDGET, useRegex, wholeWord);
-          if (!isCurrent()) return 0;
-          if (!warned && !res.done && res.count >= VirtualEditor.REPLACE_WARN_THRESHOLD) {
-            warned = true;
-            const cont = window.confirm(`既に${res.count}件置換しています。続行しますか?`);
-            if (!isCurrent()) return 0;
-            if (!cont) {
-              const fin = await this.doc.replaceAllCancel();
-              if (!isCurrent()) return 0;
-              this.applyResult(fin, 0);
-              this.ensureVisible();
-              this.render();
-              this.notifyCursor();
-              return res.count;
-            }
-          }
-          if (res.done) {
-            if (res.count > 0) {
-              this.applyResult({ caret: res.caret, line_count: res.line_count }, 0);
-              this.ensureVisible();
-              this.render();
-              this.notifyCursor();
-            }
-            return res.count;
-          }
-        }
-      } finally {
-        this.busy = false;
-      }
-    }, 0);
+    return this.findController.doReplaceAll(pat, rep, matchCase, useRegex, wholeWord);
   }
 }
 

@@ -1,4 +1,4 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc } from "../platform";
 import { readArchiveAsset, readFileAsset } from "../api";
 import { getSetting } from "../settings/settings";
 

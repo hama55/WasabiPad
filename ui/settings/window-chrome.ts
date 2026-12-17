@@ -1,4 +1,4 @@
-import type { Window } from "@tauri-apps/api/window";
+import type { PlatformWindow as Window } from "../platform";
 import { WindowControls, type WindowState } from "./window-controls";
 import { runWindowOperation } from "./window-operation";
 

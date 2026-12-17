@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
-use serde::Deserialize;
-use serde_json::Value;
 use tauri::Manager;
+use wasabipad_core::{
+    parse_authorized_settings, AuthorizedSettingsSnapshot, VIEWER_ALLOWED_SETTING_KEYS,
+};
 
 use crate::command_security;
 use crate::external_preview_runner::{ExternalPreviewFormat, ExternalPreviewRequest};
@@ -9,12 +10,6 @@ use crate::os_util;
 
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const VIEWER_LABEL_PREFIX: &str = "viewer-";
-
-const VIEWER_ALLOWED_SETTING_KEYS: &[&str] = &[
-    "fontFamily",
-    "previewFontSize",
-    "gitPreviewRatio",
-];
 
 pub(crate) fn is_main_window_label(label: &str) -> bool {
     label == MAIN_WINDOW_LABEL
@@ -270,82 +265,6 @@ fn output_mode_name(mode: crate::external_preview_runner::ExternalPreviewOutputM
     }
 }
 
-fn deserialize_lossy_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-{
-    let value = Value::deserialize(deserializer)?;
-    Ok(value
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| serde_json::from_value::<T>(item.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-fn deserialize_opt_trimmed_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Value::deserialize(deserializer)?;
-    Ok(value
-        .as_str()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned))
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct ExternalPreviewAdapterSetting {
-    id: Option<String>,
-    command: Option<String>,
-    args: Option<String>,
-    output_format: Option<String>,
-    output_mode: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct RegisteredCommandSetting {
-    prefix: Option<String>,
-    command: Option<String>,
-    value_kind: Option<String>,
-    output_preview: Option<bool>,
-    output_format: Option<String>,
-    output_mode: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct AppSettingsSnapshot {
-    #[serde(deserialize_with = "deserialize_lossy_vec")]
-    trusted_external_preview_adapter_ids: Vec<String>,
-    #[serde(deserialize_with = "deserialize_lossy_vec")]
-    external_preview_adapters: Vec<ExternalPreviewAdapterSetting>,
-    #[serde(deserialize_with = "deserialize_opt_trimmed_string")]
-    external_preview_temporary_directory: Option<String>,
-    #[serde(deserialize_with = "deserialize_lossy_vec")]
-    external_preview_temporary_directories: Vec<String>,
-    #[serde(deserialize_with = "deserialize_opt_trimmed_string")]
-    preview_cache_directory: Option<String>,
-    #[serde(deserialize_with = "deserialize_lossy_vec")]
-    registered_commands: Vec<RegisteredCommandSetting>,
-}
-
-fn parse_settings_snapshot(settings_json: &str) -> Result<AppSettingsSnapshot, String> {
-    let root: Value = serde_json::from_str(settings_json)
-        .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
-    if !root.is_object() {
-        return Err("設定形式が不正です".to_string());
-    }
-    serde_json::from_value(root).map_err(|error| format!("設定を読み込めませんでした: {error}"))
-}
-
 pub(crate) fn validate_external_preview_adapter_against_settings(
     settings_json: &str,
     adapter_id: &str,
@@ -355,7 +274,7 @@ pub(crate) fn validate_external_preview_adapter_against_settings(
     output_mode: crate::external_preview_runner::ExternalPreviewOutputMode,
     require_trusted: bool,
 ) -> Result<(), String> {
-    let settings = parse_settings_snapshot(settings_json)?;
+    let settings = parse_authorized_settings(settings_json)?;
     validate_external_preview_adapter(
         &settings,
         adapter_id,
@@ -368,7 +287,7 @@ pub(crate) fn validate_external_preview_adapter_against_settings(
 }
 
 fn validate_external_preview_adapter(
-    settings: &AppSettingsSnapshot,
+    settings: &AuthorizedSettingsSnapshot,
     adapter_id: &str,
     executable: &str,
     args: &[String],
@@ -427,7 +346,7 @@ pub(crate) fn validate_external_preview_request_against_settings(
     settings_json: &str,
     request: &ExternalPreviewRequest,
 ) -> Result<(), String> {
-    let settings = parse_settings_snapshot(settings_json)?;
+    let settings = parse_authorized_settings(settings_json)?;
     validate_external_preview_adapter(
         &settings,
         &request.adapter_id,
@@ -453,7 +372,7 @@ pub(crate) fn validate_external_preview_cleanup_roots_against_settings(
     settings_json: &str,
     work_roots: &[String],
 ) -> Result<Vec<PathBuf>, String> {
-    let settings = parse_settings_snapshot(settings_json)?;
+    let settings = parse_authorized_settings(settings_json)?;
     let mut allowed = Vec::new();
     if let Some(dir) = settings.external_preview_temporary_directory {
         allowed.push(dir);
@@ -490,7 +409,7 @@ pub(crate) fn validate_preview_cache_directory_against_settings(
     let Some(requested) = requested else {
         return Ok(None);
     };
-    let settings = parse_settings_snapshot(settings_json)?;
+    let settings = parse_authorized_settings(settings_json)?;
     if settings.preview_cache_directory.as_deref() != Some(requested) {
         return Err("プレビューキャッシュ保存先が設定と一致しません".to_string());
     }
@@ -550,7 +469,7 @@ pub(crate) fn validate_registered_command_against_settings(
     if command.is_empty() {
         return Err("コマンドが空です".to_string());
     }
-    let settings = parse_settings_snapshot(settings_json)?;
+    let settings = parse_authorized_settings(settings_json)?;
     let matched = settings.registered_commands.iter().any(|entry| {
         let entry_prefix = entry.prefix.as_deref().map(str::trim).unwrap_or("");
         let entry_command = entry.command.as_deref().map(str::trim).unwrap_or("");
@@ -579,7 +498,7 @@ pub(crate) fn validate_registered_command_preview_against_settings(
     if command.is_empty() {
         return Err("コマンドが空です".to_string());
     }
-    let settings = parse_settings_snapshot(settings_json)?;
+    let settings = parse_authorized_settings(settings_json)?;
     let expected_format = format_name(output_format);
     let expected_mode = output_mode_name(output_mode);
     let matched = settings.registered_commands.iter().any(|entry| {

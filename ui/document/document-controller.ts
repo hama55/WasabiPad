@@ -1,8 +1,10 @@
 import type * as api from "../api";
+import { ERROR_CODES } from "../generated/Protocol";
 import type { DocumentSession } from "./session";
 import {
   classificationPathOf,
   externalFilePathOf,
+  formatWindowTitle,
   initialSession,
   registeredCommandPathOf,
   sessionFromDocInfo,
@@ -10,10 +12,9 @@ import {
 import type { promptSaveFormat, saveFormatFields, saveFormatFromValues, SaveFormat } from "./save-format";
 import type { confirmSaveDiscard, promptFields, PromptField, PromptFieldsOptions } from "../shared/prompt";
 import type { isPasswordCancelled, withArchivePassword } from "../workspace/archive-password";
-import { archiveRelOf } from "../workspace/archive-path";
+import { archiveRelOf } from "../shared/archive-path";
 import type { showError } from "../shared/dialogs";
-import { formatWindowTitle } from "../shared/format";
-import { viewerFormatForPath } from "../viewer/viewer-formats";
+import { isAssetViewerFormat, viewerFormatForPath } from "../viewer/viewer-formats";
 import { basename, joinWindowsRoot, relativePathWithinRoot } from "../shared/path";
 import type { BreadcrumbSegment } from "../shared/addressbar";
 import type { EditorViewState } from "../editor/editor-view-state";
@@ -27,6 +28,16 @@ export const SAVE_EXTENSIONS = [
   { name: "ログ", extension: "log" },
 ] as const;
 
+export function canPollExternalDocument(
+  session: Pick<DocumentSession, "archivePath" | "archiveEntry" | "displayPath" | "savePath" | "selectedRelPath" | "effectiveExtension">,
+): boolean {
+  const format = viewerFormatForPath(classificationPathOf(session));
+  return session.savePath !== null || (
+    session.archivePath === null
+    && (isAssetViewerFormat(format) || format === "office")
+  );
+}
+
 function markdownForSession(session: Readonly<DocumentSession>): boolean {
   return viewerFormatForPath(classificationPathOf(session)) === "markdown";
 }
@@ -37,8 +48,8 @@ export interface MemoCreationSpec {
 }
 
 const DEFAULT_MEMO_FORMAT: SaveFormat = { encoding: "utf8", eol: "crlf" };
-export const DOCUMENT_NOT_FOUND = "document_not_found";
-const DOCUMENT_OPEN_CANCELLED = "document_open_cancelled";
+export const DOCUMENT_NOT_FOUND = ERROR_CODES.documentNotFound;
+const DOCUMENT_OPEN_CANCELLED = ERROR_CODES.documentOpenCancelled;
 
 function isDocumentOpenCancelled(error: unknown): boolean {
   return error === DOCUMENT_OPEN_CANCELLED

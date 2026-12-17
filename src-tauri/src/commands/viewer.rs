@@ -19,6 +19,9 @@ pub(crate) async fn open_viewer(
     state: tauri::State<'_, ViewerStore>,
 ) -> Result<String, String> {
     access::require_main_window(&window)?;
+    if let Some(path) = source_path.as_deref() {
+        access::allow_asset_scope_for_path(&app, std::path::Path::new(path));
+    }
     viewer::open_viewer(
         format,
         text,

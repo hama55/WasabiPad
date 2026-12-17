@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { APP_NAME, formatByteSize, formatModifiedAt, formatWindowTitle } from "./format";
-import { initialSession } from "../document/session";
+import { APP_NAME, formatByteSize, formatModifiedAt } from "./format";
+import { formatWindowTitle, initialSession } from "../document/session";
 
 describe("Feature: display formatting", () => {
   // Given: byte sizeが1023、1024、1048576、1073741824

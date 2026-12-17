@@ -1,11 +1,10 @@
 import type { EditManyItem, Pos } from "../api";
+import { comparePos as compare } from "../shared/pos";
 
 export interface TrackedRange {
   start: Pos;
   end: Pos;
 }
-
-const compare = (a: Pos, b: Pos) => a.line - b.line || a.col - b.col;
 
 function insertedEnd(start: Pos, text: string): Pos {
   const lines = text.split("\n");
