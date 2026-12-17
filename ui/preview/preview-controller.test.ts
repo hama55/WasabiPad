@@ -95,8 +95,8 @@ function createHost(session: DocumentSession, overrides: Partial<PreviewControll
     getTabs: () => ({ state: { activeId: "tab-1" } } as never),
     getEditor: () => editor as never,
     getInlinePreview: () => inlinePreview as never,
-    getEditingStatusbar: () => statusbar as never,
-    getSidebar: () => undefined,
+    setStatusbarPreviewFormat: statusbar.setPreviewFormat,
+    notifyStatusbar: statusbar.notify,
     registeredCommandPorts: {
       promptFields: vi.fn(),
       confirmMessage: vi.fn(async () => true),

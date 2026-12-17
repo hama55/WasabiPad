@@ -302,7 +302,7 @@ pub(super) fn validate_output_tree_with_marker(
     Ok(())
 }
 
-pub(crate) fn is_symlink_or_reparse_point(metadata: &fs::Metadata) -> bool {
+pub fn is_symlink_or_reparse_point(metadata: &fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
     }

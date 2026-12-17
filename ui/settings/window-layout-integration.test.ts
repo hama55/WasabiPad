@@ -5,6 +5,7 @@ import { WindowLayoutCoordinator } from "./window-layout";
 const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
 const paneLayoutSource = readFileSync(new URL("../preview/pane-layout-controller.ts", import.meta.url), "utf8");
 const previewControllerSource = readFileSync(new URL("../preview/preview-controller.ts", import.meta.url), "utf8");
+const previewTogglePeekSource = readFileSync(new URL("../preview/preview-toggle-peek.ts", import.meta.url), "utf8");
 const viewerSource = readFileSync(new URL("../viewer.ts", import.meta.url), "utf8");
 const viewerRustSource = readFileSync(new URL("../../src-tauri/src/viewer.rs", import.meta.url), "utf8");
 
@@ -125,8 +126,8 @@ describe("Feature: window layout integration", () => {
   // When: `#main` の pointerleave イベントを登録する
   // Then: メイン領域外への離脱時に非表示予約を行い、既存のガードを維持する
   it("Scenario: メイン領域から離れた時にプレビューを開くボタンを非表示予約する", () => {
-    expect(mainSource).toMatch(/mainEl\.addEventListener\("pointerleave",\s*hidePreviewTogglePeekLater\);/);
-    expect(mainSource).toMatch(/if \(!previewToggleHovered && !previewOpenButtons\.includes\(document\.activeElement as HTMLButtonElement\)\)/);
+    expect(previewTogglePeekSource).toMatch(/mainEl\.addEventListener\("pointerleave",\s*hidePreviewTogglePeekLater\);/);
+    expect(previewTogglePeekSource).toMatch(/if \(!previewToggleHovered && !previewOpenButtons\.includes\(document\.activeElement as HTMLButtonElement\)\)/);
   });
 
   // Feature: 独立したプレビューを閉じる操作
@@ -156,7 +157,7 @@ describe("Feature: window layout integration", () => {
   // When: 別方向のボタンを押す
   // Then: 表示中の配置だけ更新し、payloadを再送しない
   it("Scenario: エディタ右端のボタンで閲覧中プレビューの配置だけ切り替える", () => {
-    expect(mainSource).toMatch(/const boundary = editorHost\.getBoundingClientRect\(\)\.right;/);
+    expect(previewTogglePeekSource).toMatch(/const boundary = editorHost\.getBoundingClientRect\(\)\.right;/);
     expect(paneLayoutSource).toContain("button.hidden = !isPreviewOpenButtonShown(previewState, ps.placement, placement);");
     const shownBranch = previewControllerSource.match(/function openPreview\(placement\?: PreviewPlacement\)\s*\{\s*if \(host\.isPreviewShown\(\)\)\s*\{([\s\S]*?)\n    \}/)?.[1];
     expect(shownBranch).toContain("selectPreviewPlacement(placement)");

@@ -5,7 +5,7 @@ vi.mock("../api", () => ({
   loadSettings: vi.fn(async () => "{}"),
   updateSetting: vi.fn(async () => {}),
 }));
-import { applyUserSettingsToUi, type SettingsUiSyncPorts } from "./settings-sync";
+import { applyUserSettingsToUi, bindUserSettingsToUi, type SettingsUiSyncPorts } from "./settings-sync";
 import { resetUserSettings, setSetting } from "./settings";
 
 beforeEach(() => {
@@ -67,5 +67,45 @@ describe("Feature: 設定初期化のUI同期", () => {
       verticalRatio: 0.5,
     });
     expect(ports.updatePreviewVisibility).toHaveBeenCalledOnce();
+  });
+
+  // Feature: 設定変更の自動UI同期
+  // Scenario: bindUserSettingsToUi接続後にsetSettingを行うと二重配線なしでUIポートが同期し解除後は呼ばれない
+  // Given: bindUserSettingsToUi(ports) で購読を開始した状態
+  // When: setSetting で markdownSoftBreaks・fontSize・previewCacheDirectory を変更し、解除後に再変更する
+  // Then: 解除前は対応するポートが即座に呼ばれ、解除後は呼ばれない
+  it("Scenario: reactively syncs UI ports via bindUserSettingsToUi and stops after unbind", () => {
+    const ports: SettingsUiSyncPorts = {
+      setSidebarWidth: vi.fn(),
+      restoreEditorFont: vi.fn(),
+      setIndent: vi.fn(),
+      setPreviewFontFamily: vi.fn(),
+      setPreviewFontSize: vi.fn(),
+      setMarkdownSoftBreaks: vi.fn(),
+      setMarkdownLineHeight: vi.fn(),
+      setMarkdownHeadingUnderlines: vi.fn(),
+      setMarkdownMathEnabled: vi.fn(),
+      setMarkdownMathAiCopyRecoveryEnabled: vi.fn(),
+      setEnabledStandardPreviews: vi.fn(),
+      setPreviewCacheDirectory: vi.fn(),
+      syncSidebar: vi.fn(),
+      setPreviewLayout: vi.fn(),
+      updatePreviewVisibility: vi.fn(),
+    };
+
+    const unbind = bindUserSettingsToUi(ports);
+    setSetting("markdownSoftBreaks", false);
+    setSetting("fontSize", 18);
+    setSetting("previewCacheDirectory", "D:\\cache");
+    setSetting("previewCacheDirectory", null);
+
+    expect(ports.setMarkdownSoftBreaks).toHaveBeenCalledWith(false);
+    expect(ports.restoreEditorFont).toHaveBeenCalledWith(expect.any(String), 18, "size");
+    expect(ports.setPreviewCacheDirectory).toHaveBeenNthCalledWith(1, "D:\\cache");
+    expect(ports.setPreviewCacheDirectory).toHaveBeenNthCalledWith(2, null);
+
+    unbind();
+    setSetting("indentSize", 2);
+    expect(ports.setIndent).not.toHaveBeenCalled();
   });
 });

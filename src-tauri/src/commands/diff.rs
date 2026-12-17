@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 use crate::access;
+use crate::ipc_error::IpcError;
 use crate::state::{self, AllowedDiffTargets, State};
 
 #[tauri::command]
@@ -10,7 +11,7 @@ pub(crate) async fn pick_diff_target_file(
     default_dir: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, IpcError> {
     use tauri_plugin_dialog::DialogExt;
 
     access::require_viewer_or_main(&window)?;
@@ -28,27 +29,28 @@ pub(crate) async fn pick_diff_target_file(
         }
         builder.blocking_pick_file().and_then(|fp| fp.into_path().ok())
     })
-    .await
-    .map_err(|error| error.to_string())?;
+    .await?;
 
     if let Some(path) = picked {
         let path_str = path.to_string_lossy().into_owned();
-        app.state::<AllowedDiffTargets>().set(&label, path);
+        app.state::<AllowedDiffTargets>().set(&label, path)?;
         Ok(Some(path_str))
     } else {
         Ok(None)
     }
 }
 
-fn resolve_diff_target_entry_path(root: &std::path::Path, rel_path: &str) -> Result<PathBuf, String> {
+fn resolve_diff_target_entry_path(
+    root: &std::path::Path,
+    rel_path: &str,
+) -> Result<PathBuf, IpcError> {
     if rel_path.trim().is_empty() || rel_path.contains("::") {
-        return Err("比較先ファイルが無効です。".to_string());
+        return Err("比較先ファイルが無効です。".into());
     }
-    let resolved =
-        wasabipad_core::resolve_workspace_path_string(root, rel_path).map_err(|e| e.to_string())?;
+    let resolved = wasabipad_core::resolve_workspace_path_string(root, rel_path)?;
     let path = PathBuf::from(resolved);
     if path.is_dir() {
-        return Err("フォルダは比較先ファイルに指定できません。".to_string());
+        return Err("フォルダは比較先ファイルに指定できません。".into());
     }
     Ok(path)
 }
@@ -59,18 +61,17 @@ pub(crate) async fn set_diff_target_entry(
     window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_>,
-) -> Result<String, String> {
+) -> Result<String, IpcError> {
     access::require_main_window(&window)?;
     let root = state::with_doc(&state, |doc| doc.workspace_root())?
-        .ok_or_else(|| "no folder".to_string())?;
+        .ok_or_else(|| IpcError::from("no folder"))?;
     let resolved = tauri::async_runtime::spawn_blocking(move || {
         resolve_diff_target_entry_path(&root, &rel_path)
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await??;
     let path_str = resolved.to_string_lossy().into_owned();
     let label = window.label().to_owned();
-    app.state::<AllowedDiffTargets>().set(&label, resolved);
+    app.state::<AllowedDiffTargets>().set(&label, resolved)?;
     Ok(path_str)
 }
 
@@ -82,7 +83,7 @@ pub(crate) async fn diff_text_with_file(
     swap_sides: bool,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<wasabipad_core::TextDiffResult, String> {
+) -> Result<wasabipad_core::TextDiffResult, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     let expected = app.state::<AllowedDiffTargets>().get(&label);
@@ -93,7 +94,7 @@ pub(crate) async fn diff_text_with_file(
         false,
         "比較先ファイルへのアクセスが許可されていません。",
     )?;
-    tauri::async_runtime::spawn_blocking(move || {
+    Ok(tauri::async_runtime::spawn_blocking(move || {
         wasabipad_core::diff_document_with_file(
             &doc_text,
             &authorized,
@@ -102,8 +103,7 @@ pub(crate) async fn diff_text_with_file(
             wasabipad_core::MAX_DIFF_FILE_BYTES,
         )
     })
-    .await
-    .map_err(|error| error.to_string())
+    .await?)
 }
 
 #[cfg(test)]
@@ -118,8 +118,10 @@ mod tests {
     #[test]
     fn allowed_diff_targets_are_scoped_per_window_and_removed_on_close() {
         let store = AllowedDiffTargets::default();
-        store.set("main", PathBuf::from(r"C:\work\a.txt"));
-        store.set("viewer-1", PathBuf::from(r"C:\work\b.txt"));
+        store.set("main", PathBuf::from(r"C:\work\a.txt")).unwrap();
+        store
+            .set("viewer-1", PathBuf::from(r"C:\work\b.txt"))
+            .unwrap();
 
         assert_eq!(store.get("main"), Some(PathBuf::from(r"C:\work\a.txt")));
         assert_eq!(store.get("viewer-1"), Some(PathBuf::from(r"C:\work\b.txt")));
@@ -154,7 +156,7 @@ mod tests {
         let resolved =
             resolve_diff_target_entry_path(&dir, "sub/b.txt").expect("resolve workspace file");
         let store = AllowedDiffTargets::default();
-        store.set("main", resolved.clone());
+        store.set("main", resolved.clone()).unwrap();
         let authorized = access::authorize_scoped_path(
             "main",
             &resolved.to_string_lossy(),

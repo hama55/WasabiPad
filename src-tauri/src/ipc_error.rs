@@ -4,7 +4,6 @@ use serde::Serialize;
 /// 既存フロントエンドのエラー文字列判定（`=== "document_not_found"` 等）および
 /// 汎用ダイアログ表示との後方互換を保つため、ワイヤ表現は文字列としてシリアライズする。
 #[derive(Debug)]
-#[allow(dead_code)]
 pub(crate) enum IpcError {
     Code(&'static str),
     LockPoisoned(&'static str),
@@ -32,6 +31,12 @@ impl IpcError {
         } else {
             Self::Io(error)
         }
+    }
+}
+
+impl std::fmt::Display for IpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_wire_string())
     }
 }
 
@@ -93,5 +98,32 @@ mod tests {
             serde_json::to_value(&cancelled).unwrap(),
             serde_json::json!(wasabipad_core::ERR_DOCUMENT_OPEN_CANCELLED)
         );
+    }
+
+    // Feature: IPCエラー型の全バリアント文字列互換
+    // Scenario: Code・LockPoisoned・Io・Message の各バリアントが既存の文字列形式でJSONシリアライズされる
+    // Given: 各バリアントで構築された IpcError
+    // When: serde_json::to_value と Display を評価する
+    // Then: 従来の文字列契約と完全一致する JSON 文字列になる
+    #[test]
+    fn all_variants_serialize_as_expected_wire_strings() {
+        let code = IpcError::Code(wasabipad_core::ERR_EXTERNAL_MERGE_RETRY);
+        assert_eq!(
+            serde_json::to_value(&code).unwrap(),
+            serde_json::json!(wasabipad_core::ERR_EXTERNAL_MERGE_RETRY)
+        );
+        assert_eq!(code.to_string(), wasabipad_core::ERR_EXTERNAL_MERGE_RETRY);
+
+        let poisoned = IpcError::LockPoisoned("文書状態");
+        assert_eq!(
+            serde_json::to_value(&poisoned).unwrap(),
+            serde_json::json!("文書状態のロックが壊れているため操作できません")
+        );
+
+        let io_err = IpcError::from(std::io::Error::other("disk full"));
+        assert_eq!(serde_json::to_value(&io_err).unwrap(), serde_json::json!("disk full"));
+
+        let msg = IpcError::from("custom error");
+        assert_eq!(serde_json::to_value(&msg).unwrap(), serde_json::json!("custom error"));
     }
 }

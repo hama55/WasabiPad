@@ -5,13 +5,14 @@ mod access;
 mod command_security;
 mod commands;
 mod external_html_preview;
-pub mod external_preview_runner;
+pub(crate) use wasabipad_external_preview as external_preview_runner;
 mod html_preview;
 mod instance;
 mod ipc_error;
 mod office_preview;
 mod os_util;
 mod pdf_preview;
+mod preview_store;
 mod state;
 mod viewer;
 

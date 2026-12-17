@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::ipc_error::IpcError;
+
 #[cfg(target_os = "windows")]
 #[repr(C)]
 struct OpenAsInfo {
@@ -58,7 +60,7 @@ pub(crate) fn reveal_in_explorer(
     path: String,
     is_dir: bool,
     window: tauri::WebviewWindow,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     crate::access::require_main_window(&window)?;
     let args = explorer_args(&path, is_dir)?;
     #[cfg(windows)]
@@ -68,7 +70,7 @@ pub(crate) fn reveal_in_explorer(
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
     // explorer は既存ウィンドウへ委譲した場合など正常時でも非0を返すことがあるため終了コードは見ない
-    cmd.spawn().map_err(|e| e.to_string())?;
+    cmd.spawn()?;
     Ok(())
 }
 
@@ -76,7 +78,7 @@ pub(crate) fn reveal_in_explorer(
 pub(crate) fn open_in_other_app(
     path: String,
     window: tauri::WebviewWindow,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     crate::access::require_main_window(&window)?;
     #[cfg(target_os = "windows")]
     {
@@ -84,7 +86,7 @@ pub(crate) fn open_in_other_app(
 
         let target = PathBuf::from(path);
         if !target.is_file() {
-            return Err("対象ファイルが見つかりません".to_string());
+            return Err("対象ファイルが見つかりません".into());
         }
         let wide: Vec<u16> = target
             .as_os_str()
@@ -101,15 +103,13 @@ pub(crate) fn open_in_other_app(
         if result >= 0 {
             Ok(())
         } else {
-            Err(format!(
-                "アプリ選択画面を開けませんでした (HRESULT: 0x{result:08X})"
-            ))
+            Err(format!("アプリ選択画面を開けませんでした (HRESULT: 0x{result:08X})").into())
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = path;
-        Err("この機能はWindowsでのみ使用できます".to_string())
+        Err("この機能はWindowsでのみ使用できます".into())
     }
 }
 
@@ -152,7 +152,7 @@ pub(crate) fn open_in_default_browser(
     effective_extension: Option<String>,
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     crate::access::require_viewer_or_main(&window)?;
     let authorized = crate::access::resolve_authorized_source_path(
         &app,
@@ -166,21 +166,23 @@ pub(crate) fn open_in_default_browser(
     {
         let target = PathBuf::from(path);
         match prepare_browser_launch(&target, effective_extension.as_deref())? {
-            BrowserLaunchPlan::ShellOpen(target_arg) => shell_execute_open(&target_arg),
+            BrowserLaunchPlan::ShellOpen(target_arg) => {
+                shell_execute_open(&target_arg).map_err(Into::into)
+            }
             BrowserLaunchPlan::DirectBrowser { target_uri } => {
                 let browser_exe = resolve_default_browser_executable()?;
                 std::process::Command::new(browser_exe)
                     .arg(&target_uri)
                     .spawn()
                     .map(|_| ())
-                    .map_err(|error| format!("既定のブラウザを起動できませんでした: {error}"))
+                    .map_err(|error| format!("既定のブラウザを起動できませんでした: {error}").into())
             }
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (path, effective_extension);
-        Err("この機能はWindowsでのみ使用できます".to_string())
+        Err("この機能はWindowsでのみ使用できます".into())
     }
 }
 
@@ -331,7 +333,7 @@ fn shell_execute_open(target: &str) -> Result<(), String> {
 pub(crate) fn open_external_url(
     url: String,
     window: tauri::WebviewWindow,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     crate::access::require_viewer_or_main(&window)?;
     open_external_url_with(url, |trimmed| {
         #[cfg(target_os = "windows")]
@@ -344,5 +346,6 @@ pub(crate) fn open_external_url(
             Err("この機能はWindowsでのみ使用できます".to_string())
         }
     })
+    .map_err(Into::into)
 }
 

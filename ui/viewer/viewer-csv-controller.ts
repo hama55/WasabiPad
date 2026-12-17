@@ -9,7 +9,11 @@ import {
 } from "./csv-viewer";
 import { startCsvColumnResize as bindCsvColumnResize } from "./csv-column-resize";
 import { comparePos } from "../editor/editor-math";
-import { INLINE_PREVIEW_MESSAGES } from "../preview/inline-preview-protocol";
+import {
+  INLINE_PREVIEW_MESSAGES,
+  type HostToViewerMessage,
+  type ViewerToHostMessage,
+} from "../preview/inline-preview-protocol";
 import { ViewerChartController } from "./viewer-chart";
 import { createViewerChartMenuItem, createViewerDelimiterMenuItem } from "./viewer-context-menu";
 import type { ViewerActiveSession, ViewerRenderState, ViewerSessionHost } from "./viewer-controller";
@@ -29,7 +33,7 @@ export interface ViewerCsvControllerHost extends ViewerSessionHost {
   readonly chartCloseButton: HTMLElement | null;
   readonly domSignal: AbortSignal;
   getCurrentState(): ViewerRenderState;
-  postToParent(message: unknown): void;
+  postToParent(message: ViewerToHostMessage): void;
   runOperation(title: string, operation: () => void | Promise<unknown>): void;
   reportError(title: string, error: unknown): void;
   renderCurrentViewer(): Promise<boolean>;
@@ -39,7 +43,7 @@ export interface ViewerCsvController {
   readonly cellEditor: HTMLTextAreaElement;
   render(text: string, state: ViewerRenderState): boolean;
   onPublished(state: ViewerRenderState, formatOrSourceChanged: boolean, nextEditToken?: number): void;
-  onMessage(data: Record<string, unknown>): boolean;
+  onMessage(data: HostToViewerMessage): boolean;
   onClear(): void;
   openDelimiterDialog(): void;
   openChartDialog(): void;
@@ -317,9 +321,9 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
       cellEditor.hidden = state.format !== "csv" || !!state.externalOutputPath;
       if (cellEditor.hidden) selectCell(null);
     },
-    onMessage(data: Record<string, unknown>): boolean {
+    onMessage(data: HostToViewerMessage): boolean {
       if (data.type === INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE) {
-        if (typeof data.delimiter !== "string" || delimiter === data.delimiter) return true;
+        if (delimiter === data.delimiter) return true;
         selectCell(null);
         columnWidths = [];
         delimiter = data.delimiter;
@@ -332,7 +336,7 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
         return true;
       }
       if (data.type === INLINE_PREVIEW_MESSAGES.CSV_EDIT_STATE_MESSAGE) {
-        editable = data.editable === true;
+        editable = data.editable;
         cellEditor.readOnly = !editable;
         return true;
       }

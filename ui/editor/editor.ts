@@ -10,9 +10,11 @@ import {
   RectangularClipboard,
   type EditorClipboardHost,
 } from "./editor-clipboard";
-import { showEditorContextMenu } from "./editor-context-menu";
 import { runEditorDiagramEdit } from "./editor-diagram";
 import { createEditorFindController } from "./editor-find-controller";
+import { EditorHighlightController } from "./editor-highlight-controller";
+import { EditorImeController } from "./editor-ime-controller";
+import { EditorPointerController } from "./editor-pointer-controller";
 import { FindBar } from "./findbar";
 import { EditorSearchResults } from "./editor-search-results";
 import { clampFontSize, DEFAULT_INDENT_SIZE } from "../settings/font-controls";
@@ -20,7 +22,6 @@ import { DEFAULT_EDITOR_CONFIG, EditorConfig } from "./editor-config";
 import type { RegisteredCommandMenuPorts } from "../settings/registered-command-menu";
 import { isStandardPreviewAutoOpenEnabled, viewerFormatForPath } from "../viewer/viewer-formats";
 import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
-import { selectedMultiLineRange } from "./line-prefix";
 import { maskLineForPrivacy, type PrivacyMaskContext } from "../preview/privacy-mode";
 import { EditorMutationController } from "./editor-mutation";
 import { LiveViewers } from "../preview/live-viewers";
@@ -34,10 +35,8 @@ import {
   charToU16,
   clampImeAnchor,
   comparePos as cmp,
-  u16ToChar,
   unescapePattern,
   WrapHeightMap,
-  wordBounds,
 } from "./editor-math";
 import type { EditorViewState } from "./editor-view-state";
 import { selectedLineRange } from "./editor-edit-plan";
@@ -118,8 +117,6 @@ export class VirtualEditor {
   private lineCache: LineCache;
   private raf = 0;
   private inputPositionRaf = 0;
-  private imeBlurTimer: number | undefined;
-  private imeBlurPending = false;
   private maxWidth = 0;
   private fontFamily: string;
   private fontSize: number;
@@ -148,17 +145,17 @@ export class VirtualEditor {
   private dragCaret: Pos | null = null;
   private dragCleanup: (() => void) | null = null;
   private ctrlDown = false;
-  private composing = false;
   private mutation: EditorMutationController;
+  private imeController!: EditorImeController;
+  private highlightController!: EditorHighlightController;
+  private pointerController!: EditorPointerController;
+  private get composing(): boolean {
+    return this.imeController.composing;
+  }
   private findGen = 0; // 検索ループの世代。closeやEnter連打で古いループを打ち切るため
   private docFindSeq = 0;
   private activeDocFindId = 0;
   private lastFindMatch: api.FindResult & SearchHighlightQuery | null = null; // 置換が対象にしてよい直前の一致
-  private activeFind: SearchHighlightQuery | null = null;
-  private findHighlights: api.FindResult[] = [];
-  private findHighlightRequestKey = "";
-  private findHighlightGeneration = 0;
-  private findHighlightTimer: number | undefined;
   private busy = false; // 全置換チャンク実行中は入力を無効化 (レジューム状態の破損防止)
   private privacyMode = false;
 
@@ -348,31 +345,116 @@ export class VirtualEditor {
     this.hScroll.addEventListener("scroll", () => {
       this.scroll.scrollLeft = this.hScroll.scrollLeft;
     });
-    this.scroll.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
-    this.scroll.addEventListener("mousedown", (e) => this.onMouseDown(e));
-    this.scroll.addEventListener("contextmenu", (e) => this.onContextMenu(e));
-    this.gutter.addEventListener("mousedown", (e) => this.onGutterMouseDown(e));
-    this.gutter.addEventListener("contextmenu", (e) => this.onGutterContextMenu(e));
+    const editor = this;
+    this.highlightController = new EditorHighlightController({
+      get documentGeneration() { return editor.documentGeneration; },
+      get isHuge() { return editor.isHuge; },
+      findAllInRange: (pat, first, last, matchCase, useRegex, wholeWord) =>
+        this.doc.findAllInRange(pat, first, last, matchCase, useRegex, wholeWord),
+      schedule: () => this.schedule(),
+      setFindProgress: (message) => this.findBar.setProgress(message),
+      reportActionError: (message, error) => this.reportActionError(message, error),
+    });
+    this.imeController = new EditorImeController({
+      host: this.host,
+      scroll: this.scroll,
+      inner: this.inner,
+      hScroll: this.hScroll,
+      hScrollSpacer: this.hScrollSpacer,
+      caretEl: this.caretEl,
+      input: this.input,
+      get wrap() { return editor.wrap; },
+      get fontFamily() { return editor.fontFamily; },
+      get fontSize() { return editor.fontSize; },
+      get lineHeight() { return editor.metrics.lineHeight; },
+      paddingLeft: this.paddingLeft,
+      get maxWidth() { return editor.maxWidth; },
+      get caret() { return editor.sel.caret; },
+      displayLineText: (line) => this.displayLineText(line),
+      lineElem: (line) => this.lineElem(line),
+      colToX: (lineEl, text, col) => this.colToX(lineEl, text, col),
+      setHorizontalScroll: (left) => this.setHorizontalScroll(left),
+      insertText: (text) => this.insertText(text),
+      updateWidth: () => this.updateWidth(),
+      syncImeAnchor: () => this.syncImeAnchor(),
+      syncCaretVisibility: () => this.syncCaretVisibility(),
+      dispatch: (message, operation) => this.dispatch(message, operation),
+      reportActionError: (message, error) => this.reportActionError(message, error),
+    });
+    this.pointerController = new EditorPointerController({
+      scroll: this.scroll,
+      inner: this.inner,
+      gutter: this.gutter,
+      sel: this.sel,
+      lineCache: this.lineCache,
+      get lineCount() { return editor.lineCount; },
+      get documentGeneration() { return editor.documentGeneration; },
+      get contentRevision() { return editor.contentRevision; },
+      get busy() { return editor.busy; },
+      get readOnly() { return editor.readOnly; },
+      get wrap() { return editor.wrap; },
+      get scaleMode() { return editor.metrics.scaleMode; },
+      get lineHeight() { return editor.metrics.lineHeight; },
+      get viewTopLine() { return editor.viewTopLine; },
+      get topLineF() { return editor.topLineF; },
+      get fontFamily() { return editor.fontFamily; },
+      get fontSize() { return editor.fontSize; },
+      get ctrlDown() { return editor.ctrlDown; },
+      get externalFilePath() { return editor.externalFilePath; },
+      get registeredCommandPath() { return editor.registeredCommandPath; },
+      get hasDiagramSupport() { return Boolean(editor.prepareDiagram); },
+      registeredCommandPorts: this.registeredCommandPorts,
+      revealInExplorer: this.revealInExplorer,
+      openInNewTab: this.openInNewTab,
+      openInNewWindow: this.openInNewWindow,
+      openAs: this.openAs,
+      openExternally: this.openExternally,
+      togglePreview: this.togglePreview,
+      setScrollbarDragging: (dragging) => { this.scrollbarDragging = dragging; },
+      getDragCleanup: () => this.dragCleanup,
+      setDragCleanup: (cleanup) => { this.dragCleanup = cleanup; },
+      setFont: (fontFamily, fontSize, changed) => this.setFont(fontFamily, fontSize, changed),
+      scrollWrapBy: (deltaPx) => this.scrollWrapBy(deltaPx),
+      setTopLine: (line) => this.setTopLine(line),
+      pageRows: () => this.pageRows(),
+      schedule: () => this.schedule(),
+      focus: () => this.focus(),
+      render: () => this.render(),
+      syncCaretVisibility: () => this.syncCaretVisibility(),
+      notifyCursor: () => this.notifyCursor(),
+      showDragCaret: (pos) => this.showDragCaret(pos),
+      clearDragCaret: () => this.clearDragCaret(),
+      moveSelection: (start, end, target, copy) => this.moveSelection(start, end, target, copy),
+      moveTo: (pos, extend) => this.moveTo(pos, extend),
+      displayLineText: (line) => this.displayLineText(line),
+      lineElem: (line) => this.lineElem(line),
+      xToCol: (lineEl, text, x) => this.xToCol(lineEl, text, x),
+      posFromPoint: (cx, cy) => this.posFromPoint(cx, cy),
+      undo: (redo) => this.doUndo(redo),
+      copy: (cut) => this.copy(cut),
+      paste: () => this.paste(),
+      deleteSel: () => this.deleteSel(),
+      selectAll: () => this.selectAll(),
+      insertText: (text) => this.insertText(text),
+      editLinePrefixes: (action) => this.mutation.editLinePrefixes(action),
+      editDiagramAt: (target) => this.editDiagramAt(target),
+      blockText: (generation, revision) => this.blockText(generation, revision),
+      dispatch: (message, operation) => this.dispatch(message, operation),
+      reportActionError: (message, error) => this.reportActionError(message, error),
+    });
+
+    this.scroll.addEventListener("wheel", (e) => this.pointerController.onWheel(e), { passive: false });
+    this.scroll.addEventListener("mousedown", (e) => this.pointerController.onMouseDown(e));
+    this.scroll.addEventListener("contextmenu", (e) => this.pointerController.onContextMenu(e));
+    this.gutter.addEventListener("mousedown", (e) => this.pointerController.onGutterMouseDown(e));
+    this.gutter.addEventListener("contextmenu", (e) => this.pointerController.onGutterContextMenu(e));
     this.input.addEventListener("keydown", (e) => this.onKeyDown(e));
     this.input.addEventListener("paste", (e) => this.onPaste(e));
-    this.input.addEventListener("input", (e) => this.onInput(e as InputEvent));
-    this.input.addEventListener("compositionstart", () => {
-      this.composing = true;
-      this.input.classList.add("ime"); // 変換中は textarea を可視化
-      this.syncImeAnchor();
-      this.caretEl.classList.remove("on");
-    });
-    this.input.addEventListener("compositionend", () => {
-      this.finishComposition();
-      if (this.imeBlurPending && this.imeBlurTimer === undefined) {
-        this.imeBlurTimer = window.setTimeout(() => this.blurImeAfterGeometry(), 0);
-      }
-    });
+    this.input.addEventListener("input", (e) => this.imeController.onInput(e as InputEvent));
+    this.input.addEventListener("compositionstart", () => this.imeController.onCompositionStart());
+    this.input.addEventListener("compositionend", () => this.imeController.onCompositionEnd());
     this.input.addEventListener("blur", () => {
-      window.clearTimeout(this.imeBlurTimer);
-      this.imeBlurTimer = undefined;
-      this.imeBlurPending = false;
-      if (this.composing || this.input.value) this.finishComposition();
+      this.imeController.onBlur();
       const showInactive = this.previewFocused && this.dragCaret === null;
       this.caretEl.classList.toggle("on", showInactive);
       this.caretEl.classList.toggle("is-inactive", showInactive);
@@ -438,10 +520,8 @@ export class VirtualEditor {
     this.domListeners.abort();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    if (this.findHighlightTimer !== undefined) {
-      window.clearTimeout(this.findHighlightTimer);
-      this.findHighlightTimer = undefined;
-    }
+    this.highlightController.dispose();
+    this.imeController.dispose();
   }
 
   // ---- 文書ロード ----
@@ -648,14 +728,7 @@ export class VirtualEditor {
   syncWindowGeometry() {
     this.syncImeAnchorAfterLayout();
     this.schedule();
-    window.clearTimeout(this.imeBlurTimer);
-    this.imeBlurTimer = undefined;
-    if (document.activeElement !== this.input) {
-      this.imeBlurPending = false;
-      return;
-    }
-    this.imeBlurPending = true;
-    this.imeBlurTimer = window.setTimeout(() => this.blurImeAfterGeometry(), 50);
+    this.imeController.scheduleBlurAfterGeometry();
   }
 
   get isSearchOpen(): boolean {
@@ -1544,7 +1617,7 @@ export class VirtualEditor {
   private syncImeAnchor() {
     this.placeCaret();
     this.placeDragCaret();
-    if (this.composing) this.resizeImeInput();
+    if (this.composing) this.imeController.resizeInput();
     this.keepImeAnchorInsideViewport();
     // WebView2がnative IMEへ渡すcaret矩形を、現在のlayoutで確定させる。
     void this.input.getBoundingClientRect();
@@ -1557,14 +1630,6 @@ export class VirtualEditor {
       this.inputPositionRaf = 0;
       this.syncImeAnchor();
     });
-  }
-
-  private blurImeAfterGeometry() {
-    this.imeBlurTimer = undefined;
-    if (!this.imeBlurPending || this.composing || document.activeElement !== this.input) return;
-
-    this.imeBlurPending = false;
-    this.input.blur();
   }
 
   private keepImeAnchorInsideViewport() {
@@ -1670,7 +1735,7 @@ export class VirtualEditor {
   private appendFindHighlights(frag: DocumentFragment, first: number, last: number) {
     if (this.privacyMode) return;
     const perLineCount = new Map<number, number>();
-    for (const match of this.findHighlights) {
+    for (const match of this.highlightController.currentMatches) {
       if (match.start.line < first || match.start.line >= last) continue;
       for (let line = match.start.line; line <= Math.min(match.end.line, last - 1); line++) {
         const str = this.lineCache.peek(line) ?? "";
@@ -1729,80 +1794,23 @@ export class VirtualEditor {
   }
 
   setFindHighlightQuery(pat: string, matchCase: boolean, useRegex = false, wholeWord = false) {
-    const next = pat ? { pat, matchCase, useRegex, wholeWord } : null;
-    if (this.activeFind?.pat === next?.pat
-      && this.activeFind?.matchCase === next?.matchCase
-      && this.activeFind?.useRegex === next?.useRegex
-      && this.activeFind?.wholeWord === next?.wholeWord) return;
-    this.activeFind = next;
-    this.invalidateFindHighlights();
-    this.schedule();
+    this.highlightController.setQuery(pat, matchCase, useRegex, wholeWord);
   }
 
   captureFindHighlightQuery(): SearchHighlightQuery | null {
-    return this.activeFind ? { ...this.activeFind } : null;
+    return this.highlightController.captureQuery();
   }
 
   restoreFindHighlightQuery(query: SearchHighlightQuery | null) {
-    this.setFindHighlightQuery(
-      query?.pat ?? "",
-      query?.matchCase ?? false,
-      query?.useRegex ?? false,
-      query?.wholeWord ?? false,
-    );
+    this.highlightController.restoreQuery(query);
   }
 
   private invalidateFindHighlights() {
-    window.clearTimeout(this.findHighlightTimer);
-    this.findHighlightTimer = undefined;
-    this.findHighlights = [];
-    this.findHighlightRequestKey = "";
-    this.findHighlightGeneration++;
+    this.highlightController.invalidate();
   }
 
   private requestFindHighlights(first: number, last: number) {
-    const query = this.activeFind;
-    if (!query) return;
-    const key = `${this.documentGeneration}:${first}:${last}:${query.matchCase}:${query.useRegex}:${query.wholeWord}:${query.pat}`;
-    if (key === this.findHighlightRequestKey) return;
-    this.findHighlightRequestKey = key;
-    const generation = ++this.findHighlightGeneration;
-    window.clearTimeout(this.findHighlightTimer);
-    this.findHighlightTimer = undefined;
-    const execute = () => {
-      void this.doc.findAllInRange(
-        query.pat,
-        first,
-        last,
-        query.matchCase,
-        query.useRegex,
-        query.wholeWord,
-      )
-        .then((matches) => {
-          if (generation !== this.findHighlightGeneration || key !== this.findHighlightRequestKey) return;
-          this.findHighlights = matches;
-          this.schedule();
-        })
-        .catch((error) => {
-          if (generation !== this.findHighlightGeneration || key !== this.findHighlightRequestKey) return;
-          this.findHighlights = [];
-          if (String(error).includes("検索パターンが不正")) {
-            this.findBar.setProgress(String(error));
-            return;
-          }
-          this.findHighlightRequestKey = "";
-          void this.reportActionError("検索結果を強調表示できませんでした", error);
-        });
-    };
-    if (this.isHuge) {
-      this.findHighlightTimer = window.setTimeout(() => {
-        this.findHighlightTimer = undefined;
-        if (generation !== this.findHighlightGeneration || key !== this.findHighlightRequestKey) return;
-        execute();
-      }, VirtualEditor.HUGE_HIGHLIGHT_DEBOUNCE_MS);
-    } else {
-      execute();
-    }
+    this.highlightController.requestRange(first, last);
   }
 
   private hasPanelSelection(): boolean {
@@ -2439,19 +2447,8 @@ export class VirtualEditor {
     this.moveTo({ line: last, col: len }, extend);
   }
 
-  // ---- 入力 / IME ----
-  // textarea の内容を文書へ流し込む。clear 済みなら二重挿入しない (IME終了時の重複対策)。
-  private async flushInput() {
-    const v = this.input.value;
-    this.input.value = "";
-    if (!v) return;
-    try {
-      await this.insertText(v);
-    } catch (error) {
-      // IPC失敗でtextareaを空にしたままにすると、未保存の入力だけが失われる。
-      this.input.value = v + this.input.value;
-      throw error;
-    }
+  private posFromPoint(cx: number, cy: number): Pos | null {
+    return this.pointerController.posFromPoint(cx, cy);
   }
 
   private dispatch(message: string, operation: () => void | Promise<unknown>) {
@@ -2468,473 +2465,12 @@ export class VirtualEditor {
     }
   }
 
-  private onInput(e: InputEvent) {
-    if (this.composing || e.isComposing) {
-      this.ensureCompositionVisible();
-      this.syncImeAnchor();
-      return;
-    }
-    this.dispatch("入力を反映できませんでした", () => this.flushInput());
-  }
-
-  private finishComposition() {
-    const committed = this.input.value;
-    const overlay = committed ? this.showImeCommit(committed) : null;
-    this.composing = false;
-    this.input.classList.remove("ime");
-    this.input.style.removeProperty("width");
-    this.input.style.removeProperty("height");
-    this.input.style.removeProperty("text-indent");
-    this.input.style.removeProperty("--ime-indent");
-    if (!committed) this.updateWidth();
-    this.syncCaretVisibility();
-    void this.flushInput()
-      .catch((error) => this.reportActionError("入力を反映できませんでした", error))
-      .finally(() => overlay?.remove());
-  }
-
-  private showImeCommit(text: string): HTMLElement {
-    const overlay = el("div", "ve-ime-commit");
-    overlay.textContent = text;
-    overlay.style.top = this.input.style.top;
-    overlay.style.left = this.input.style.left;
-    overlay.style.width = this.input.style.width;
-    overlay.style.height = this.input.style.height;
-    overlay.style.textIndent = this.input.style.textIndent;
-    overlay.style.setProperty("--ime-indent", this.input.style.getPropertyValue("--ime-indent"));
-    if (this.wrap) overlay.classList.add("wrap");
-    this.host.appendChild(overlay);
-    return overlay;
-  }
-
-  private resizeImeInput() {
-    const left = Number.parseFloat(this.input.style.left) || this.scroll.offsetLeft + this.paddingLeft;
-    const viewportRight = this.scroll.offsetLeft + this.scroll.clientWidth;
-    const available = Math.max(4, viewportRight - left - 4);
-    if (this.wrap) {
-      const indent = Number.parseFloat(this.input.style.textIndent) || 0;
-      // 入力欄の不透明背景は変換中文字列の範囲だけに置き、右側の既存文を隠さない。
-      const contentWidth = Math.max(4, this.measureInputText() + 2);
-      this.input.style.width = `${Math.min(available, indent + contentWidth)}px`;
-      this.input.style.height = "1px";
-      const height = Math.max(this.metrics.lineHeight, this.input.scrollHeight);
-      this.input.style.height = `${Math.min(Math.max(this.metrics.lineHeight, this.scroll.clientHeight), height)}px`;
-      return;
-    }
-    this.input.style.width = "4px";
-    this.input.style.width = `${Math.min(available, Math.max(4, this.input.scrollWidth + 2))}px`;
-  }
-
-  private ensureCompositionVisible() {
-    if (this.wrap) return;
-    const line = this.displayLineText(this.sel.caret.line);
-    const lineEl = this.lineElem(this.sel.caret.line);
-    if (!lineEl) return;
-    const caretX = this.colToX(lineEl, line, this.sel.caret.col);
-    const inputWidth = Math.max(this.measureInputText(), this.input.scrollWidth) + 2;
-    const right = caretX + inputWidth;
-    const width = Math.max(this.maxWidth, right + 20);
-    this.inner.style.width = `${width}px`;
-    const viewportDifference = this.hScroll.clientWidth - this.scroll.clientWidth;
-    this.hScrollSpacer.style.width = `${Math.max(0, width + viewportDifference)}px`;
-    if (right > this.scroll.scrollLeft + this.scroll.clientWidth - 20) {
-      this.setHorizontalScroll(right - this.scroll.clientWidth + 20);
-    }
-  }
-
-  private measureInputText(): number {
-    const context = document.createElement("canvas").getContext("2d");
-    if (!context) return charLen(this.input.value) * this.fontSize;
-    context.font = `${this.fontSize}px ${this.fontFamily}`;
-    return Math.max(...this.input.value.split("\n").map((line) => context.measureText(line).width), 0);
-  }
-
-  // ---- ホイール ----
-  // scaleMode ではブラウザ標準のホイールスクロール(scrollTopをdeltaYそのまま加算)に任せると、
-  // 圧縮された scrollTop 空間では1notchが数千行分の移動になってしまう。非scaleMode時と
-  // 同じ「見た目の行数」だけ動くよう、行番号ベースで自前計算して scrollTop を設定する。
-  private onWheel(e: WheelEvent) {
-    if (e.ctrlKey) {
-      e.preventDefault();
-      if (e.deltaY) this.setFont(this.fontFamily, this.fontSize + (e.deltaY < 0 ? 1 : -1), "size");
-      return;
-    }
-    if (this.wrap) {
-      e.preventDefault();
-      if (e.deltaX) this.scroll.scrollLeft += e.deltaX;
-      const pages = Math.max(1, this.scroll.clientHeight - this.metrics.lineHeight);
-      const deltaPx = e.deltaMode === 1 ? e.deltaY * this.metrics.lineHeight
-        : e.deltaMode === 2 ? e.deltaY * pages
-        : e.deltaY;
-      if (deltaPx) {
-        // 未測定行を仮の1行高で何画面も通過しない。1イベントの移動量を
-        // 現在生成済みのDOMで必ず測定できる範囲へ制限する。
-        const limited = Math.max(-this.scroll.clientHeight, Math.min(this.scroll.clientHeight, deltaPx));
-        this.scrollWrapBy(limited);
-        this.schedule();
-      }
-      return;
-    }
-    if (!this.metrics.scaleMode) return;
-    e.preventDefault();
-    if (e.deltaX) this.scroll.scrollLeft += e.deltaX;
-    let deltaLines: number;
-    if (e.deltaMode === 1) deltaLines = e.deltaY; // DOM_DELTA_LINE
-    else if (e.deltaMode === 2) deltaLines = e.deltaY * this.pageRows(); // DOM_DELTA_PAGE
-    else deltaLines = e.deltaY / this.metrics.lineHeight; // DOM_DELTA_PIXEL
-    if (!deltaLines) return;
-    // topLineF (権威値) に直接加算する。scrollTop を読み戻して積算すると、
-    // 超巨大文書 (1行あたり1デバイスpx未満に圧縮される文書) では書き込んだ
-    // 端数がブラウザ側で丸められて消え、延々スクロールできなくなる。
-    this.setTopLine(this.topLineF + deltaLines);
-    // scrollTop が丸めで実質変化しない場合でも topLineF は進んでいるため、
-    // 'scroll' イベントに頼らず明示的に再描画する。
-    this.schedule();
-  }
-
-  // ---- マウス ----
-  private onMouseDown(e: MouseEvent) {
-    if (e.button !== 0 || this.busy) return;
-    // ネイティブスクロールバー(トラック/つまみ)は .ve-scroll のヒット領域に含まれるため、
-    // clientWidth/clientHeight (スクロールバー分を除いた実コンテンツ領域) の外側でのクリックは
-    // キャレット配置として扱わずブラウザに任せる。でないとスクロールバー操作の瞬間に
-    // 意図しない位置へジャンプし、ネイティブドラッグも preventDefault で壊れる。
-    const rect = this.scroll.getBoundingClientRect();
-    if (e.clientX - rect.left >= this.scroll.clientWidth) {
-      this.scrollbarDragging = true;
-      return;
-    }
-    if (e.clientY - rect.top >= this.scroll.clientHeight) return;
-    const pos = this.posFromPoint(e.clientX, e.clientY);
-    if (!pos) return;
-    e.preventDefault();
-    this.focus();
-    if (e.altKey) {
-      const base = this.sel.all().map((item) => ({ ...item }));
-      const origin = { ...pos };
-      const baseLines = [...new Set(base.map((item) => item.line))];
-      const existingColumn = baseLines.length > 1
-        && base.every((item) => item.col === base[0].col);
-      const baseColumn = existingColumn ? base[0].col : origin.col;
-      const update = (ev: MouseEvent) => {
-        const end = this.posFromPoint(ev.clientX, ev.clientY);
-        if (!end) return;
-        const blockLines = existingColumn
-          ? [...baseLines, origin.line, end.line]
-          : [origin.line, end.line];
-        const first = Math.min(...blockLines);
-        const last = Math.max(...blockLines);
-        if (baseColumn !== end.col) {
-          this.sel.setBlock(
-            { line: first, col: baseColumn },
-            { line: last, col: end.col },
-          );
-        } else {
-          const lo = Math.min(origin.line, end.line);
-          const hi = Math.max(origin.line, end.line);
-          const added: Pos[] = [];
-          for (let line = lo; line <= hi; line++) {
-            const raw = this.lineCache.peek(line);
-            if (raw !== undefined) added.push(this.posFromLineAndX(line, ev.clientX, this.displayLineText(line)));
-          }
-          const primary = added.find((item) => item.line === end.line) ?? origin;
-          const unique = [...base, ...added].filter(
-            (item, index, items) => items.findIndex((candidate) => cmp(candidate, item) === 0) === index
-          );
-          this.sel.block = null;
-          this.sel.caret = primary;
-          this.sel.anchor = primary;
-          this.sel.secondary = unique.filter((item) => cmp(item, primary) !== 0);
-        }
-        this.sel.multiCaretX = null;
-        this.sel.goalX = null;
-        this.render();
-        this.syncCaretVisibility();
-        this.notifyCursor();
-      };
-      update(e);
-      const move = (ev: MouseEvent) => update(ev);
-      const cleanup = () => {
-        window.removeEventListener("mousemove", move);
-        window.removeEventListener("mouseup", up);
-        window.removeEventListener("blur", cancel);
-      };
-      const cancel = () => {
-        cleanup();
-        this.syncCaretVisibility();
-      };
-      const up = () => {
-        cleanup();
-        this.syncCaretVisibility();
-      };
-      window.addEventListener("mousemove", move);
-      window.addEventListener("mouseup", up);
-      window.addEventListener("blur", cancel);
-      return;
-    }
-    if (!this.readOnly && this.sel.hasSel()) {
-      const [s, end] = this.sel.norm();
-      if (cmp(pos, s) >= 0 && cmp(pos, end) < 0) {
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const originalAnchor = { ...this.sel.anchor };
-        const originalCaret = { ...this.sel.caret };
-        let copy = this.isCtrlPressed(e);
-        let dragging = false;
-        let drop: Pos | null = null;
-        const updateSelectionDrag = (ev: MouseEvent) => {
-          if (!dragging && (Math.abs(ev.clientX - startX) > 3 || Math.abs(ev.clientY - startY) > 3)) {
-            dragging = true;
-          }
-          if (!dragging) return;
-          const next = this.posFromPoint(ev.clientX, ev.clientY);
-          if (!next) return;
-          drop = next;
-          copy = this.isCtrlPressed(ev);
-          this.showDragCaret(next);
-        };
-        const cleanupSelectionDrag = () => {
-          window.removeEventListener("mousemove", updateSelectionDrag);
-          window.removeEventListener("mouseup", upSelection);
-          window.removeEventListener("blur", cancelSelectionDrag);
-          if (this.dragCleanup === cleanupSelectionDrag) this.dragCleanup = null;
-          this.clearDragCaret();
-        };
-        const cancelSelectionDrag = () => {
-          cleanupSelectionDrag();
-        };
-        const upSelection = (ev: MouseEvent) => {
-          try {
-            updateSelectionDrag(ev);
-            if (dragging) {
-              if (!drop || (cmp(drop, s) >= 0 && cmp(drop, end) <= 0)) {
-                this.sel.anchor = originalAnchor;
-                this.sel.caret = originalCaret;
-                this.render();
-                this.notifyCursor();
-                return;
-              }
-              void this.moveSelection(s, end, drop, copy)
-                .catch((error) => this.reportActionError("選択範囲を移動またはコピーできませんでした", error));
-            } else {
-              this.moveTo(pos, false);
-            }
-          } catch (error) {
-            void this.reportActionError("選択範囲を移動またはコピーできませんでした", error);
-          } finally {
-            cleanupSelectionDrag();
-          }
-        };
-        this.dragCleanup = cleanupSelectionDrag;
-        window.addEventListener("mousemove", updateSelectionDrag);
-        window.addEventListener("mouseup", upSelection);
-        window.addEventListener("blur", cancelSelectionDrag);
-        return;
-      }
-    }
-    if (e.detail === 2) {
-      const text = this.lineCache.peek(pos.line) ?? "";
-      const bounds = wordBounds(text, pos.col);
-      if (bounds) {
-        this.moveTo({ line: pos.line, col: bounds.start }, false);
-        this.moveTo({ line: pos.line, col: bounds.end }, true);
-      }
-      return;
-    }
-    this.moveTo(pos, e.shiftKey);
-    const move = (ev: MouseEvent) => {
-      const hit = document.elementFromPoint?.(ev.clientX, ev.clientY);
-      const p = hit?.closest(".ve-gutter")
-        ? { line: this.lineFromGutterY(ev.clientY), col: 0 }
-        : this.posFromPoint(ev.clientX, ev.clientY);
-      if (p) this.moveTo(p, true);
-    };
-    const cleanup = () => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-      window.removeEventListener("blur", cancel);
-    };
-    const up = () => cleanup();
-    const cancel = () => cleanup();
-    window.addEventListener("blur", cancel);
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-  }
-
-  private isCtrlPressed(e: MouseEvent): boolean {
-    return e.ctrlKey || e.getModifierState("Control") || this.ctrlDown;
-  }
-
-  private posFromPoint(cx: number, cy: number): Pos | null {
-    const hit = document.elementFromPoint?.(cx, cy);
-    if (hit?.closest(".ve-gutter")) return null;
-    if (this.wrap) {
-      const target = hit?.closest<HTMLElement>(".ve-line");
-      if (!target?.dataset.line) {
-        // 行のない空白 (新規メモの本文下など) でもクリックを捨てず、文書末尾へ置く。
-        const line = this.lineCount - 1;
-        const text = this.lineCache.peek(line) ?? "";
-        return { line, col: charLen(text) };
-      }
-      const line = Number(target.dataset.line);
-      const point = document.caretPositionFromPoint?.(cx, cy);
-      const text = this.displayLineText(line);
-      if (point?.offsetNode === target.firstChild) {
-        return { line, col: u16ToChar(text, point.offset) };
-      }
-      const legacy = (document as Document & {
-        caretRangeFromPoint?: (x: number, y: number) => Range | null;
-      }).caretRangeFromPoint?.(cx, cy);
-      if (legacy?.startContainer === target.firstChild) {
-        return { line, col: u16ToChar(text, legacy.startOffset) };
-      }
-      return { line, col: this.posFromLineAndX(line, cx, text).col };
-    }
-    const rect = this.scroll.getBoundingClientRect();
-    // scaleMode では画面上の行は常に viewTopLine を基準に行高の間隔で並ぶため、
-    // 画面相対オフセットのみで行番号を求める (絶対 px 密度には依存しない)。
-    const rel = cy - rect.top;
-    const line = this.metrics.scaleMode
-      ? this.viewTopLine + Math.floor(rel / this.metrics.lineHeight)
-      : Math.floor((rel + this.scroll.scrollTop) / this.metrics.lineHeight);
-    const clamped = Math.max(0, Math.min(this.lineCount - 1, line));
-    const s = this.lineCache.peek(clamped) !== undefined ? this.displayLineText(clamped) : undefined;
-    return this.posFromLineAndX(clamped, cx, s);
-  }
-
-  private posFromLineAndX(line: number, cx: number, s: string | undefined): Pos {
-    if (s === undefined) return { line, col: 0 };
-    const lineEl = this.lineElem(line);
-    if (!lineEl) return { line, col: 0 };
-    const lr = lineEl.getBoundingClientRect();
-    const col = this.xToCol(lineEl, s, cx - lr.left);
-    return { line, col: Math.max(0, Math.min(charLen(s), col)) };
-  }
-
-  // ---- 右クリックメニュー ----
-  private onContextMenu(e: MouseEvent, pos = this.posFromPoint(e.clientX, e.clientY)) {
-    e.preventDefault();
-    if (pos && !this.sel.contains(pos)) this.moveTo(pos, false);
-    this.focus();
-    const [start, end] = this.sel.norm();
-    const generation = this.documentGeneration;
-    const revision = this.contentRevision;
-    showEditorContextMenu({
-      clientX: e.clientX,
-      clientY: e.clientY,
-      pos,
-      readOnly: this.readOnly,
-      externalFilePath: this.externalFilePath,
-      registeredCommandPath: this.registeredCommandPath,
-      hasSelection: this.sel.hasSel(),
-      isMultiLineLinearSelection: !this.sel.blockBounds() && Boolean(selectedMultiLineRange(this.sel.anchor, this.sel.caret)),
-      hasDiagramSupport: Boolean(this.prepareDiagram),
-      registeredCommandPorts: this.registeredCommandPorts,
-      dispatch: (message, operation) => this.dispatch(message, operation),
-      revealInExplorer: this.revealInExplorer,
-      openInNewTab: this.openInNewTab,
-      openInNewWindow: this.openInNewWindow,
-      openAs: this.openAs,
-      openExternally: this.openExternally,
-      togglePreview: this.togglePreview,
-      undo: (redo) => this.doUndo(redo),
-      copy: (cut) => this.copy(cut),
-      paste: () => this.paste(),
-      deleteSelection: async () => { if (this.sel.hasSel()) await this.deleteSel(); },
-      selectAll: () => this.selectAll(),
-      insertText: (text) => this.insertText(text),
-      editLinePrefixes: (action) => this.mutation.editLinePrefixes(action),
-      editDiagramAt: (target) => this.editDiagramAt(target),
-      getSelectedText: async () => (this.sel.blockBounds()
-        ? (await this.blockText(generation, revision)) ?? ""
-        : this.lineCache.textInRange(start, end)),
-      getLinearSelectedText: () => this.lineCache.textInRange(start, end),
-    });
-  }
-
-  private onGutterContextMenu(e: MouseEvent) {
-    this.onContextMenu(e, { line: this.lineFromGutterY(e.clientY), col: 0 });
-  }
-
-  // ---- ガター(行番号) ----
-  private lineFromGutterY(cy: number): number {
-    if (this.wrap) {
-      for (const line of this.inner.querySelectorAll<HTMLElement>(".ve-line")) {
-        const rect = line.getBoundingClientRect();
-        if (cy >= rect.top && cy < rect.bottom) return Number(line.dataset.line);
-      }
-    }
-    const rect = this.gutter.getBoundingClientRect();
-    const rel = cy - rect.top;
-    const line = this.metrics.scaleMode
-      ? this.viewTopLine + Math.floor(rel / this.metrics.lineHeight)
-      : Math.floor((rel + this.scroll.scrollTop) / this.metrics.lineHeight);
-    return Math.max(0, Math.min(this.lineCount - 1, line));
-  }
-
-  private onGutterMouseDown(e: MouseEvent) {
-    if (e.button !== 0 || this.busy) return;
-    this.dragCleanup?.();
-    e.preventDefault();
-    this.focus();
-    const generation = this.documentGeneration;
-    const clicked = this.lineFromGutterY(e.clientY);
-    const startLine = e.shiftKey ? this.sel.anchor.line : clicked;
-    let revision = 0;
-    const move = (ev: MouseEvent) => {
-      if (generation !== this.documentGeneration) {
-        cleanup();
-        return;
-      }
-      const hit = document.elementFromPoint?.(ev.clientX, ev.clientY);
-      if (!hit || !this.scroll.contains(hit) || hit.closest(".ve-gutter")) {
-        update(this.lineFromGutterY(ev.clientY));
-      } else {
-        const pos = this.posFromPoint(ev.clientX, ev.clientY);
-        if (pos) update(pos.line, pos);
-      }
-    };
-    const cleanup = () => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-      window.removeEventListener("blur", cancel);
-      if (this.dragCleanup === cleanup) this.dragCleanup = null;
-    };
-    const cancel = () => cleanup();
-    const up = () => cleanup();
-    this.dragCleanup = cleanup;
-    const update = (line: number, pos: Pos | null = null) => {
-      if (generation !== this.documentGeneration) {
-        cleanup();
-        return;
-      }
-      const current = ++revision;
-      const contentRev = this.contentRevision;
-      this.dispatch("行選択を更新できませんでした", async () => {
-        const wholeLines = !pos || pos.line === startLine;
-        const lo = wholeLines ? Math.min(startLine, line) : startLine;
-        const hi = wholeLines ? Math.max(startLine, line) : startLine;
-        const end = hi + 1 < this.lineCount
-          ? { line: hi + 1, col: 0 }
-          : { line: hi, col: await this.lineCache.lineLength(hi) };
-        if (current !== revision || generation !== this.documentGeneration || contentRev !== this.contentRevision) return;
-        this.sel.anchor = wholeLines || pos!.line > startLine ? { line: lo, col: 0 } : end;
-        this.moveTo(wholeLines ? end : pos!, true);
-      });
-    };
-    update(clicked);
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-    window.addEventListener("blur", cancel);
-  }
-
   // ---- 検索 ----
   // 1回のIPC呼び出しで最大この行数だけ走査する。巨大ファイルで一致が見つからない場合でも
   // 呼び出し毎にbackendのMutexを解放するため、その間にスクロール/入力が割り込める。
   private static readonly FIND_WRAP_MAX_WIDTH = 920;
   private static readonly MAX_HIGHLIGHT_LINE_CHARS = 50_000;
   private static readonly MAX_HIGHLIGHT_HITS_PER_LINE = 200;
-  private static readonly HUGE_HIGHLIGHT_DEBOUNCE_MS = 60;
   private findControllerCache: ReturnType<typeof createEditorFindController> | null = null;
 
   private get findController() {

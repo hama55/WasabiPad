@@ -1,4 +1,4 @@
-use wasabipad::external_preview_runner::{
+use wasabipad_external_preview::{
     cleanup_job, cleanup_stale_jobs, existing_output, hash_input_file, is_memory_output_path,
     run_external_preview, run_external_preview_in_memory_with_limit,
     run_external_preview_in_memory_with_runtime, run_external_preview_with_runtime,

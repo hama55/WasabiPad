@@ -54,7 +54,7 @@ describe("Feature: リリースタグとアプリバージョンの一致検査"
     versions.package = "1.5.7";
 
     expect(() => checkReleaseVersion({ actual: "v1.5.8", headTag: null, versions }))
-      .toThrow("Version mismatch: package=1.5.7, lock=1.5.8/1.5.8, tauri=1.5.8, cargo=1.5.8, cargoLock=1.5.8/1.5.8");
+      .toThrow("Version mismatch: package=1.5.7, lock=1.5.8/1.5.8, tauri=1.5.8, cargo=1.5.8, cargoLock=1.5.8/1.5.8/1.5.8");
   });
 
   // Scenario: Cargo.lockだけがworkspace versionからずれている
@@ -66,7 +66,7 @@ describe("Feature: リリースタグとアプリバージョンの一致検査"
     versions[`cargoLock:${scriptVersion.WORKSPACE_PACKAGES[0]}`] = "1.5.7";
 
     expect(() => checkReleaseVersion({ actual: "v1.5.8", headTag: null, versions }))
-      .toThrow("Version mismatch: package=1.5.8, lock=1.5.8/1.5.8, tauri=1.5.8, cargo=1.5.8, cargoLock=1.5.7/1.5.8");
+      .toThrow("Version mismatch: package=1.5.8, lock=1.5.8/1.5.8, tauri=1.5.8, cargo=1.5.8, cargoLock=1.5.7/1.5.8/1.5.8");
   });
 
   // Scenario: Cargo.lockにワークスペースパッケージのエントリが欠落している
@@ -98,11 +98,16 @@ describe("Feature: リリースタグとアプリバージョンの一致検査"
       'name = "wasabipad-core"',
       'version = "1.9.4"',
       '',
+      '[[package]]',
+      'name = "wasabipad-external-preview"',
+      'version = "1.9.4"',
+      '',
     ].join("\n");
 
     expect(scriptVersion.readCargoLockVersions(sample)).toEqual({
       wasabipad: "1.9.4",
       "wasabipad-core": "1.9.4",
+      "wasabipad-external-preview": "1.9.4",
     });
   });
 
@@ -129,7 +134,7 @@ describe("Feature: リリースタグとアプリバージョンの一致検査"
     expect(JSON.parse(written.get("package.json")).version).toBe("1.9.4");
     expect(JSON.parse(written.get("package-lock.json")).packages[""].version).toBe("1.9.4");
     expect(JSON.parse(written.get("src-tauri/tauri.conf.json")).version).toBe("1.9.4");
-    expect(runCargo).toHaveBeenCalledWith(["update", "-p", "wasabipad", "-p", "wasabipad-core", "--offline"]);
+    expect(runCargo).toHaveBeenCalledWith(["update", "-p", "wasabipad", "-p", "wasabipad-core", "-p", "wasabipad-external-preview", "--offline"]);
   });
 
   // Scenario: 開発中のHEADにリリースタグがない

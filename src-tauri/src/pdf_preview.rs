@@ -1,32 +1,21 @@
 use std::{
-    collections::HashMap,
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
-    sync::{Arc, Mutex},
 };
 use tauri::http::{Method, Request, Response};
+
+use crate::{
+    ipc_error::IpcError,
+    preview_store::{
+        not_found_response, parse_preview_request_path, validate_preview_id, OwnedPreviewStore,
+    },
+};
 
 const MAX_PDF_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 const PDF_DOCUMENT_SEGMENT: &str = "document.pdf";
 
 #[derive(Default)]
-pub(crate) struct PdfPreviews(Mutex<HashMap<String, Arc<PdfPreviewEntry>>>);
-
-struct PdfPreviewEntry {
-    path: PathBuf,
-    owner_label: String,
-}
-
-fn validate_preview_id(id: &str) -> Result<(), String> {
-    if id.len() != 36
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-    {
-        return Err("Invalid PDF preview id".into());
-    }
-    Ok(())
-}
+pub(crate) struct PdfPreviews(OwnedPreviewStore<PathBuf>);
 
 impl PdfPreviews {
     pub(crate) fn register(
@@ -34,8 +23,8 @@ impl PdfPreviews {
         id: String,
         path: PathBuf,
         owner_label: String,
-    ) -> Result<(), String> {
-        validate_preview_id(&id)?;
+    ) -> Result<(), IpcError> {
+        validate_preview_id(&id, "Invalid PDF preview id")?;
         if !path.is_absolute() {
             return Err("PDF preview path must be absolute".into());
         }
@@ -45,61 +34,41 @@ impl PdfPreviews {
         if !canonical.is_file() {
             return Err("PDF preview path is not a regular file".into());
         }
-        self.0.lock().map_err(|error| error.to_string())?.insert(
-            id,
-            Arc::new(PdfPreviewEntry {
-                path: canonical,
-                owner_label,
-            }),
-        );
-        Ok(())
+        self.0
+            .insert(id, owner_label, canonical, "Invalid PDF preview id")
     }
 
-    pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), String> {
-        let mut map = self.0.lock().map_err(|error| error.to_string())?;
-        if let Some(entry) = map.get(id) {
-            crate::access::require_matching_viewer_label_str(caller_label, &entry.owner_label)?;
-            map.remove(id);
-        }
-        Ok(())
+    pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), IpcError> {
+        self.0.remove(caller_label, id)
     }
 
     pub(crate) fn remove_for_owner(&self, owner_label: &str) {
-        if let Ok(mut map) = self.0.lock() {
-            map.retain(|_, entry| entry.owner_label != owner_label);
-        }
+        self.0.remove_for_owner(owner_label);
     }
 
     pub(crate) fn clear(&self) {
-        if let Ok(mut map) = self.0.lock() {
-            map.clear();
-        }
+        self.0.clear();
     }
 
     pub(crate) fn serve(&self, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         let method = request.method().clone();
         if method != Method::GET && method != Method::HEAD {
-            return not_found();
+            return not_found_response();
         }
-        let Some((id, segment)) = request
-            .uri()
-            .path()
-            .strip_prefix('/')
-            .and_then(|rest| rest.split_once('/'))
-        else {
-            return not_found();
+        let Some((id, segment)) = parse_preview_request_path(&request) else {
+            return not_found_response();
         };
         if segment != PDF_DOCUMENT_SEGMENT {
-            return not_found();
+            return not_found_response();
         }
-        let Some(entry) = self.0.lock().ok().and_then(|map| map.get(id).cloned()) else {
-            return not_found();
+        let Some(entry_path) = self.0.get(id) else {
+            return not_found_response();
         };
-        let Ok(mut file) = std::fs::File::open(&entry.path) else {
-            return not_found();
+        let Ok(mut file) = std::fs::File::open(entry_path.as_path()) else {
+            return not_found_response();
         };
         let Ok(total_len) = file.metadata().map(|m| m.len()) else {
-            return not_found();
+            return not_found_response();
         };
 
         if let Some(range_header) = request
@@ -123,13 +92,13 @@ impl PdfPreviews {
                 Vec::new()
             } else {
                 if file.seek(SeekFrom::Start(start)).is_err() {
-                    return not_found();
+                    return not_found_response();
                 }
                 let mut buf = Vec::with_capacity(slice_len.min(1024 * 1024) as usize);
                 if file.take(slice_len).read_to_end(&mut buf).is_err()
                     || buf.len() as u64 != slice_len
                 {
-                    return not_found();
+                    return not_found_response();
                 }
                 buf
             };
@@ -143,7 +112,7 @@ impl PdfPreviews {
                 .header("X-Content-Type-Options", "nosniff")
                 .header("Cache-Control", "no-store")
                 .body(bytes)
-                .unwrap_or_else(|_| not_found());
+                .unwrap_or_else(|_| not_found_response());
         }
 
         if total_len > MAX_PDF_RESPONSE_BYTES {
@@ -172,7 +141,7 @@ impl PdfPreviews {
             .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "no-store")
             .body(bytes)
-            .unwrap_or_else(|_| not_found())
+            .unwrap_or_else(|_| not_found_response())
     }
 }
 
@@ -206,10 +175,6 @@ fn parse_byte_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
         parsed.min(total_len - 1)
     };
     (start <= end).then_some((start, end))
-}
-
-fn not_found() -> Response<Vec<u8>> {
-    Response::builder().status(404).body(Vec::new()).unwrap()
 }
 
 fn payload_too_large() -> Response<Vec<u8>> {

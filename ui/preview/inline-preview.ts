@@ -3,11 +3,18 @@ import { EXTERNAL_PREFERENCE_READY, EXTERNAL_PREFERENCE_RESULT, isExternalPrefer
 import { setInlinePreviewFocus } from "../api";
 import type { TextDiffResult, ViewerFormat, ViewerPayload, ViewerSelection } from "../api";
 import { runAsyncBoundary } from "../shared/async-boundary";
-import { isViewerFormat, type EnabledStandardPreviews } from "../viewer/viewer-formats";
-import { isViewerSelection } from "../viewer/viewer-payload";
+import type { EnabledStandardPreviews } from "../viewer/viewer-formats";
 import { isMemoryExternalOutputPath } from "../viewer/viewer-external-output";
-import { INLINE_PREVIEW_MESSAGES, isPreviewEditCommand, type PreviewEditCommand, type PreviewScrollMode } from "./inline-preview-protocol";
-import type { ExternalPreviewHeaderSourceKind, PreviewStatus } from "./inline-preview-protocol";
+import {
+  decodeViewerToHostMessage,
+  INLINE_PREVIEW_MESSAGES,
+  type ExternalPreviewHeaderSourceKind,
+  type HostToViewerMessage,
+  type PreviewEditCommand,
+  type PreviewScrollMode,
+  type PreviewStatus,
+  type ViewerSettingsPatch,
+} from "./inline-preview-protocol";
 import type { ViewerSelectionWithCaret } from "../viewer/viewer-selection";
 import { DEFAULT_CSV_DELIMITER } from "../viewer/viewer-delimiter";
 
@@ -20,13 +27,7 @@ const {
   CLEARED_MESSAGE,
   FORMAT_CHANGE_MESSAGE,
   DELIMITER_MESSAGE,
-  FONT_MESSAGE,
-  FONT_SIZE_MESSAGE,
-  MARKDOWN_SOFT_BREAKS_MESSAGE,
-  MARKDOWN_LINE_HEIGHT_MESSAGE,
-  MARKDOWN_HEADING_UNDERLINES_MESSAGE,
-  STANDARD_PREVIEWS_MESSAGE,
-  PREVIEW_CACHE_DIRECTORY_MESSAGE,
+  SETTINGS_MESSAGE,
   FONT_CHANGE_MESSAGE,
   FULLSCREEN_CHANGE_MESSAGE,
   FULLSCREEN_STATE_MESSAGE,
@@ -144,22 +145,12 @@ export class InlinePreview {
     this.frame.addEventListener("blur", () => this.setPreviewFocused(false));
     window.addEventListener("message", (event) => {
       if (event.source !== this.frame.contentWindow || event.origin !== window.location.origin) return;
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.GIT_OPEN_FILE_MESSAGE) {
-        const data = event.data;
-        if (this.payload?.format !== "git" || data.path !== this.payload.source_path || typeof data.file !== "string"
-          || !data.file || /[\\:\0]/.test(data.file) || data.file.startsWith("/") || data.file.split("/").some((part: string) => part === ".." || part === "." || part === ".git")
-          || typeof data.commit !== "string" || !(data.commit === "worktree" || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(data.commit))) return;
-        let token: unknown;
-        try { token = JSON.parse(this.payload.text).token; } catch { return; }
-        if (typeof token !== "string" || data.token !== token) return;
-        this.notifyPort(() => this.ports.onGitOpenFile?.(data.path, data.commit, data.file));
-        return;
-      }
-      if (isExternalPreferenceRequest(event.data)) {
-        const data = event.data;
-        const renderId = (data as { render_id?: unknown }).render_id;
+      const message = decodeViewerToHostMessage(event.data);
+      if (!message) return;
+      if (isExternalPreferenceRequest(message)) {
+        const renderId = message.render_id;
         const path = this.payload?.external_output_path;
-        const current = () => typeof renderId === "string" && renderId === this.activeRenderId
+        const current = () => renderId === this.activeRenderId
           && !!path && this.payload?.external_output_path === path && !this.pendingExternalOpen && !this.clearing;
         if (!current()) return;
         this.notifyPort(async () => {
@@ -167,20 +158,24 @@ export class InlinePreview {
           let reason: string | null = null;
           try {
             if (!this.ports.onExternalPreference) throw new Error("Preference persistence unavailable");
-            value = await this.ports.onExternalPreference(data.key, data.value, current);
+            value = await this.ports.onExternalPreference(message.key, message.value, current);
           } catch {
             reason = "外部プレビューの表示設定を保存できませんでした。";
           }
           if (!current()) return;
-          this.frame.contentWindow?.postMessage({ type: EXTERNAL_PREFERENCE_RESULT,
-            render_id: renderId, request_id: data.request_id, key: data.key, value, reason }, window.location.origin);
+          this.postToViewer({
+            type: EXTERNAL_PREFERENCE_RESULT,
+            render_id: renderId,
+            request_id: message.request_id,
+            key: message.key,
+            value,
+            reason,
+          });
         });
         return;
       }
-      if (isExternalSourceNavigationRequest(event.data)) {
-        const renderId = (event.data as { render_id?: unknown }).render_id;
-        if (typeof renderId !== "string") return;
-        const data = event.data;
+      if (isExternalSourceNavigationRequest(message)) {
+        const renderId = message.render_id;
         const path = this.payload?.external_output_path;
         if (renderId !== this.activeRenderId || !path || this.pendingExternalOpen || this.clearing) return;
         const generation = ++this.sourceNavigationGeneration;
@@ -189,186 +184,158 @@ export class InlinePreview {
         if (!current()) return;
         const navigate = path ? this.externalSourceNavigators.get(path) : undefined;
         this.notifyPort(async () => {
-          const reason = navigate ? await navigate(data, current) : "元ソースの位置を特定できません。";
+          const reason = navigate ? await navigate(message, current) : "元ソースの位置を特定できません。";
           if (!current()) return;
-          this.frame.contentWindow?.postMessage({ type: EXTERNAL_SOURCE_NAVIGATION_RESULT,
-            render_id: renderId, request_id: data.request_id, reason }, window.location.origin);
+          this.postToViewer({
+            type: EXTERNAL_SOURCE_NAVIGATION_RESULT,
+            render_id: renderId,
+            request_id: message.request_id,
+            reason,
+          });
         });
         return;
       }
-      if (event.data?.type === READY_MESSAGE) {
-        this.ready = true;
-        if (this.pendingExternalOpen && !this.pendingExternalOpen.cancelled) this.sendPendingExternalOpen();
-        else this.send();
-        this.sendPreviewStatus();
-        this.sendOutputFolderState();
-        this.sendExternalSaveState();
-        if (this.pendingCloseFocus) this.focusCloseButton();
-        return;
-      }
-      if (event.data?.type === DISPLAY_COMMITTED_MESSAGE || event.data?.type === DISPLAY_FAILED_MESSAGE) {
-        if (typeof event.data.render_id !== "string") return;
-        this.handleExternalRenderResult(
-          event.data.render_id,
-          event.data.type === DISPLAY_COMMITTED_MESSAGE,
-        );
-        if (event.data.type === DISPLAY_COMMITTED_MESSAGE && this.activeRenderId === event.data.render_id
-          && this.payload?.external_output_path && !this.pendingExternalOpen && !this.clearing) {
-          this.frame.contentWindow?.postMessage({ type: EXTERNAL_PREFERENCE_READY,
-            render_id: this.activeRenderId }, window.location.origin);
-        }
-        return;
-      }
-      if (event.data?.type === CLEARED_MESSAGE) {
-        if (typeof event.data.render_id !== "string") return;
-        if (this.pendingExternalOpen?.rollbackRenderId === event.data.render_id) {
-          this.handleExternalRenderResult(event.data.render_id, true);
+      switch (message.type) {
+        case INLINE_PREVIEW_MESSAGES.GIT_OPEN_FILE_MESSAGE: {
+          if (this.payload?.format !== "git" || message.path !== this.payload.source_path
+            || !message.file || /[\\:\0]/.test(message.file) || message.file.startsWith("/")
+            || message.file.split("/").some((part: string) => part === ".." || part === "." || part === ".git")
+            || !(message.commit === "worktree" || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(message.commit))) return;
+          let token: unknown;
+          try { token = JSON.parse(this.payload.text).token; } catch { return; }
+          if (typeof token !== "string" || message.token !== token) return;
+          this.notifyPort(() => this.ports.onGitOpenFile?.(message.path, message.commit, message.file));
           return;
         }
-        this.pendingClearAcks.get(event.data.render_id)?.();
-        this.pendingClearAcks.delete(event.data.render_id);
-        return;
-      }
-      if (event.data?.type === FORMAT_CHANGE_MESSAGE) {
-        if (isViewerFormat(event.data.format)) {
-          this.notifyPort(() => this.ports.onFormatChange?.(event.data.format));
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE) {
-        if (typeof event.data.delimiter === "string") {
-          this.notifyPort(() => this.ports.onDelimiterChange?.(event.data.delimiter));
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.CSV_EDIT_MESSAGE) {
-        const { token, row, line, start, end, text } = event.data;
-        const payload = this.payload;
-        if (!this.clearing && !this.pendingCsvEdit && payload?.format === "csv" && !payload.external_output_path
-          && payload === this.csvTokenPayload && token === this.csvEditToken
-          && this.editedCsvPayload !== payload && this.ports.onCsvEdit
-          && this.ports.canEditCsv?.()
-          && typeof row === "string" && typeof text === "string"
-          && [line, start, end].every((value) => Number.isSafeInteger(value) && value >= 0)
-          && start <= end && end <= row.length) {
-          const edit = this.ports.onCsvEdit(row, line, start, end, text).then(() => {
-            this.editedCsvPayload = payload;
-          }).finally(() => {
-            this.pendingCsvEdit = null;
-          });
-          this.pendingCsvEdit = edit;
-          this.notifyPort(() => edit);
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.CSV_SAVE_MESSAGE) {
-        if (!this.clearing && this.payload?.format === "csv" && this.payload === this.csvTokenPayload
-          && event.data.token === this.csvEditToken
-          && !this.payload.external_output_path && this.ports.canEditCsv?.()) {
-          this.notifyPort(() => this.ports.onCsvSave?.());
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_COMMAND_MESSAGE) {
-        if (!this.clearing && this.payload?.format === "markdown" && !this.payload.external_output_path
-          && event.data.token === this.markdownEditToken
-          && this.ports.onMarkdownCommand
-          && this.ports.canEditMarkdown?.()
-          && isPreviewEditCommand(event.data.command)) {
-          this.notifyPort(() => this.ports.onMarkdownCommand?.(event.data.command));
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_SAVE_MESSAGE) {
-        if (!this.clearing && this.payload?.format === "markdown" && !this.payload.external_output_path
-          && event.data.token === this.markdownEditToken
-          && typeof event.data.saveAs === "boolean"
-          && this.ports.canEditMarkdown?.()) {
-          this.notifyPort(() => this.ports.onMarkdownSave?.(event.data.saveAs));
-        }
-        return;
-      }
-      if (event.data?.type === FONT_CHANGE_MESSAGE) {
-        if (typeof event.data.family === "string" && event.data.family.trim()) {
-          this.notifyPort(() => this.ports.onFontFamilyChange?.(event.data.family));
-        }
-        return;
-      }
-      if (event.data?.type === FULLSCREEN_CHANGE_MESSAGE) {
-        this.notifyPort(() => this.ports.onFullscreenChange?.());
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.CLOSE_MESSAGE) {
-        if (typeof event.data.return_focus === "boolean") {
-          this.notifyPort(() => this.ports.onClose?.(event.data.return_focus));
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE) {
-        this.notifyPort(() => this.ports.onRefresh?.());
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.HTML_MODE_CHANGE_MESSAGE) {
-        if (!this.clearing && this.payload?.format === "html" && !this.payload.external_output_path
-          && typeof event.data.dynamic === "boolean") {
-          this.dynamicHtml = event.data.dynamic;
-          this.ports.onHtmlModeChange?.(this.dynamicHtml);
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.REVEAL_OUTPUT_MESSAGE) {
-        if (this.outputFolderAvailable && !this.clearing && this.previewStatus?.kind !== "standard") {
-          this.notifyPort(() => this.ports.onRevealExternalOutput?.());
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.SAVE_EXTERNAL_PREVIEW_MESSAGE) {
-        if (!this.clearing
-          && this.externalSourceKind === "temporary"
-          && !this.externalSaving
-          && !this.previewStatus?.busy
-          && !this.previewStatus?.error
-          && this.previewStatus?.kind !== "standard") {
-          this.notifyPort(() => this.ports.onSaveExternalPreview?.());
-        }
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.SELECTION_CHANGE_MESSAGE) {
-        if (!isViewerSelection(event.data.selection)) return;
-        this.notifyPort(() => this.ports.onSelectionChange?.(event.data.selection));
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_LINK_MESSAGE) {
-        if (typeof event.data.href !== "string" || typeof event.data.newTab !== "boolean") return;
-        this.notifyPort(() => this.ports.onMarkdownLink?.(event.data.href, event.data.newTab));
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.MATH_CONTEXT_MENU_MESSAGE) {
-        if (
-          typeof event.data.latex !== "string"
-          || event.data.latex.length === 0
-          || typeof event.data.x !== "number"
-          || typeof event.data.y !== "number"
-          || !Number.isFinite(event.data.x)
-          || !Number.isFinite(event.data.y)
-        ) {
+        case READY_MESSAGE:
+          this.ready = true;
+          if (this.pendingExternalOpen && !this.pendingExternalOpen.cancelled) this.sendPendingExternalOpen();
+          else this.send();
+          this.sendPreviewStatus();
+          this.sendOutputFolderState();
+          this.sendExternalSaveState();
+          if (this.pendingCloseFocus) this.focusCloseButton();
+          return;
+        case DISPLAY_COMMITTED_MESSAGE:
+        case DISPLAY_FAILED_MESSAGE:
+          this.handleExternalRenderResult(
+            message.render_id,
+            message.type === DISPLAY_COMMITTED_MESSAGE,
+          );
+          if (message.type === DISPLAY_COMMITTED_MESSAGE && this.activeRenderId === message.render_id
+            && this.payload?.external_output_path && !this.pendingExternalOpen && !this.clearing) {
+            this.postToViewer({
+              type: EXTERNAL_PREFERENCE_READY,
+              render_id: this.activeRenderId,
+            });
+          }
+          return;
+        case CLEARED_MESSAGE:
+          if (this.pendingExternalOpen?.rollbackRenderId === message.render_id) {
+            this.handleExternalRenderResult(message.render_id, true);
+            return;
+          }
+          this.pendingClearAcks.get(message.render_id)?.();
+          this.pendingClearAcks.delete(message.render_id);
+          return;
+        case FORMAT_CHANGE_MESSAGE:
+          this.notifyPort(() => this.ports.onFormatChange?.(message.format));
+          return;
+        case INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE:
+          this.notifyPort(() => this.ports.onDelimiterChange?.(message.delimiter));
+          return;
+        case INLINE_PREVIEW_MESSAGES.CSV_EDIT_MESSAGE: {
+          const payload = this.payload;
+          if (!this.clearing && !this.pendingCsvEdit && payload?.format === "csv" && !payload.external_output_path
+            && payload === this.csvTokenPayload && message.token === this.csvEditToken
+            && this.editedCsvPayload !== payload && this.ports.onCsvEdit
+            && this.ports.canEditCsv?.()) {
+            const edit = this.ports.onCsvEdit(message.row, message.line, message.start, message.end, message.text).then(() => {
+              this.editedCsvPayload = payload;
+            }).finally(() => {
+              this.pendingCsvEdit = null;
+            });
+            this.pendingCsvEdit = edit;
+            this.notifyPort(() => edit);
+          }
           return;
         }
-        const rect = this.frame.getBoundingClientRect();
-        this.notifyPort(() => this.ports.onMathContextMenu?.(
-          event.data.latex,
-          rect.left + event.data.x,
-          rect.top + event.data.y,
-        ));
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.FOCUS_MESSAGE) {
-        this.setPreviewFocused(true);
-        return;
-      }
-      if (event.data?.type === INLINE_PREVIEW_MESSAGES.BLUR_MESSAGE) {
-        this.setPreviewFocused(false);
-        return;
+        case INLINE_PREVIEW_MESSAGES.CSV_SAVE_MESSAGE:
+          if (!this.clearing && this.payload?.format === "csv" && this.payload === this.csvTokenPayload
+            && message.token === this.csvEditToken
+            && !this.payload.external_output_path && this.ports.canEditCsv?.()) {
+            this.notifyPort(() => this.ports.onCsvSave?.());
+          }
+          return;
+        case INLINE_PREVIEW_MESSAGES.MARKDOWN_COMMAND_MESSAGE:
+          if (!this.clearing && this.payload?.format === "markdown" && !this.payload.external_output_path
+            && message.token === this.markdownEditToken
+            && this.ports.onMarkdownCommand
+            && this.ports.canEditMarkdown?.()) {
+            this.notifyPort(() => this.ports.onMarkdownCommand?.(message.command));
+          }
+          return;
+        case INLINE_PREVIEW_MESSAGES.MARKDOWN_SAVE_MESSAGE:
+          if (!this.clearing && this.payload?.format === "markdown" && !this.payload.external_output_path
+            && message.token === this.markdownEditToken
+            && this.ports.canEditMarkdown?.()) {
+            this.notifyPort(() => this.ports.onMarkdownSave?.(message.saveAs));
+          }
+          return;
+        case FONT_CHANGE_MESSAGE:
+          this.notifyPort(() => this.ports.onFontFamilyChange?.(message.family));
+          return;
+        case FULLSCREEN_CHANGE_MESSAGE:
+          this.notifyPort(() => this.ports.onFullscreenChange?.());
+          return;
+        case INLINE_PREVIEW_MESSAGES.CLOSE_MESSAGE:
+          this.notifyPort(() => this.ports.onClose?.(message.return_focus));
+          return;
+        case INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE:
+          this.notifyPort(() => this.ports.onRefresh?.());
+          return;
+        case INLINE_PREVIEW_MESSAGES.HTML_MODE_CHANGE_MESSAGE:
+          if (!this.clearing && this.payload?.format === "html" && !this.payload.external_output_path) {
+            this.dynamicHtml = message.dynamic;
+            this.ports.onHtmlModeChange?.(this.dynamicHtml);
+          }
+          return;
+        case INLINE_PREVIEW_MESSAGES.REVEAL_OUTPUT_MESSAGE:
+          if (this.outputFolderAvailable && !this.clearing && this.previewStatus?.kind !== "standard") {
+            this.notifyPort(() => this.ports.onRevealExternalOutput?.());
+          }
+          return;
+        case INLINE_PREVIEW_MESSAGES.SAVE_EXTERNAL_PREVIEW_MESSAGE:
+          if (!this.clearing
+            && this.externalSourceKind === "temporary"
+            && !this.externalSaving
+            && !this.previewStatus?.busy
+            && !this.previewStatus?.error
+            && this.previewStatus?.kind !== "standard") {
+            this.notifyPort(() => this.ports.onSaveExternalPreview?.());
+          }
+          return;
+        case INLINE_PREVIEW_MESSAGES.SELECTION_CHANGE_MESSAGE:
+          this.notifyPort(() => this.ports.onSelectionChange?.(message.selection));
+          return;
+        case INLINE_PREVIEW_MESSAGES.MARKDOWN_LINK_MESSAGE:
+          this.notifyPort(() => this.ports.onMarkdownLink?.(message.href, message.newTab));
+          return;
+        case INLINE_PREVIEW_MESSAGES.MATH_CONTEXT_MENU_MESSAGE: {
+          const rect = this.frame.getBoundingClientRect();
+          this.notifyPort(() => this.ports.onMathContextMenu?.(
+            message.latex,
+            rect.left + message.x,
+            rect.top + message.y,
+          ));
+          return;
+        }
+        case INLINE_PREVIEW_MESSAGES.FOCUS_MESSAGE:
+          this.setPreviewFocused(true);
+          return;
+        case INLINE_PREVIEW_MESSAGES.BLUR_MESSAGE:
+          this.setPreviewFocused(false);
+          return;
       }
     });
   }
@@ -502,47 +469,53 @@ export class InlinePreview {
 
   setFontFamily(family: string) {
     this.fontFamily = family;
-    this.sendFontFamily();
+    this.sendSettingsPatch({ fontFamily: family });
   }
 
   setFontSize(size: number) {
     this.fontSize = size;
-    this.sendFontSize();
+    this.sendSettingsPatch({ fontSize: size });
   }
 
   setMarkdownSoftBreaks(enabled: boolean) {
     this.markdownSoftBreaks = enabled;
-    this.sendMarkdownSoftBreaks();
+    this.sendSettingsPatch({ markdownSoftBreaks: enabled });
   }
 
   setMarkdownLineHeight(value: number) {
     this.markdownLineHeight = value;
-    this.sendMarkdownLineHeight();
+    this.sendSettingsPatch({ markdownLineHeight: value });
   }
 
   setMarkdownHeadingUnderlines(enabled: boolean) {
     this.markdownHeadingUnderlines = enabled;
-    this.sendMarkdownHeadingUnderlines();
+    this.sendSettingsPatch({ markdownHeadingUnderlines: enabled });
   }
 
   setMarkdownMathEnabled(enabled: boolean) {
     this.markdownMathEnabled = enabled;
-    this.sendMarkdownMath();
+    this.sendSettingsPatch({
+      markdownMathEnabled: this.markdownMathEnabled,
+      markdownMathAiCopyRecoveryEnabled: this.markdownMathAiCopyRecoveryEnabled,
+    });
   }
 
   setMarkdownMathAiCopyRecoveryEnabled(enabled: boolean) {
     this.markdownMathAiCopyRecoveryEnabled = enabled;
-    this.sendMarkdownMath();
+    this.sendSettingsPatch({
+      markdownMathEnabled: this.markdownMathEnabled,
+      markdownMathAiCopyRecoveryEnabled: this.markdownMathAiCopyRecoveryEnabled,
+    });
   }
 
   setEnabledStandardPreviews(enabled: EnabledStandardPreviews) {
     this.enabledStandardPreviews = { ...enabled };
-    this.sendEnabledStandardPreviews();
+    this.sendSettingsPatch({ enabledStandardPreviews: this.enabledStandardPreviews });
   }
 
   setPreviewCacheDirectory(directory: string | null) {
     this.previewCacheDirectory = directory && directory.trim().length > 0 ? directory : null;
-    this.sendPreviewCacheDirectory();
+    this.sendSettingsPatch({ previewCacheDirectory: this.previewCacheDirectory });
   }
 
   setFullscreen(fullscreen: boolean) {
@@ -794,12 +767,24 @@ export class InlinePreview {
 
   private sendSettings() {
     this.sendFullscreenState();
-    this.sendMarkdownSoftBreaks();
-    this.sendMarkdownLineHeight();
-    this.sendMarkdownHeadingUnderlines();
-    this.sendMarkdownMath();
-    this.sendEnabledStandardPreviews();
-    this.sendPreviewCacheDirectory();
+    const patch: ViewerSettingsPatch = {
+      markdownSoftBreaks: this.markdownSoftBreaks,
+      markdownMathEnabled: this.markdownMathEnabled,
+      markdownMathAiCopyRecoveryEnabled: this.markdownMathAiCopyRecoveryEnabled,
+      ...(this.fontFamily !== null ? { fontFamily: this.fontFamily } : {}),
+      ...(this.fontSize !== null ? { fontSize: this.fontSize } : {}),
+      ...(this.markdownLineHeight !== null ? { markdownLineHeight: this.markdownLineHeight } : {}),
+      ...(this.markdownHeadingUnderlines !== null
+        ? { markdownHeadingUnderlines: this.markdownHeadingUnderlines }
+        : {}),
+      ...(this.enabledStandardPreviews !== null
+        ? { enabledStandardPreviews: this.enabledStandardPreviews }
+        : {}),
+      ...(this.previewCacheDirectory !== undefined
+        ? { previewCacheDirectory: this.previewCacheDirectory }
+        : {}),
+    };
+    this.sendSettingsPatch(patch);
   }
 
   private postPayload(payload: ViewerPayload, renderId?: string) {
@@ -848,8 +833,6 @@ export class InlinePreview {
       }, window.location.origin);
       this.pendingMarkdownFragment = null;
     }
-    this.sendFontFamily();
-    this.sendFontSize();
     this.sendVisibilityFor(payload);
   }
 
@@ -1014,77 +997,24 @@ export class InlinePreview {
     });
   }
 
+  private postToViewer(message: HostToViewerMessage) {
+    this.frame.contentWindow?.postMessage(message, window.location.origin);
+  }
+
   private sendFullscreenState() {
     if (!this.ready) return;
-    this.frame.contentWindow?.postMessage({
+    this.postToViewer({
       type: FULLSCREEN_STATE_MESSAGE,
       fullscreen: this.fullscreen,
-    }, window.location.origin);
+    });
   }
 
-  private sendFontFamily() {
-    if (!this.ready || !this.fontFamily) return;
-    this.frame.contentWindow?.postMessage({
-      type: FONT_MESSAGE,
-      family: this.fontFamily,
-    }, window.location.origin);
-  }
-
-  private sendFontSize() {
-    if (!this.ready || this.fontSize === null) return;
-    this.frame.contentWindow?.postMessage({
-      type: FONT_SIZE_MESSAGE,
-      size: this.fontSize,
-    }, window.location.origin);
-  }
-
-  private sendMarkdownSoftBreaks() {
+  private sendSettingsPatch(settings: ViewerSettingsPatch) {
     if (!this.ready) return;
-    this.frame.contentWindow?.postMessage({
-      type: MARKDOWN_SOFT_BREAKS_MESSAGE,
-      enabled: this.markdownSoftBreaks,
-    }, window.location.origin);
-  }
-
-  private sendMarkdownLineHeight() {
-    if (!this.ready || this.markdownLineHeight === null) return;
-    this.frame.contentWindow?.postMessage({
-      type: MARKDOWN_LINE_HEIGHT_MESSAGE,
-      lineHeight: this.markdownLineHeight,
-    }, window.location.origin);
-  }
-
-  private sendMarkdownHeadingUnderlines() {
-    if (!this.ready || this.markdownHeadingUnderlines === null) return;
-    this.frame.contentWindow?.postMessage({
-      type: MARKDOWN_HEADING_UNDERLINES_MESSAGE,
-      enabled: this.markdownHeadingUnderlines,
-    }, window.location.origin);
-  }
-
-  private sendMarkdownMath() {
-    if (!this.ready) return;
-    this.frame.contentWindow?.postMessage({
-      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_MATH_MESSAGE,
-      mathEnabled: this.markdownMathEnabled,
-      aiCopyRecoveryEnabled: this.markdownMathAiCopyRecoveryEnabled,
-    }, window.location.origin);
-  }
-
-  private sendEnabledStandardPreviews() {
-    if (!this.ready || this.enabledStandardPreviews === null) return;
-    this.frame.contentWindow?.postMessage({
-      type: STANDARD_PREVIEWS_MESSAGE,
-      enabled: this.enabledStandardPreviews,
-    }, window.location.origin);
-  }
-
-  private sendPreviewCacheDirectory() {
-    if (!this.ready || this.previewCacheDirectory === undefined) return;
-    this.frame.contentWindow?.postMessage({
-      type: PREVIEW_CACHE_DIRECTORY_MESSAGE,
-      directory: this.previewCacheDirectory,
-    }, window.location.origin);
+    this.postToViewer({
+      type: SETTINGS_MESSAGE,
+      settings,
+    });
   }
 
   private notifyPort(operation: () => void | Promise<unknown>) {

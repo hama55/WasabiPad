@@ -325,11 +325,11 @@ pub(super) fn prepare_external_command(request: &ExternalCommandRequest) -> Resu
 pub(crate) fn run_external_command(
     request: ExternalCommandRequest,
     window: tauri::WebviewWindow,
-) -> Result<(), String> {
+) -> Result<(), crate::ipc_error::IpcError> {
     crate::access::require_main_window(&window)?;
     #[cfg(target_os = "windows")]
     {
-        let settings = wasabipad_core::load_settings().map_err(|error| error.to_string())?;
+        let settings = wasabipad_core::load_settings()?;
         crate::access::validate_registered_command_against_settings(
             &settings,
             &request.prefix,
@@ -338,20 +338,17 @@ pub(crate) fn run_external_command(
         )?;
         match prepare_external_command(&request)? {
             PreparedExternalCommand::Direct { executable, args } => {
-                std::process::Command::new(executable)
-                    .args(args)
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                std::process::Command::new(executable).args(args).spawn()?;
+                Ok(())
             }
             PreparedExternalCommand::ShellCommandLine(command_line) => {
-                spawn_command_line(&command_line)
+                spawn_command_line(&command_line).map_err(Into::into)
             }
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = request;
-        Err("この機能はWindowsでのみ使用できます".to_string())
+        Err("この機能はWindowsでのみ使用できます".into())
     }
 }

@@ -4,8 +4,9 @@ use tauri::{AppHandle, Manager};
 use wasabipad_core::{OfficeExcelSheetChunk, OfficePreview};
 
 use crate::access::{self, resolve_authorized_source_path};
+use crate::ipc_error::IpcError;
 use crate::office_preview;
-use crate::state::DocState;
+use crate::state::{self, DocState};
 
 #[tauri::command]
 pub(crate) async fn read_office_preview(
@@ -16,7 +17,7 @@ pub(crate) async fn read_office_preview(
     cache_directory: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<OfficePreview, String> {
+) -> Result<OfficePreview, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -32,20 +33,17 @@ pub(crate) async fn read_office_preview(
                 )?;
                 let plan = {
                     let state = app.state::<Mutex<DocState>>();
-                    let mut guard = state.lock().map_err(|_| "文書ロックに失敗しました".to_string())?;
-                    guard
-                        .0
-                        .prepare_archive_office_read(std::path::Path::new(&arc_path), &arc_entry)
-                        .map_err(|e| e.to_string())?
+                    state::with_doc(&state, |doc| {
+                        doc.prepare_archive_office_read(std::path::Path::new(&arc_path), &arc_entry)
+                    })??
                 };
                 let cache = access::validated_preview_cache_optional(cache_directory.as_deref())?;
-                let bytes = plan
-                    .read_with_cache(cache.as_ref())
-                    .map_err(|e| e.to_string())?;
+                let bytes = plan.read_with_cache(cache.as_ref())?;
                 (bytes, arc_entry)
             }
             _ => {
-                let raw_path = path.ok_or_else(|| "Officeファイルパスが指定されていません".to_string())?;
+                let raw_path =
+                    path.ok_or_else(|| IpcError::from("Officeファイルパスが指定されていません"))?;
                 let authorized = resolve_authorized_source_path(
                     &app,
                     &label,
@@ -61,15 +59,14 @@ pub(crate) async fn read_office_preview(
             std::path::Path::new(&target_name),
             effective_extension.as_deref(),
         )
-        .ok_or_else(|| "対応していないOfficeファイル形式です".to_string())?;
+        .ok_or_else(|| IpcError::from("対応していないOfficeファイル形式です"))?;
         let parsed = wasabipad_core::parse_office_document(&bytes, kind)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| IpcError::from(e.to_string()))?;
         Ok(app
             .state::<office_preview::OfficeSessionStore>()
             .insert(label, parsed))
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -83,7 +80,7 @@ pub(crate) async fn read_office_sheet_range(
     col_count: usize,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<OfficeExcelSheetChunk, String> {
+) -> Result<OfficeExcelSheetChunk, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -100,8 +97,7 @@ pub(crate) async fn read_office_sheet_range(
                 },
             )
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -110,15 +106,14 @@ pub(crate) async fn read_office_media(
     media_id: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         app.state::<office_preview::OfficeSessionStore>()
             .read_media(&label, &session_id, &media_id)
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -128,15 +123,14 @@ pub(crate) async fn search_office_preview(
     query: wasabipad_core::OfficeSearchQuery,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<wasabipad_core::OfficeSearchOutcome, String> {
+) -> Result<wasabipad_core::OfficeSearchOutcome, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<office_preview::OfficeSessionStore>()
             .search(&label, &session_id, &query)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -144,7 +138,7 @@ pub(crate) fn release_office_session(
     session_id: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_viewer_or_main(&window)?;
     app.state::<office_preview::OfficeSessionStore>()
         .release(window.label(), &session_id)

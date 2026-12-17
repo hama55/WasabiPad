@@ -5,10 +5,13 @@ import { comparePos } from "../editor/editor-math";
 import { imageMimeType } from "./image-formats";
 import {
   INLINE_PREVIEW_MESSAGES,
+  type HostToViewerMessage,
   type PreviewEditCommand,
   type PreviewScrollMode,
+  type ViewerToHostMessage,
 } from "../preview/inline-preview-protocol";
-import { getSetting, isValidMarkdownLineHeight } from "../settings/settings";
+import { getSetting } from "../settings/settings";
+import { isValidMarkdownLineHeight } from "../settings/settings-schema";
 import { resolveArchiveAssetEntry, resolveAssetPath } from "./viewer-assets";
 import type { ViewerActiveSession, ViewerRenderState, ViewerSessionHost } from "./viewer-controller";
 import { markImageLoadFailure } from "./viewer-image";
@@ -38,7 +41,7 @@ export interface ViewerMarkdownControllerHost extends ViewerSessionHost {
   readonly archiveAssetSession: ArchiveAssetSession;
   getCurrentState(): ViewerRenderState;
   setCurrentSelection(selection: ViewerSelectionWithCaret | null): void;
-  postToParent(message: unknown): void;
+  postToParent(message: ViewerToHostMessage): void;
   runOperation(title: string, operation: () => void | Promise<unknown>): void;
   renderCurrentViewer(): Promise<boolean>;
   retainAssetUrl(url: string, generation: number): boolean;
@@ -59,7 +62,7 @@ export interface ViewerMarkdownController {
   ): { handledIncrementally: boolean };
   render(text: string, state: ViewerRenderState): Promise<boolean>;
   onPublished(state: ViewerRenderState): void;
-  onMessage(data: Record<string, unknown>): boolean;
+  onMessage(data: HostToViewerMessage): boolean;
   onClear(): void;
   isInlineEditable(): boolean;
   handleContextMenu(event: MouseEvent, target: Element): boolean;
@@ -615,10 +618,9 @@ export function createViewerMarkdownController(host: ViewerMarkdownControllerHos
       readyForFragment = state.format === "markdown" ? readyForFragment : false;
       if (state.format !== "markdown") pendingFragment = null;
     },
-    onMessage(data: Record<string, unknown>): boolean {
+    onMessage(data: HostToViewerMessage): boolean {
       const state = host.getCurrentState();
       if (data.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_FRAGMENT_MESSAGE) {
-        if (typeof data.fragment !== "string") return true;
         const fragment = data.fragment;
         pendingFragment = fragment;
         if (!host.content.classList.contains("viewer-loading")
@@ -631,45 +633,39 @@ export function createViewerMarkdownController(host: ViewerMarkdownControllerHos
         }
         return true;
       }
-      if (data.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_SOFT_BREAKS_MESSAGE) {
-        if (typeof data.enabled !== "boolean") return true;
-        if (softBreaks === data.enabled) return true;
-        softBreaks = data.enabled;
-        if (state.format === "markdown") {
+      if (data.type === INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE) {
+        const patch = data.settings;
+        let needsRerender = false;
+        if (patch.markdownSoftBreaks !== undefined && softBreaks !== patch.markdownSoftBreaks) {
+          softBreaks = patch.markdownSoftBreaks;
+          if (state.format === "markdown") needsRerender = true;
+        }
+        if (patch.markdownLineHeight !== undefined
+          && isValidMarkdownLineHeight(patch.markdownLineHeight)
+          && lineHeight !== patch.markdownLineHeight) {
+          applyLineHeight(patch.markdownLineHeight);
+        }
+        if (patch.markdownHeadingUnderlines !== undefined) {
+          headingUnderlines = applyMarkdownHeadingUnderlinesMessage(
+            document.documentElement,
+            headingUnderlines,
+            data,
+          );
+        }
+        const nextMath = patch.markdownMathEnabled ?? mathEnabled;
+        const nextAi = patch.markdownMathAiCopyRecoveryEnabled ?? mathAiCopyRecoveryEnabled;
+        if (mathEnabled !== nextMath || mathAiCopyRecoveryEnabled !== nextAi) {
+          mathEnabled = nextMath;
+          mathAiCopyRecoveryEnabled = nextAi;
+          if (state.format === "markdown" && !state.externalOutputPath) needsRerender = true;
+        }
+        if (needsRerender) {
           host.runOperation("ビューを更新できませんでした", host.renderCurrentViewer);
         }
-        return true;
-      }
-      if (data.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_LINE_HEIGHT_MESSAGE) {
-        const nextLineHeight = data.lineHeight;
-        if (!isValidMarkdownLineHeight(nextLineHeight)) return true;
-        if (lineHeight === nextLineHeight) return true;
-        applyLineHeight(nextLineHeight);
-        return true;
-      }
-      if (data.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_HEADING_UNDERLINES_MESSAGE) {
-        headingUnderlines = applyMarkdownHeadingUnderlinesMessage(
-          document.documentElement,
-          headingUnderlines,
-          data,
-        );
-        return true;
-      }
-      if (data.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_MATH_MESSAGE) {
-        const nextMath = typeof data.mathEnabled === "boolean" ? data.mathEnabled : mathEnabled;
-        const nextAi = typeof data.aiCopyRecoveryEnabled === "boolean"
-          ? data.aiCopyRecoveryEnabled
-          : mathAiCopyRecoveryEnabled;
-        if (mathEnabled === nextMath && mathAiCopyRecoveryEnabled === nextAi) return true;
-        mathEnabled = nextMath;
-        mathAiCopyRecoveryEnabled = nextAi;
-        if (state.format === "markdown" && !state.externalOutputPath) {
-          host.runOperation("ビューを更新できませんでした", host.renderCurrentViewer);
-        }
-        return true;
+        return false;
       }
       if (data.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_EDIT_STATE_MESSAGE) {
-        const nextEditable = data.editable === true;
+        const nextEditable = data.editable;
         if (editable !== nextEditable) {
           editable = nextEditable;
           if (state.format === "markdown" && !state.externalOutputPath) {

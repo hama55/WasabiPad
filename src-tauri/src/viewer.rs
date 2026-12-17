@@ -7,7 +7,10 @@ use std::sync::{
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use wasabipad_core::{PosC, EVENT_VIEWER_UPDATE};
 
-use crate::state::{with_doc, State};
+use crate::{
+    ipc_error::IpcError,
+    state::{lock_or_err, lock_recover, with_doc, State},
+};
 
 fn viewer_label(id: u64) -> String {
     format!("viewer-{}", id)
@@ -92,7 +95,24 @@ pub(crate) struct ViewerStore(pub(crate) Mutex<HashMap<String, ViewerPayload>>);
 
 impl ViewerStore {
     pub(crate) fn remove_for_owner(&self, owner_label: &str) {
-        crate::state::lock_recover(&self.0).remove(owner_label);
+        lock_recover(&self.0).remove(owner_label);
+    }
+
+    pub(crate) fn source_paths(
+        &self,
+        label: &str,
+    ) -> Result<(Option<std::path::PathBuf>, Option<std::path::PathBuf>), IpcError> {
+        let guard = lock_or_err(&self.0, "ビュー状態")?;
+        let Some(payload) = guard.get(label) else {
+            return Ok((None, None));
+        };
+        Ok((
+            payload.source_path.as_deref().map(std::path::PathBuf::from),
+            payload
+                .external_output_path
+                .as_deref()
+                .map(std::path::PathBuf::from),
+        ))
     }
 }
 
@@ -237,32 +257,28 @@ pub(crate) async fn open_viewer(
     app: AppHandle,
     doc_state: State<'_>,
     state: tauri::State<'_, ViewerStore>,
-) -> Result<String, String> {
+) -> Result<String, IpcError> {
     // 形式名入りのタイトルは payload 受信後にフロントが設定する。ここは生成時の暫定表示。
     let title = app.package_info().name.clone();
     let label = viewer_label(VIEWER_ID.fetch_add(1, Ordering::Relaxed));
     let archive_source = with_doc(&doc_state, |doc| doc.viewer_source())?;
-    state
-        .0
-        .lock()
-        .map_err(|_| "ビューの準備に失敗しました".to_string())?
-        .insert(
-            label.clone(),
-            ViewerPayload {
-                format,
-                text,
-                selection,
-                source_path,
-                effective_extension,
-                archive_path: archive_source
-                    .as_ref()
-                    .map(|(path, _)| path.to_string_lossy().into_owned()),
-                archive_entry: archive_source.map(|(_, entry)| entry),
-                external_output_path: None,
-                window_title: None,
-                command_output: None,
-            },
-        );
+    lock_or_err(&state.0, "ビュー状態")?.insert(
+        label.clone(),
+        ViewerPayload {
+            format,
+            text,
+            selection,
+            source_path,
+            effective_extension,
+            archive_path: archive_source
+                .as_ref()
+                .map(|(path, _)| path.to_string_lossy().into_owned()),
+            archive_entry: archive_source.map(|(_, entry)| entry),
+            external_output_path: None,
+            window_title: None,
+            command_output: None,
+        },
+    );
 
     let window =
         match WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("viewer.html".into()))
@@ -275,7 +291,7 @@ pub(crate) async fn open_viewer(
             Ok(window) => window,
             Err(error) => {
                 state.remove_for_owner(&label);
-                return Err(error.to_string());
+                return Err(error.into());
             }
         };
     install_find_shortcut_guard(&window, Arc::new(std::sync::atomic::AtomicBool::new(true)));
@@ -287,7 +303,7 @@ pub(crate) fn open_command_output_viewer(
     command_label: String,
     request_id: String,
     app: &AppHandle,
-) -> Result<String, String> {
+) -> Result<String, IpcError> {
     let label = viewer_label(VIEWER_ID.fetch_add(1, Ordering::Relaxed));
     let payload = ViewerPayload {
         format: ViewerFormat::Html,
@@ -301,22 +317,18 @@ pub(crate) fn open_command_output_viewer(
         window_title: Some(title.clone()),
         command_output: Some(CommandOutputPreviewState::Loading { command_label }),
     };
-    app.state::<ViewerStore>()
-        .0
-        .lock()
-        .map_err(|_| "ビューの準備に失敗しました".to_string())?
-        .insert(label.clone(), payload);
-    app.state::<CommandOutputViewerRegistry>()
-        .0
-        .lock()
-        .map_err(|_| "コマンド出力ビューの準備に失敗しました".to_string())?
-        .insert(
-            label.clone(),
-            CommandOutputWindowEntry {
-                request_id,
-                output_path: None,
-            },
-        );
+    lock_or_err(&app.state::<ViewerStore>().0, "ビュー状態")?.insert(label.clone(), payload);
+    lock_or_err(
+        &app.state::<CommandOutputViewerRegistry>().0,
+        "コマンド出力ビュー状態",
+    )?
+    .insert(
+        label.clone(),
+        CommandOutputWindowEntry {
+            request_id,
+            output_path: None,
+        },
+    );
 
     let window =
         match WebviewWindowBuilder::new(app, &label, WebviewUrl::App("viewer.html".into()))
@@ -329,8 +341,10 @@ pub(crate) fn open_command_output_viewer(
             Ok(window) => window,
             Err(error) => {
                 app.state::<ViewerStore>().remove_for_owner(&label);
-                let _ = app.state::<CommandOutputViewerRegistry>().take_for_owner(&label);
-                return Err(error.to_string());
+                let _ = app
+                    .state::<CommandOutputViewerRegistry>()
+                    .take_for_owner(&label);
+                return Err(error.into());
             }
         };
     install_find_shortcut_guard(&window, Arc::new(std::sync::atomic::AtomicBool::new(true)));
@@ -351,7 +365,9 @@ pub(crate) fn update_command_output_viewer(
         }
         return false;
     };
-    if let Ok(mut entries) = app.state::<CommandOutputViewerRegistry>().0.lock() {
+    {
+        let registry = app.state::<CommandOutputViewerRegistry>();
+        let mut entries = lock_recover(&registry.0);
         if let Some(entry) = entries.get_mut(label) {
             entry.output_path = external_output_path.clone();
         }
@@ -375,14 +391,11 @@ pub(crate) fn update_command_output_viewer(
 pub(crate) fn take_viewer_payload(
     label: String,
     state: tauri::State<'_, ViewerStore>,
-) -> Result<ViewerPayload, String> {
-    state
-        .0
-        .lock()
-        .map_err(|_| "ビューの読込みに失敗しました".to_string())?
+) -> Result<ViewerPayload, IpcError> {
+    lock_or_err(&state.0, "ビュー状態")?
         .get(&label)
         .cloned()
-        .ok_or_else(|| "表示内容が見つかりません".to_string())
+        .ok_or_else(|| IpcError::from("表示内容が見つかりません"))
 }
 
 pub(crate) fn update_viewer(
@@ -391,34 +404,20 @@ pub(crate) fn update_viewer(
     selection: Option<ViewerSelection>,
     app: AppHandle,
     state: tauri::State<'_, ViewerStore>,
-) -> Result<bool, String> {
+) -> Result<bool, IpcError> {
     let Some(window) = app.get_webview_window(&label) else {
-        state
-            .0
-            .lock()
-            .map_err(|_| "ビューの更新に失敗しました".to_string())?
-            .remove(&label);
+        lock_or_err(&state.0, "ビュー状態")?.remove(&label);
         return Ok(false);
     };
     let payload = {
-        let payloads = state
-            .0
-            .lock()
-            .map_err(|_| "ビューの更新に失敗しました".to_string())?;
+        let payloads = lock_or_err(&state.0, "ビュー状態")?;
         let Some(current) = payloads.get(&label) else {
             return Ok(false);
         };
         next_viewer_payload(current, text, selection)
     };
-    window
-        .emit(EVENT_VIEWER_UPDATE, &payload)
-        .map_err(|e| e.to_string())?;
-    if let Some(current) = state
-        .0
-        .lock()
-        .map_err(|_| "ビューの更新に失敗しました".to_string())?
-        .get_mut(&label)
-    {
+    window.emit(EVENT_VIEWER_UPDATE, &payload)?;
+    if let Some(current) = lock_or_err(&state.0, "ビュー状態")?.get_mut(&label) {
         *current = payload;
     }
     Ok(true)
@@ -428,15 +427,11 @@ pub(crate) fn close_viewer(
     label: String,
     app: AppHandle,
     state: tauri::State<'_, ViewerStore>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     if let Some(window) = app.get_webview_window(&label) {
-        window.close().map_err(|error| error.to_string())?;
+        window.close()?;
     }
-    state
-        .0
-        .lock()
-        .map_err(|_| "ビューの終了処理に失敗しました".to_string())?
-        .remove(&label);
+    lock_or_err(&state.0, "ビュー状態")?.remove(&label);
     Ok(())
 }
 

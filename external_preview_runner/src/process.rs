@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) fn default_work_root() -> PathBuf {
+pub fn default_work_root() -> PathBuf {
     std::env::temp_dir()
         .join("WasabiPad")
         .join("external-preview")
@@ -198,7 +198,7 @@ fn read_bounded_stderr<R: Read>(mut reader: R) -> CapturedStream {
 }
 
 #[allow(dead_code)]
-pub(crate) fn run_command_output_in_memory(
+pub fn run_command_output_in_memory(
     executable: &Path,
     resolved_args: &[String],
     working_dir: &Path,
@@ -217,7 +217,7 @@ pub(crate) fn run_command_output_in_memory(
 }
 
 #[allow(dead_code)]
-pub(crate) fn run_command_output_to_file<F>(
+pub fn run_command_output_to_file<F>(
     executable: &Path,
     build_args: F,
     output_format: ExternalPreviewFormat,
@@ -630,7 +630,7 @@ fn stop_child(child: &mut Child, reason: String) -> String {
 }
 
 #[cfg(windows)]
-pub(crate) fn resolve_system_root_executable(
+pub fn resolve_system_root_executable(
     system_root: Option<&std::ffi::OsStr>,
     relative: &str,
 ) -> PathBuf {
@@ -643,7 +643,7 @@ pub(crate) fn resolve_system_root_executable(
 }
 
 #[cfg(windows)]
-pub(crate) fn system_root_executable(relative: &str) -> PathBuf {
+pub fn system_root_executable(relative: &str) -> PathBuf {
     resolve_system_root_executable(std::env::var_os("SystemRoot").as_deref(), relative)
 }
 

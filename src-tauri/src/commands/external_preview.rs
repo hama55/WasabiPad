@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 use tauri::{AppHandle, Manager};
 
 use crate::access::{self, resolve_authorized_source_path};
 use crate::external_preview_runner;
+use crate::ipc_error::IpcError;
 use crate::viewer::{self, CommandOutputPreviewState, ViewerFormat};
 
 #[derive(Debug, serde::Deserialize, ts_rs::TS)]
@@ -67,19 +69,27 @@ fn replace_command_output_arg(template: &str, value: &str, output_path: Option<&
     result
 }
 
-#[tauri::command]
-pub(crate) async fn open_command_output_preview(
+struct PreparedCommandOutput {
+    executable: PathBuf,
+    args_template: Vec<String>,
+    command_label: String,
+    title: String,
+    value: String,
+    output_format: external_preview_runner::ExternalPreviewFormat,
+    output_mode: external_preview_runner::ExternalPreviewOutputMode,
+    working_directory: Option<String>,
+    work_root: Option<String>,
+}
+
+fn prepare_command_output_plan(
+    settings_json: &str,
     request: CommandOutputPreviewRequest,
-    window: tauri::WebviewWindow,
-    app: AppHandle,
-) -> Result<String, String> {
-    access::require_main_window(&window)?;
+) -> Result<PreparedCommandOutput, IpcError> {
     if request.value.contains('\0') || request.value.trim().is_empty() {
-        return Err("対象文字列が空または不正です".to_string());
+        return Err("対象文字列が空または不正です".into());
     }
-    let settings_json = wasabipad_core::load_settings().map_err(|error| error.to_string())?;
     access::validate_registered_command_preview_against_settings(
-        &settings_json,
+        settings_json,
         &request.prefix,
         &request.command,
         request.output_format,
@@ -95,19 +105,19 @@ pub(crate) async fn open_command_output_preview(
     let tokens = access::parse_external_preview_arguments(&combined)?;
     let (executable, args_template) = tokens
         .split_first()
-        .ok_or_else(|| "コマンドが空です".to_string())?;
+        .ok_or_else(|| IpcError::from("コマンドが空です"))?;
     access::ensure_non_shell_preview_executable(executable)?;
     let args_template = args_template.to_vec();
     if !args_template.iter().any(|arg| arg.contains("{string}")) {
-        return Err("コマンド出力プレビューの引数には {string} を含めてください".to_string());
+        return Err("コマンド出力プレビューの引数には {string} を含めてください".into());
     }
     let has_output = args_template.iter().any(|arg| arg.contains("{output}"));
     match request.output_mode {
         external_preview_runner::ExternalPreviewOutputMode::Memory if has_output => {
-            return Err("メモリ出力では {output} を使用できません".to_string());
+            return Err("メモリ出力では {output} を使用できません".into());
         }
         external_preview_runner::ExternalPreviewOutputMode::File if !has_output => {
-            return Err("ファイル出力の引数には {output} を含めてください".to_string());
+            return Err("ファイル出力の引数には {output} を含めてください".into());
         }
         _ => {}
     }
@@ -118,13 +128,137 @@ pub(crate) async fn open_command_output_preview(
         request.label.trim().to_string()
     };
     let title = format_command_output_title(&command_label, &request.value);
+    Ok(PreparedCommandOutput {
+        executable: PathBuf::from(executable),
+        args_template,
+        command_label,
+        title,
+        value: request.value,
+        output_format: request.output_format,
+        output_mode: request.output_mode,
+        working_directory: request.working_directory,
+        work_root: request.work_root,
+    })
+}
+
+fn viewer_format_for(output_format: external_preview_runner::ExternalPreviewFormat) -> ViewerFormat {
+    match output_format {
+        external_preview_runner::ExternalPreviewFormat::Html => ViewerFormat::Html,
+        external_preview_runner::ExternalPreviewFormat::Svg => ViewerFormat::Image,
+    }
+}
+
+fn notify_command_output_error(
+    viewer_label: &str,
+    app: &AppHandle,
+    command_label: String,
+    failure: external_preview_runner::CapturedFailure,
+) {
+    viewer::update_command_output_viewer(
+        viewer_label,
+        app,
+        ViewerFormat::Html,
+        None,
+        CommandOutputPreviewState::Error {
+            command_label,
+            message: failure.message,
+            stderr: failure.stderr,
+            stdout: failure.stdout,
+        },
+    );
+}
+
+fn message_failure(message: String) -> external_preview_runner::CapturedFailure {
+    external_preview_runner::CapturedFailure {
+        message,
+        stderr: None,
+        stdout: None,
+    }
+}
+
+fn execute_command_output_job(
+    app: &AppHandle,
+    operations: &external_preview_runner::ExternalPreviewOperations,
+    request_id: &str,
+    cancelled: &Arc<AtomicBool>,
+    runtime: Option<&Arc<Mutex<external_preview_runner::ActiveRuntime>>>,
+    plan: &PreparedCommandOutput,
+) -> Result<(ViewerFormat, String), external_preview_runner::CapturedFailure> {
+    let viewer_format = viewer_format_for(plan.output_format);
+    match plan.output_mode {
+        external_preview_runner::ExternalPreviewOutputMode::Memory => {
+            let working_dir = plan
+                .working_directory
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|path| path.is_dir())
+                .unwrap_or_else(std::env::temp_dir);
+            let resolved_args = plan
+                .args_template
+                .iter()
+                .map(|arg| replace_command_output_arg(arg, &plan.value, None))
+                .collect::<Vec<_>>();
+            let bytes = external_preview_runner::run_command_output_in_memory(
+                &plan.executable,
+                &resolved_args,
+                &working_dir,
+                cancelled,
+                runtime,
+            )?;
+            let virtual_path = operations
+                .finish_command_memory_success(request_id, cancelled, plan.output_format, bytes)
+                .map_err(message_failure)?;
+            Ok((viewer_format, virtual_path))
+        }
+        external_preview_runner::ExternalPreviewOutputMode::File => {
+            let root = plan
+                .work_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(external_preview_runner::default_work_root);
+            let result = external_preview_runner::run_command_output_to_file(
+                &plan.executable,
+                |output_path| {
+                    let out_str = output_path.to_string_lossy();
+                    plan.args_template
+                        .iter()
+                        .map(|arg| replace_command_output_arg(arg, &plan.value, Some(&out_str)))
+                        .collect()
+                },
+                plan.output_format,
+                &root,
+                cancelled,
+                runtime,
+            )?;
+            operations
+                .finish_command_file_success(request_id, cancelled, &result.output_path, &root)
+                .map_err(message_failure)?;
+            if plan.output_format == external_preview_runner::ExternalPreviewFormat::Svg {
+                access::allow_asset_scope_for_file(app, &result.output_path);
+            }
+            Ok((viewer_format, result.output_path.to_string_lossy().into_owned()))
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn open_command_output_preview(
+    request: CommandOutputPreviewRequest,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<String, IpcError> {
+    access::require_main_window(&window)?;
+    let settings_json = wasabipad_core::load_settings()?;
+    let plan = prepare_command_output_plan(&settings_json, request)?;
     let request_id = format!(
         "cmd-output-{}",
         COMMAND_OUTPUT_REQUEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     let viewer_label = viewer::open_command_output_viewer(
-        title,
-        command_label.clone(),
+        plan.title.clone(),
+        plan.command_label.clone(),
         request_id.clone(),
         &app,
     )?;
@@ -136,177 +270,48 @@ pub(crate) async fn open_command_output_preview(
     let cancelled = match operations.register_command_output(&request_id) {
         Ok(cancelled) => cancelled,
         Err(error) => {
-            viewer::update_command_output_viewer(
+            notify_command_output_error(
                 &viewer_label,
                 &app,
-                ViewerFormat::Html,
-                None,
-                CommandOutputPreviewState::Error {
-                    command_label,
-                    message: error,
-                    stderr: None,
-                    stdout: None,
-                },
+                plan.command_label,
+                message_failure(error),
             );
             return Ok(viewer_label);
         }
     };
     let runtime = operations.active_runtime(&request_id);
-    let executable = std::path::PathBuf::from(executable);
-    let value = request.value;
-    let output_format = request.output_format;
-    let output_mode = request.output_mode;
-    let working_directory = request.working_directory;
-    let work_root = request.work_root;
     let app_for_task = app.clone();
     let viewer_label_for_task = viewer_label.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = operations.guard(request_id.clone(), cancelled.clone());
-        let viewer_format = match output_format {
-            external_preview_runner::ExternalPreviewFormat::Html => ViewerFormat::Html,
-            external_preview_runner::ExternalPreviewFormat::Svg => ViewerFormat::Image,
-        };
-        match output_mode {
-            external_preview_runner::ExternalPreviewOutputMode::Memory => {
-                let working_dir = working_directory
-                    .as_deref()
-                    .map(std::path::PathBuf::from)
-                    .filter(|path| path.is_dir())
-                    .unwrap_or_else(std::env::temp_dir);
-                let resolved_args = args_template
-                    .iter()
-                    .map(|arg| replace_command_output_arg(arg, &value, None))
-                    .collect::<Vec<_>>();
-                match external_preview_runner::run_command_output_in_memory(
-                    &executable,
-                    &resolved_args,
-                    &working_dir,
-                    &cancelled,
-                    runtime.as_ref(),
-                ) {
-                    Ok(bytes) => match operations.finish_command_memory_success(
-                        &request_id,
-                        &cancelled,
-                        output_format,
-                        bytes,
-                    ) {
-                        Ok(virtual_path) => {
-                            viewer::update_command_output_viewer(
-                                &viewer_label_for_task,
-                                &app_for_task,
-                                viewer_format,
-                                Some(virtual_path),
-                                CommandOutputPreviewState::Ready {
-                                    command_label,
-                                    output_format,
-                                },
-                            );
-                        }
-                        Err(message) => {
-                            viewer::update_command_output_viewer(
-                                &viewer_label_for_task,
-                                &app_for_task,
-                                ViewerFormat::Html,
-                                None,
-                                CommandOutputPreviewState::Error {
-                                    command_label,
-                                    message,
-                                    stderr: None,
-                                    stdout: None,
-                                },
-                            );
-                        }
+        match execute_command_output_job(
+            &app_for_task,
+            &operations,
+            &request_id,
+            &cancelled,
+            runtime.as_ref(),
+            &plan,
+        ) {
+            Ok((viewer_format, output_path)) => {
+                viewer::update_command_output_viewer(
+                    &viewer_label_for_task,
+                    &app_for_task,
+                    viewer_format,
+                    Some(output_path),
+                    CommandOutputPreviewState::Ready {
+                        command_label: plan.command_label,
+                        output_format: plan.output_format,
                     },
-                    Err(failure) => {
-                        viewer::update_command_output_viewer(
-                            &viewer_label_for_task,
-                            &app_for_task,
-                            ViewerFormat::Html,
-                            None,
-                            CommandOutputPreviewState::Error {
-                                command_label,
-                                message: failure.message,
-                                stderr: failure.stderr,
-                                stdout: failure.stdout,
-                            },
-                        );
-                    }
-                }
+                );
             }
-            external_preview_runner::ExternalPreviewOutputMode::File => {
-                let root = work_root
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(external_preview_runner::default_work_root);
-                match external_preview_runner::run_command_output_to_file(
-                    &executable,
-                    |output_path| {
-                        let out_str = output_path.to_string_lossy();
-                        args_template
-                            .iter()
-                            .map(|arg| replace_command_output_arg(arg, &value, Some(&out_str)))
-                            .collect()
-                    },
-                    output_format,
-                    &root,
-                    &cancelled,
-                    runtime.as_ref(),
-                ) {
-                    Ok(result) => match operations.finish_command_file_success(
-                        &request_id,
-                        &cancelled,
-                        &result.output_path,
-                        &root,
-                    ) {
-                        Ok(()) => {
-                            if output_format == external_preview_runner::ExternalPreviewFormat::Svg {
-                                access::allow_asset_scope_for_file(&app_for_task, &result.output_path);
-                            }
-                            let output_str = result.output_path.to_string_lossy().into_owned();
-                            viewer::update_command_output_viewer(
-                                &viewer_label_for_task,
-                                &app_for_task,
-                                viewer_format,
-                                Some(output_str),
-                                CommandOutputPreviewState::Ready {
-                                    command_label,
-                                    output_format,
-                                },
-                            );
-                        }
-                        Err(message) => {
-                            viewer::update_command_output_viewer(
-                                &viewer_label_for_task,
-                                &app_for_task,
-                                ViewerFormat::Html,
-                                None,
-                                CommandOutputPreviewState::Error {
-                                    command_label,
-                                    message,
-                                    stderr: None,
-                                    stdout: None,
-                                },
-                            );
-                        }
-                    },
-                    Err(failure) => {
-                        viewer::update_command_output_viewer(
-                            &viewer_label_for_task,
-                            &app_for_task,
-                            ViewerFormat::Html,
-                            None,
-                            CommandOutputPreviewState::Error {
-                                command_label,
-                                message: failure.message,
-                                stderr: failure.stderr,
-                                stdout: failure.stdout,
-                            },
-                        );
-                    }
-                }
+            Err(failure) => {
+                notify_command_output_error(
+                    &viewer_label_for_task,
+                    &app_for_task,
+                    plan.command_label,
+                    failure,
+                );
             }
         }
     });
@@ -320,9 +325,9 @@ pub(crate) async fn external_preview_resolve(
     window: tauri::WebviewWindow,
     app: AppHandle,
     operations: tauri::State<'_, external_preview_runner::ExternalPreviewOperations>,
-) -> Result<Option<external_preview_runner::ExternalPreviewResolved>, String> {
+) -> Result<Option<external_preview_runner::ExternalPreviewResolved>, IpcError> {
     access::require_main_window(&window)?;
-    let settings = wasabipad_core::load_settings().map_err(|error| error.to_string())?;
+    let settings = wasabipad_core::load_settings()?;
     access::validate_external_preview_adapter_against_settings(
         &settings,
         &request.adapter_id,
@@ -353,8 +358,7 @@ pub(crate) async fn external_preview_resolve(
         }
         Ok(resolved)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -364,16 +368,16 @@ pub(crate) async fn external_preview_generate(
     window: tauri::WebviewWindow,
     app: AppHandle,
     operations: tauri::State<'_, external_preview_runner::ExternalPreviewOperations>,
-) -> Result<String, String> {
+) -> Result<String, IpcError> {
     access::require_main_window(&window)?;
     if request
         .work_root
         .as_deref()
         .is_some_and(|root| root.trim().is_empty())
     {
-        return Err("External preview work root cannot be empty.".to_owned());
+        return Err("External preview work root cannot be empty.".into());
     }
-    let settings = wasabipad_core::load_settings().map_err(|error| error.to_string())?;
+    let settings = wasabipad_core::load_settings()?;
     access::validate_external_preview_request_against_settings(&settings, &request)?;
     let operations = operations.inner().clone();
     let request_id = request.request_id.clone();
@@ -409,14 +413,16 @@ pub(crate) async fn external_preview_generate(
                     ),
                 )
             });
-            return operations.finish_memory_session_success(
-                &request.request_id,
-                &cancelled,
-                request.output_format,
-                bytes,
-                session_record,
-                displayed_output_path.as_deref(),
-            );
+            return operations
+                .finish_memory_session_success(
+                    &request.request_id,
+                    &cancelled,
+                    request.output_format,
+                    bytes,
+                    session_record,
+                    displayed_output_path.as_deref(),
+                )
+                .map_err(IpcError::from);
         }
         let result = external_preview_runner::run_external_preview_with_runtime(
             &executable,
@@ -453,7 +459,7 @@ pub(crate) async fn external_preview_generate(
         Ok(access::strip_windows_verbatim_prefix(&result.output_path))
     })
     .await
-    .map_err(|error| format!("External preview generation failed: {error}"))?
+    .map_err(|error| IpcError::Message(format!("External preview generation failed: {error}")))?
 }
 
 #[tauri::command]
@@ -464,7 +470,7 @@ pub(crate) async fn external_preview_save(
     overwrite: bool,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<external_preview_runner::ExternalPreviewSaveOutcome, String> {
+) -> Result<external_preview_runner::ExternalPreviewSaveOutcome, IpcError> {
     access::require_main_window(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -491,8 +497,7 @@ pub(crate) async fn external_preview_save(
         }
         Ok(outcome)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -500,9 +505,9 @@ pub(crate) fn external_preview_cancel(
     request_id: String,
     window: tauri::WebviewWindow,
     operations: tauri::State<'_, external_preview_runner::ExternalPreviewOperations>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
-    operations.cancel(&request_id)
+    operations.cancel(&request_id).map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -510,15 +515,16 @@ pub(crate) async fn external_preview_cleanup(
     output_path: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
         let output_path = PathBuf::from(output_path);
-        operations.cleanup_retired_output(&output_path)
+        operations
+            .cleanup_retired_output(&output_path)
+            .map_err(IpcError::from)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -526,29 +532,27 @@ pub(crate) async fn external_preview_discard(
     output_path: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
         let output_path = PathBuf::from(output_path);
-        operations.discard_output(&output_path)
+        operations.discard_output(&output_path).map_err(IpcError::from)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
 pub(crate) async fn external_preview_cleanup_all(
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
-        operations.cleanup_all()
+        operations.cleanup_all().map_err(IpcError::from)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -556,10 +560,10 @@ pub(crate) async fn external_preview_cleanup_stale(
     work_roots: Vec<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let settings_json = wasabipad_core::load_settings().map_err(|error| error.to_string())?;
+        let settings_json = wasabipad_core::load_settings()?;
         let validated_roots = access::validate_external_preview_cleanup_roots_against_settings(
             &settings_json,
             &work_roots,
@@ -567,10 +571,9 @@ pub(crate) async fn external_preview_cleanup_stale(
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
         let mut roots = vec![external_preview_runner::default_work_root()];
         roots.extend(validated_roots);
-        operations.cleanup_stale_roots(&roots)
+        operations.cleanup_stale_roots(&roots).map_err(IpcError::from)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[cfg(test)]
@@ -597,5 +600,121 @@ mod tests {
             replace_command_output_arg("--expr={string} --out={output}", "x^2", None),
             "--expr=x^2 --out={output}"
         );
+    }
+
+    // Feature: コマンド出力プレビューの実行計画構築と入力検証
+    // Scenario: 不正入力・未登録コマンド・シェル実行・プレースホルダ不整合を拒否し正常設定から計画を構築する
+    // Given: メモリ出力・ファイル出力の登録コマンドを含む settings.json
+    // When: prepare_command_output_plan を各種不正リクエストと正常リクエストで呼ぶ
+    // Then: 不正時はエラーを返し、正常時は既定ラベル・タイトル・実行ファイル・引数テンプレートを返す
+    #[test]
+    fn prepares_command_output_plan_and_rejects_invalid_requests() {
+        use super::{prepare_command_output_plan, CommandOutputPreviewRequest};
+        use crate::external_preview_runner::{ExternalPreviewFormat, ExternalPreviewOutputMode};
+
+        let settings = r#"{
+            "registeredCommands": [
+                {
+                    "label": "Plot",
+                    "prefix": "",
+                    "command": "node plot.js --expr {string}",
+                    "valueKind": "string",
+                    "outputPreview": true,
+                    "outputFormat": "html",
+                    "outputMode": "memory"
+                },
+                {
+                    "label": "BadMem",
+                    "prefix": "",
+                    "command": "node plot.js --expr {string} --out {output}",
+                    "valueKind": "string",
+                    "outputPreview": true,
+                    "outputFormat": "html",
+                    "outputMode": "memory"
+                },
+                {
+                    "label": "BadFile",
+                    "prefix": "",
+                    "command": "node plot.js --expr {string}",
+                    "valueKind": "string",
+                    "outputPreview": true,
+                    "outputFormat": "svg",
+                    "outputMode": "file"
+                },
+                {
+                    "label": "ShellCmd",
+                    "prefix": "",
+                    "command": "cmd.exe /c echo {string}",
+                    "valueKind": "string",
+                    "outputPreview": true,
+                    "outputFormat": "html",
+                    "outputMode": "memory"
+                }
+            ]
+        }"#;
+
+        let base = CommandOutputPreviewRequest {
+            label: "  ".into(),
+            prefix: String::new(),
+            command: "node plot.js --expr {string}".into(),
+            value: "x^2".into(),
+            output_format: ExternalPreviewFormat::Html,
+            output_mode: ExternalPreviewOutputMode::Memory,
+            working_directory: None,
+            work_root: None,
+        };
+        let plan = prepare_command_output_plan(settings, base).unwrap();
+        assert_eq!(plan.command_label, "コマンド出力プレビュー");
+        assert_eq!(plan.title, "コマンド出力プレビュー — x^2");
+        assert_eq!(plan.executable, std::path::PathBuf::from("node"));
+        assert_eq!(plan.args_template, vec!["plot.js", "--expr", "{string}"]);
+
+        let empty_value = CommandOutputPreviewRequest {
+            label: "Plot".into(),
+            prefix: String::new(),
+            command: "node plot.js --expr {string}".into(),
+            value: "   ".into(),
+            output_format: ExternalPreviewFormat::Html,
+            output_mode: ExternalPreviewOutputMode::Memory,
+            working_directory: None,
+            work_root: None,
+        };
+        assert!(prepare_command_output_plan(settings, empty_value).is_err());
+
+        let mem_with_output = CommandOutputPreviewRequest {
+            label: "BadMem".into(),
+            prefix: String::new(),
+            command: "node plot.js --expr {string} --out {output}".into(),
+            value: "x^2".into(),
+            output_format: ExternalPreviewFormat::Html,
+            output_mode: ExternalPreviewOutputMode::Memory,
+            working_directory: None,
+            work_root: None,
+        };
+        assert!(prepare_command_output_plan(settings, mem_with_output).is_err());
+
+        let file_without_output = CommandOutputPreviewRequest {
+            label: "BadFile".into(),
+            prefix: String::new(),
+            command: "node plot.js --expr {string}".into(),
+            value: "x^2".into(),
+            output_format: ExternalPreviewFormat::Svg,
+            output_mode: ExternalPreviewOutputMode::File,
+            working_directory: None,
+            work_root: None,
+        };
+        assert!(prepare_command_output_plan(settings, file_without_output).is_err());
+
+        let shell_cmd = CommandOutputPreviewRequest {
+            label: "ShellCmd".into(),
+            prefix: String::new(),
+            command: "cmd.exe /c echo {string}".into(),
+            value: "x^2".into(),
+            output_format: ExternalPreviewFormat::Html,
+            output_mode: ExternalPreviewOutputMode::Memory,
+            working_directory: None,
+            work_root: None,
+        };
+        assert!(prepare_command_output_plan(settings, shell_cmd).is_err());
     }
 }

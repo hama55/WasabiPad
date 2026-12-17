@@ -6,15 +6,13 @@ pub(crate) async fn save_pasted_image(
     mime_type: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<String, String> {
+) -> Result<String, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| doc.save_pasted_image(&bytes, &mime_type))?
-            .map_err(|e| e.to_string())
+        Ok(with_doc(&state, |doc| doc.save_pasted_image(&bytes, &mime_type))??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -22,21 +20,19 @@ pub(crate) async fn cleanup_unused_images(
     path: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
         let requested = PathBuf::from(path);
-        with_doc(&state, |doc| {
+        Ok(with_doc(&state, |doc| {
             if doc.display_path() != Some(requested.as_path()) {
                 return Ok(());
             }
             doc.cleanup_unused_images()
-        })?
-        .map_err(|e| e.to_string())
+        })??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -48,18 +44,16 @@ pub(crate) async fn save_diagram_image(
     archive_entry: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<String, String> {
+) -> Result<String, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| {
+        Ok(with_doc(&state, |doc| {
             doc.check_diagram_source(&PathBuf::from(source_path), archive_entry.as_deref())?;
             doc.save_diagram_image(&bytes, &mime_type, shared)
-        })?
-        .map_err(|error| error.to_string())
+        })??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -68,18 +62,16 @@ pub(crate) async fn finish_diagram_assets(
     archive_entry: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| {
+        Ok(with_doc(&state, |doc| {
             doc.check_diagram_source(&PathBuf::from(source_path), archive_entry.as_deref())?;
             doc.finish_diagram_assets()
-        })?
-        .map_err(|error| error.to_string())
+        })??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -88,7 +80,7 @@ pub(crate) async fn read_diagram_asset(
     source_path: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
@@ -102,14 +94,12 @@ pub(crate) async fn read_diagram_asset(
             )?;
         }
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| {
+        Ok::<Vec<u8>, IpcError>(with_doc(&state, |doc| {
             doc.check_diagram_source(&PathBuf::from(source_path), None)?;
             doc.read_diagram_asset(&PathBuf::from(path))
-        })?
-        .map_err(|error| error.to_string())
+        })??)
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -126,18 +116,16 @@ pub(crate) async fn apply_diagram_edit(
     archive_entry: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<EditResult, String> {
+) -> Result<EditResult, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| {
+        Ok(with_doc(&state, |doc| {
             doc.check_diagram_source(&PathBuf::from(source_path), archive_entry.as_deref())?;
             doc.apply_diagram_edit(start, end, caret_before, &text, &expected, &expected_line)
-        })?
-        .map_err(|error| error.to_string())
+        })??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 
@@ -148,7 +136,7 @@ pub(crate) async fn read_archive_asset(
     cache_directory: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_string();
     access::authorize_viewer_archive_for_window(
@@ -163,13 +151,10 @@ pub(crate) async fn read_archive_asset(
         let state = app.state::<Mutex<DocState>>();
         let archive = PathBuf::from(archive_path);
         let cache = access::validated_preview_cache_optional(cache_directory.as_deref())?;
-        let plan = with_doc(&state, |doc| doc.prepare_archive_asset_read(&archive, &entry))?
-            .map_err(|error| error.to_string())?;
-        plan.read_with_cache(cache.as_ref())
-            .map_err(|error| error.to_string())
+        let plan = with_doc(&state, |doc| doc.prepare_archive_asset_read(&archive, &entry))??;
+        Ok::<Vec<u8>, IpcError>(plan.read_with_cache(cache.as_ref())?)
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -179,7 +164,7 @@ pub(crate) async fn read_file_asset(
     cache_directory: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_string();
     let _ = resolve_authorized_source_path(
@@ -193,13 +178,10 @@ pub(crate) async fn read_file_asset(
         let state = app.state::<Mutex<DocState>>();
         let path = PathBuf::from(path);
         let cache = access::validated_preview_cache_optional(cache_directory.as_deref())?;
-        let plan = with_doc(&state, |doc| doc.prepare_file_asset_read(&path))?
-            .map_err(|error| error.to_string())?;
-        plan.read_with_cache(cache.as_ref())
-            .map_err(|error| error.to_string())
+        let plan = with_doc(&state, |doc| doc.prepare_file_asset_read(&path))??;
+        Ok::<Vec<u8>, IpcError>(plan.read_with_cache(cache.as_ref())?)
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 

@@ -29,7 +29,7 @@ import {
 } from "../preview/external-preview-adapter-model";
 import { THEME_LABELS, THEMES, type Theme } from "./theme";
 import { isPreviewPlacement } from "../preview/preview-layout";
-import type { ViewerFormat } from "../api";
+import type { PreviewCacheInfo } from "../api";
 import {
   isStandardPreviewEnabled,
   STANDARD_PREVIEW_FORMATS,
@@ -44,17 +44,6 @@ export interface SettingsPanelPorts {
   setTheme: (theme: Theme) => void;
   getSetting: <K extends keyof Settings>(key: K) => Settings[K];
   setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
-  applyFontFamily: (family: string) => void;
-  applyFontSize: (size: number) => void;
-  applyIndent: (size: number) => void;
-  applyPreviewFontSize: (size: number) => void;
-  applyMarkdownSoftBreaks: (enabled: boolean) => void;
-  applyMarkdownLineHeight: (value: number) => void;
-  applyMarkdownHeadingUnderlines: (enabled: boolean) => void;
-  applyMarkdownMathEnabled?: (enabled: boolean) => void;
-  applyMarkdownMathAiCopyRecoveryEnabled?: (enabled: boolean) => void;
-  applyEnabledStandardPreviews?: (enabled: Record<ViewerFormat, boolean>) => void;
-  applyPreviewCacheDirectory?: (directory: string | null) => void;
   pickPreviewCacheDirectory?: (defaultPath?: string) => string | null | Promise<string | null>;
   pickExternalPreviewTemporaryDirectory?: (defaultPath?: string) => string | null | Promise<string | null>;
   flushSettings: () => Promise<void>;
@@ -68,10 +57,7 @@ export interface SettingsPanelPorts {
   resetSettings: () => void | Promise<void>;
 }
 
-export interface PreviewCacheInfo {
-  directory: string;
-  bytes: number;
-}
+export type { PreviewCacheInfo };
 
 export interface SettingsCloseHandle {
   close: () => void;
@@ -738,7 +724,6 @@ function standardPreviewTogglesField(
       };
       if (autoCheckbox) autoCheckbox.disabled = !checkbox.checked;
       ports.setSetting("enabledStandardPreviews", next);
-      ports.applyEnabledStandardPreviews?.(next);
       onChanged();
     });
 
@@ -782,14 +767,12 @@ function fontFamilyField(ports: SettingsPanelPorts): HTMLElement {
   return selectField("フォント", "font-family", fontOptions(ports.getSetting("fontFamily")),
     ports.getSetting("fontFamily"), (value) => {
       ports.setSetting("fontFamily", value);
-      ports.applyFontFamily(value);
     });
 }
 
 function editorFontSizeField(ports: SettingsPanelPorts): HTMLElement {
   return numberField("文字サイズ", "font-size", ports.getSetting("fontSize"), (value) => {
     ports.setSetting("fontSize", value);
-    ports.applyFontSize(value);
   });
 }
 
@@ -798,14 +781,12 @@ function indentField(ports: SettingsPanelPorts): HTMLElement {
     String(ports.getSetting("indentSize")), (value) => {
       const size = Number(value);
       ports.setSetting("indentSize", size);
-      ports.applyIndent(size);
     });
 }
 
 function previewFontSizeField(ports: SettingsPanelPorts): HTMLElement {
   return numberField("プレビュー文字サイズ", "preview-font-size", ports.getSetting("previewFontSize"), (value) => {
     ports.setSetting("previewFontSize", value);
-    ports.applyPreviewFontSize(value);
   });
 }
 
@@ -825,7 +806,6 @@ function previewOpenPlacementField(ports: SettingsPanelPorts): HTMLElement {
 function markdownLineHeightField(ports: SettingsPanelPorts): HTMLElement {
   return numberField("Markdown行間", "markdown-line-height", ports.getSetting("markdownLineHeight"), (value) => {
     ports.setSetting("markdownLineHeight", value);
-    ports.applyMarkdownLineHeight(value);
   }, {
     min: MIN_MARKDOWN_LINE_HEIGHT,
     max: MAX_MARKDOWN_LINE_HEIGHT,
@@ -841,7 +821,6 @@ function markdownSoftBreaksField(ports: SettingsPanelPorts): HTMLElement {
     ports.getSetting("markdownSoftBreaks"),
     (enabled) => {
       ports.setSetting("markdownSoftBreaks", enabled);
-      ports.applyMarkdownSoftBreaks(enabled);
     },
   );
 }
@@ -853,7 +832,6 @@ function markdownHeadingUnderlinesField(ports: SettingsPanelPorts): HTMLElement 
     ports.getSetting("markdownHeadingUnderlines"),
     (enabled) => {
       ports.setSetting("markdownHeadingUnderlines", enabled);
-      ports.applyMarkdownHeadingUnderlines(enabled);
     },
   );
 }
@@ -897,7 +875,6 @@ function markdownMathField(ports: SettingsPanelPorts): HTMLElement {
     ports.getSetting("markdownMathAiCopyRecoveryEnabled"),
     (enabled) => {
       ports.setSetting("markdownMathAiCopyRecoveryEnabled", enabled);
-      ports.applyMarkdownMathAiCopyRecoveryEnabled?.(enabled);
     },
   );
   const aiInput = aiRow.querySelector("input")!;
@@ -908,7 +885,6 @@ function markdownMathField(ports: SettingsPanelPorts): HTMLElement {
     ports.getSetting("markdownMathEnabled"),
     (enabled) => {
       ports.setSetting("markdownMathEnabled", enabled);
-      ports.applyMarkdownMathEnabled?.(enabled);
       aiInput.disabled = !enabled;
     },
   );
@@ -1032,7 +1008,6 @@ function previewCacheField(ports: SettingsPanelPorts): HTMLElement {
         return;
       }
       currentDirectory = directory;
-      ports.applyPreviewCacheDirectory?.(directory);
       location.textContent = directory;
       location.title = directory;
       refreshInfo();

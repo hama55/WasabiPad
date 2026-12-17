@@ -1,6 +1,5 @@
 import type { DocInfo, Encoding, Eol, ReadEncoding } from "../api";
-import { splitArchiveEntryPath } from "../shared/archive-path";
-import { isArchiveFormat } from "../generated/Protocol";
+import { classificationPathForSource, splitArchiveEntryPath } from "../shared/archive-path";
 import { formatTitleBar } from "../shared/format";
 import { basename } from "../shared/path";
 
@@ -95,13 +94,11 @@ export function classificationPathOf(
     & Partial<Pick<DocumentSession, "archiveEntry" | "effectiveExtension">>,
 ): string {
   const path = session.selectedRelPath || session.savePath || session.displayPath;
-  if (!path || !session.effectiveExtension) return path;
-  if (session.archiveEntry || splitArchiveEntryPath(path)) {
-    // archive形式は書庫を開くための指定であり、内部項目の分類には使わない。
-    if (isArchiveFormat(session.effectiveExtension)) return path;
-    return `${path}.${session.effectiveExtension}`;
-  }
-  return documentPathOf(session);
+  return classificationPathForSource(
+    path,
+    Boolean(session.archiveEntry || splitArchiveEntryPath(path)),
+    session.effectiveExtension,
+  ) ?? "";
 }
 
 export function sessionFromDocInfo(

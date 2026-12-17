@@ -8,6 +8,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 wasabipad-core = { path = "../core" }
+wasabipad-external-preview = { path = "../external_preview_runner" }
 # protocol-asset: Markdown ビューが画像を file から読むための asset プロトコル
 # 権限は capabilities/ の静的定義を使う。未使用の dynamic-acl だけを外し、他の既定 feature は維持する。
 tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6", "protocol-asset"] }
@@ -19,9 +20,6 @@ sha2 = "0.10"
 getrandom = "0.3"
 ts-rs = "12.0"
 tauri-plugin-clipboard-manager = "2"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [dev-dependencies]
 

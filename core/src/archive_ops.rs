@@ -152,6 +152,55 @@ impl ArchiveAssetReadPlan {
     }
 }
 
+// アーカイブのパス検証・パスワード取得だけを DocState のロック中に行い、
+// 実際のアーカイブ一覧取得 (7z / zip 読み込み) をロック外で実行できるようにする。
+pub struct ArchiveListPlan {
+    kind: ArchiveListKind,
+}
+
+enum ArchiveListKind {
+    Port {
+        archive: PathBuf,
+        password: Zeroizing<String>,
+        port: Arc<dyn ArchivePort>,
+    },
+    ClonedFile(std::fs::File),
+    DirectFile(PathBuf),
+}
+
+impl ArchiveListPlan {
+    pub fn read(self) -> io::Result<Vec<String>> {
+        match self.kind {
+            ArchiveListKind::Port {
+                archive,
+                password,
+                port,
+            } => port
+                .list(&archive, &password)
+                .map_err(|error| annotate_sevenz_error_for(&port, &password, error)),
+            ArchiveListKind::ClonedFile(file) => {
+                let bytes = fileio::read_locked_limit(
+                    &file,
+                    fileio::MAX_ARCHIVE_BYTES,
+                    "256MBを超えるアーカイブは直接展開できません",
+                )?;
+                crate::archive::list(&bytes)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "アーカイブを読み取れません"))
+            }
+            ArchiveListKind::DirectFile(archive_path) => {
+                let file = std::fs::File::open(archive_path)?;
+                let bytes = fileio::read_locked_limit(
+                    &file,
+                    fileio::MAX_ARCHIVE_BYTES,
+                    "256MBを超えるアーカイブは直接展開できません",
+                )?;
+                crate::archive::list(&bytes)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "アーカイブを読み取れません"))
+            }
+        }
+    }
+}
+
 pub(crate) struct ArchiveSession {
     // 選択時に展開した画像をプレビューへ所有権移譲し、二重展開とテキスト化を避ける。
     asset: Option<CachedArchiveAsset>,
@@ -434,13 +483,13 @@ impl ArchiveSession {
         Ok((text, Some((enc, eol)), false, entry_open_as))
     }
 
-    pub(crate) fn list_for_target(
+    pub(crate) fn prepare_list_for_target(
         &self,
         source: &DocumentSource,
         open_as: Option<OpenAs>,
         rel_path: &str,
         resolved_rel: Option<PathBuf>,
-    ) -> io::Result<Option<Vec<String>>> {
+    ) -> io::Result<Option<ArchiveListPlan>> {
         let open_as_for = |path: &Path| {
             (source.display_path() == Some(path))
                 .then_some(open_as)
@@ -458,14 +507,16 @@ impl ArchiveSession {
                 .clone()
                 .filter(|p| self.supports_path(p, open_as_for(p)))
         };
-        if let Some(p) = archive_abs {
-            return self
-                .port
-                .list(&p, self.password(&p))
-                .map(Some)
-                .map_err(|e| self.annotate_error(&p, e));
+        if let Some(archive) = archive_abs {
+            return Ok(Some(ArchiveListPlan {
+                kind: ArchiveListKind::Port {
+                    password: Zeroizing::new(self.password(&archive).to_string()),
+                    archive,
+                    port: Arc::clone(&self.port),
+                },
+            }));
         }
-        let bytes = if rel_path.is_empty() {
+        if rel_path.is_empty() {
             let Target::Archive { source_file, .. } = &source.target else {
                 return Ok(None);
             };
@@ -475,26 +526,18 @@ impl ArchiveSession {
                     "アーカイブを読み込めません。再度開いてください",
                 ));
             };
-            fileio::read_locked_limit(
-                source_file,
-                fileio::MAX_ARCHIVE_BYTES,
-                "256MBを超えるアーカイブは直接展開できません",
-            )?
-        } else {
-            let Some(archive_path) = resolved_rel else {
-                return Ok(None);
-            };
-            let file = std::fs::File::open(archive_path)?;
-            fileio::read_locked_limit(
-                &file,
-                fileio::MAX_ARCHIVE_BYTES,
-                "256MBを超えるアーカイブは直接展開できません",
-            )?
+            return Ok(Some(ArchiveListPlan {
+                kind: ArchiveListKind::ClonedFile(source_file.try_clone()?),
+            }));
+        }
+        let Some(archive_path) = resolved_rel else {
+            return Ok(None);
         };
-        crate::archive::list(&bytes)
-            .map(Some)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "アーカイブを読み取れません"))
+        Ok(Some(ArchiveListPlan {
+            kind: ArchiveListKind::DirectFile(archive_path),
+        }))
     }
+
 
     pub(crate) fn list_entries_pruning(&mut self, archive: &Path) -> io::Result<Vec<String>> {
         let port = Arc::clone(&self.port);

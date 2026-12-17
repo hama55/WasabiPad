@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
 use crate::access::{self, resolve_authorized_source_path};
+use crate::ipc_error::IpcError;
 use crate::state::{self, BinaryArchiveCache, DocState};
 
 fn load_authorized_archive_binary(
@@ -10,7 +11,7 @@ fn load_authorized_archive_binary(
     label: &str,
     archive_path: &str,
     entry: &str,
-) -> Result<std::sync::Arc<Vec<u8>>, String> {
+) -> Result<std::sync::Arc<Vec<u8>>, IpcError> {
     access::authorize_viewer_archive_for_window(
         app,
         label,
@@ -28,18 +29,20 @@ fn load_authorized_archive_binary(
             state::with_doc(&state, |doc| {
                 doc.prepare_archive_binary_preview_read(archive, entry)
                     .map(|_| ())
-            })?
-            .map_err(|error| error.to_string())?;
+            })??;
         }
         return Ok(bytes);
     }
     let state = app.state::<Mutex<DocState>>();
     let plan = state::with_doc(&state, |doc| {
         doc.prepare_archive_binary_preview_read(archive, entry)
-    })?
-    .map_err(|error| error.to_string())?;
-    let bytes = std::sync::Arc::new(plan.read_with_cache(None).map_err(|error| error.to_string())?);
-    cache.put(archive.to_path_buf(), entry.to_string(), std::sync::Arc::clone(&bytes));
+    })??;
+    let bytes = std::sync::Arc::new(plan.read_with_cache(None)?);
+    cache.put(
+        archive.to_path_buf(),
+        entry.to_string(),
+        std::sync::Arc::clone(&bytes),
+    );
     Ok(bytes)
 }
 
@@ -50,7 +53,7 @@ pub(crate) async fn probe_binary_preview(
     archive_entry: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<wasabipad_core::BinaryPreviewInfo, String> {
+) -> Result<wasabipad_core::BinaryPreviewInfo, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -61,7 +64,8 @@ pub(crate) async fn probe_binary_preview(
                 source_kind: wasabipad_core::BinaryPreviewSourceKind::Archive,
             });
         }
-        let raw_path = path.ok_or_else(|| "バイナリプレビューの対象パスがありません".to_owned())?;
+        let raw_path =
+            path.ok_or_else(|| IpcError::from("バイナリプレビューの対象パスがありません"))?;
         let authorized = resolve_authorized_source_path(
             &app,
             &label,
@@ -69,10 +73,9 @@ pub(crate) async fn probe_binary_preview(
             false,
             "バイナリプレビューのパスが表示中の文書と一致しません",
         )?;
-        wasabipad_core::probe_file_binary(&authorized).map_err(|error| error.to_string())
+        Ok(wasabipad_core::probe_file_binary(&authorized)?)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -84,15 +87,18 @@ pub(crate) async fn read_binary_chunk(
     length: u64,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         if let (Some(archive), Some(entry)) = (archive_path, archive_entry) {
             let full = load_authorized_archive_binary(&app, &label, &archive, &entry)?;
-            return Ok::<Vec<u8>, String>(wasabipad_core::slice_binary_chunk(&full, offset, length));
+            return Ok::<Vec<u8>, IpcError>(wasabipad_core::slice_binary_chunk(
+                &full, offset, length,
+            ));
         }
-        let raw_path = path.ok_or_else(|| "バイナリプレビューの対象パスがありません".to_owned())?;
+        let raw_path =
+            path.ok_or_else(|| IpcError::from("バイナリプレビューの対象パスがありません"))?;
         let authorized = resolve_authorized_source_path(
             &app,
             &label,
@@ -100,11 +106,13 @@ pub(crate) async fn read_binary_chunk(
             false,
             "バイナリプレビューのパスが表示中の文書と一致しません",
         )?;
-        wasabipad_core::read_file_binary_chunk(&authorized, offset, length)
-            .map_err(|error| error.to_string())
+        Ok(wasabipad_core::read_file_binary_chunk(
+            &authorized,
+            offset,
+            length,
+        )?)
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -119,7 +127,7 @@ pub(crate) async fn search_binary_preview(
     forward: bool,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -132,7 +140,8 @@ pub(crate) async fn search_binary_preview(
                 forward,
             ));
         }
-        let raw_path = path.ok_or_else(|| "バイナリプレビューの対象パスがありません".to_owned())?;
+        let raw_path =
+            path.ok_or_else(|| IpcError::from("バイナリプレビューの対象パスがありません"))?;
         let authorized = resolve_authorized_source_path(
             &app,
             &label,
@@ -140,9 +149,12 @@ pub(crate) async fn search_binary_preview(
             false,
             "バイナリプレビューのパスが表示中の文書と一致しません",
         )?;
-        wasabipad_core::search_file_binary(&authorized, &needle, from_offset, forward)
-            .map_err(|error| error.to_string())
+        Ok(wasabipad_core::search_file_binary(
+            &authorized,
+            &needle,
+            from_offset,
+            forward,
+        )?)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }

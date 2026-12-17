@@ -4,6 +4,7 @@ import {
   PREVIEW_MIN_WIDTH,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  clampSidebarWidth,
   isPreviewFullscreen,
   isPreviewOpenButtonShown,
   isPreviewShown,
@@ -18,7 +19,6 @@ import {
   previewToggleLeft,
   sidebarToggleLeft,
 } from "./pane-toggle";
-import { clampSidebarWidth } from "../settings/settings";
 import type { PreviewLayoutState } from "./preview-controller";
 
 export interface PaneLayoutHost {

@@ -600,8 +600,8 @@ describe("Feature: inline preview", () => {
     }));
 
     expect(postMessage).toHaveBeenCalledWith({
-      type: INLINE_PREVIEW_MESSAGES.FONT_MESSAGE,
-      family: "Meiryo, sans-serif",
+      type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE,
+      settings: expect.objectContaining({ fontFamily: "Meiryo, sans-serif" }),
     }, window.location.origin);
   });
 
@@ -622,8 +622,8 @@ describe("Feature: inline preview", () => {
     }));
 
     expect(postMessage).toHaveBeenCalledWith({
-      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_SOFT_BREAKS_MESSAGE,
-      enabled: false,
+      type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE,
+      settings: expect.objectContaining({ markdownSoftBreaks: false }),
     }, window.location.origin);
   });
 
@@ -645,8 +645,8 @@ describe("Feature: inline preview", () => {
     preview.setMarkdownSoftBreaks(false);
 
     expect(postMessage).toHaveBeenLastCalledWith({
-      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_SOFT_BREAKS_MESSAGE,
-      enabled: false,
+      type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE,
+      settings: { markdownSoftBreaks: false },
     }, window.location.origin);
   });
 
@@ -667,8 +667,8 @@ describe("Feature: inline preview", () => {
     }));
 
     expect(postMessage).toHaveBeenCalledWith({
-      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_LINE_HEIGHT_MESSAGE,
-      lineHeight: 1.8,
+      type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE,
+      settings: expect.objectContaining({ markdownLineHeight: 1.8 }),
     }, window.location.origin);
   });
 
@@ -689,8 +689,8 @@ describe("Feature: inline preview", () => {
     }));
 
     expect(postMessage).toHaveBeenCalledWith({
-      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_HEADING_UNDERLINES_MESSAGE,
-      enabled: true,
+      type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE,
+      settings: expect.objectContaining({ markdownHeadingUnderlines: true }),
     }, window.location.origin);
   });
 
@@ -914,8 +914,8 @@ describe("Feature: inline preview", () => {
     }));
 
     expect(postMessage).toHaveBeenCalledWith({
-      type: INLINE_PREVIEW_MESSAGES.FONT_SIZE_MESSAGE,
-      size: 20,
+      type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE,
+      settings: expect.objectContaining({ fontSize: 20 }),
     }, window.location.origin);
   });
 
@@ -1325,10 +1325,11 @@ it("Scenario: syncs previewCacheDirectory changes to the inline viewer iframe", 
 
   const cacheMessages = post.mock.calls
     .map(([message]) => message)
-    .filter((message) => message.type === INLINE_PREVIEW_MESSAGES.PREVIEW_CACHE_DIRECTORY_MESSAGE);
+    .filter((message) => message.type === INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE
+      && "previewCacheDirectory" in message.settings);
   expect(cacheMessages).toEqual([
-    { type: INLINE_PREVIEW_MESSAGES.PREVIEW_CACHE_DIRECTORY_MESSAGE, directory: "D:\\cache-new" },
-    { type: INLINE_PREVIEW_MESSAGES.PREVIEW_CACHE_DIRECTORY_MESSAGE, directory: null },
+    { type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE, settings: { previewCacheDirectory: "D:\\cache-new" } },
+    { type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE, settings: { previewCacheDirectory: null } },
   ]);
   host.remove();
 });
@@ -1540,9 +1541,10 @@ it("Scenario: preserves csv edit token, dynamic html flag, visibility, and markd
     editable: true,
   });
   expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE)).toBe(true);
-  expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_SOFT_BREAKS_MESSAGE)).toBe(true);
-  expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_LINE_HEIGHT_MESSAGE)).toBe(true);
-  expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_HEADING_UNDERLINES_MESSAGE)).toBe(true);
+  expect(csvRollbackCalls.some((m) => m.type === INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE
+    && "markdownSoftBreaks" in m.settings
+    && "markdownLineHeight" in m.settings
+    && "markdownHeadingUnderlines" in m.settings)).toBe(true);
   receive({ type: INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE, render_id: csvRollbackPayload.render_id });
   await cancel1;
   await ext1;

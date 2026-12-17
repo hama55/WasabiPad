@@ -1,5 +1,9 @@
 import type { Pos, ViewerSelection } from "../api";
-import { INLINE_PREVIEW_MESSAGES, type PreviewScrollMode } from "../preview/inline-preview-protocol";
+import {
+  INLINE_PREVIEW_MESSAGES,
+  type HostToViewerMessage,
+  type PreviewScrollMode,
+} from "../preview/inline-preview-protocol";
 import {
   isExternalMarkdownLink,
   isLocalMarkdownLinkCandidate,
@@ -30,14 +34,14 @@ export function applyMarkdownHeadingUnderlinesToRoot(root: HTMLElement, enabled:
 export function applyMarkdownHeadingUnderlinesMessage(
   root: HTMLElement,
   current: boolean,
-  data: unknown,
+  message: HostToViewerMessage | unknown,
 ): boolean {
-  if (!data || typeof data !== "object") return current;
-  const message = data as { type?: unknown; enabled?: unknown };
-  if (message.type !== INLINE_PREVIEW_MESSAGES.MARKDOWN_HEADING_UNDERLINES_MESSAGE
-    || typeof message.enabled !== "boolean"
-    || message.enabled === current) return current;
-  return applyMarkdownHeadingUnderlinesToRoot(root, message.enabled);
+  if (!message || typeof message !== "object") return current;
+  const candidate = message as { type?: unknown; settings?: { markdownHeadingUnderlines?: unknown } };
+  if (candidate.type !== INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE) return current;
+  const enabled = candidate.settings?.markdownHeadingUnderlines;
+  if (typeof enabled !== "boolean" || enabled === current) return current;
+  return applyMarkdownHeadingUnderlinesToRoot(root, enabled);
 }
 
 function isSafeAnchor(node: Node): node is SafeAnchor {

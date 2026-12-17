@@ -21,6 +21,7 @@ use wasabipad_core::{
 
 use crate::access::{self, resolve_authorized_source_path};
 use crate::commands::search::{cancel_active_doc_searches, DocFindCancel, DocSearchAllCancel};
+use crate::ipc_error::IpcError;
 use crate::state::{with_doc, DocState, DocumentOpenGeneration, State};
 use crate::viewer::ViewerFormat;
 
@@ -30,12 +31,6 @@ use crate::viewer::ViewerFormat;
 pub(crate) struct PreviewCacheInfo {
     directory: String,
     bytes: u64,
-}
-
-pub(super) const EXTERNAL_MERGE_RETRY_CODE: &str = wasabipad_core::ERR_EXTERNAL_MERGE_RETRY;
-
-pub(super) fn load_error(error: std::io::Error) -> String {
-    crate::ipc_error::IpcError::from_load_io(error).to_wire_string()
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -138,7 +133,7 @@ mod tests {
     // Feature: 文書読み込み中断時のエラーコード正規化
     // Scenario: 実 IO 中断によるキャンセルエラーを document_open_cancelled に変換する
     // Given: キャンセルされた読み込みの io::Error と NotFound エラー
-    // When: load_error で IPC 返却文字列に変換する
+    // When: IpcError::from_load_io で IPC 返却値へ変換する
     // Then: キャンセルは "document_open_cancelled"、NotFound は "document_not_found" になる
     #[test]
     fn maps_cancelled_load_error_to_ipc_code() {
@@ -146,9 +141,15 @@ mod tests {
             std::io::ErrorKind::Interrupted,
             wasabipad_core::LOAD_CANCELLED_ERROR,
         );
-        assert_eq!(load_error(cancelled), "document_open_cancelled");
+        assert_eq!(
+            IpcError::from_load_io(cancelled).to_wire_string(),
+            "document_open_cancelled"
+        );
         let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
-        assert_eq!(load_error(not_found), "document_not_found");
+        assert_eq!(
+            IpcError::from_load_io(not_found).to_wire_string(),
+            "document_not_found"
+        );
     }
 
     // Feature: 巨大ファイル読み込み進捗の間引きと世代中断判定

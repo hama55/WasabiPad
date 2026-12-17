@@ -4,7 +4,7 @@ export { isReleaseTag, RELEASE_TAG_PREFIX, releaseTag, VERSION_PATTERN } from ".
 
 export const root = resolve(import.meta.dirname, "..");
 export const read = (path) => readFileSync(resolve(root, path), "utf8");
-export const WORKSPACE_PACKAGES = ["wasabipad", "wasabipad-core"];
+export const WORKSPACE_PACKAGES = ["wasabipad", "wasabipad-core", "wasabipad-external-preview"];
 
 export function readCargoLockVersions(lockText = read("Cargo.lock"), packages = WORKSPACE_PACKAGES) {
   const found = {};

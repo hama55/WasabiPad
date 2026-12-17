@@ -9,9 +9,9 @@ pub(super) const JOB_MARKER: &str = ".wasabipad-external-preview-job";
 pub(super) const MAX_CAPTURED_STREAM_BYTES: usize = 64 * 1024;
 pub(super) const STDOUT_CAPTURE_FILE: &str = ".wasabipad-stdout.log";
 pub(super) const STDERR_CAPTURE_FILE: &str = ".wasabipad-stderr.log";
-pub(crate) const MEMORY_OUTPUT_PREFIX: &str = "wasabi-mem://";
-pub(crate) const MAX_MEMORY_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) const MAX_MEMORY_CACHE_TOTAL_BYTES: usize = 128 * 1024 * 1024;
+pub const MEMORY_OUTPUT_PREFIX: &str = "wasabi-mem://";
+pub const MAX_MEMORY_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_MEMORY_CACHE_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 #[cfg(windows)]
 pub(super) const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub(super) static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(0);
@@ -20,7 +20,7 @@ pub fn is_memory_output_path(path: &str) -> bool {
     path.starts_with(MEMORY_OUTPUT_PREFIX)
 }
 
-pub(crate) fn memory_output_path(request_id: &str, format: ExternalPreviewFormat) -> String {
+pub fn memory_output_path(request_id: &str, format: ExternalPreviewFormat) -> String {
     format!("{MEMORY_OUTPUT_PREFIX}{request_id}/index.{}", format.extension())
 }
 
@@ -219,10 +219,10 @@ pub(super) fn capture_stream(path: &Path) -> Option<CapturedStream> {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CapturedFailure {
-    pub(crate) message: String,
-    pub(crate) stdout: Option<String>,
-    pub(crate) stderr: Option<String>,
+pub struct CapturedFailure {
+    pub message: String,
+    pub stdout: Option<String>,
+    pub stderr: Option<String>,
 }
 
 impl CapturedFailure {

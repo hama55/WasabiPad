@@ -119,13 +119,7 @@ impl InstanceServer {
     }
 
     pub(crate) fn start(&self, app: &AppHandle) {
-        let listener = match self.listener.lock() {
-            Ok(mut listener) => listener.take(),
-            Err(poisoned) => {
-                eprintln!("インスタンス受付のロックが壊れたため、既存状態を保持して復旧します");
-                poisoned.into_inner().take()
-            }
-        };
+        let listener = crate::state::lock_recover(&self.listener).take();
         let (Some(listener), Some(endpoint)) = (listener, self.endpoint.clone()) else {
             return;
         };
@@ -365,24 +359,13 @@ fn handle_incoming_connection(
     let Some(request) = read_authenticated_window_request(&mut stream, token, deadline) else {
         return false;
     };
-    let queued = match pending.lock() {
-        Ok(mut requests) => {
-            if requests.len() >= MAX_PENDING_REQUESTS {
-                false
-            } else {
-                requests.push(request);
-                true
-            }
-        }
-        Err(poisoned) => {
-            eprintln!("外部起動要求のロックが壊れたため、待機要求を保持して復旧します");
-            let mut requests = poisoned.into_inner();
-            if requests.len() >= MAX_PENDING_REQUESTS {
-                false
-            } else {
-                requests.push(request);
-                true
-            }
+    let queued = {
+        let mut requests = crate::state::lock_recover(pending);
+        if requests.len() >= MAX_PENDING_REQUESTS {
+            false
+        } else {
+            requests.push(request);
+            true
         }
     };
     if !queued {
@@ -526,13 +509,7 @@ pub(crate) fn initial_window_request() -> Result<WindowRequest, String> {
 pub(crate) fn take_pending_window_requests(
     state: &tauri::State<'_, InstanceServer>,
 ) -> Vec<WindowRequest> {
-    match state.pending.lock() {
-        Ok(mut requests) => std::mem::take(&mut *requests),
-        Err(poisoned) => {
-            eprintln!("外部起動要求のロックが壊れたため、待機要求を保持して取り出します");
-            std::mem::take(&mut *poisoned.into_inner())
-        }
-    }
+    std::mem::take(&mut *crate::state::lock_recover(&state.pending))
 }
 
 #[cfg(test)]

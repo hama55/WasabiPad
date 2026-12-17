@@ -1,6 +1,10 @@
 import { openInDefaultBrowser, type ViewerFormat } from "../api";
 import { isFindShortcut } from "../editor/commands";
-import { INLINE_PREVIEW_MESSAGES, type PreviewStatus } from "../preview/inline-preview-protocol";
+import {
+  INLINE_PREVIEW_MESSAGES,
+  type PreviewStatus,
+  type ViewerToHostMessage,
+} from "../preview/inline-preview-protocol";
 import { clampFontSize, promptFontFamily, promptFontSize as promptFontSizeDialog } from "../settings/font-controls";
 import { setSetting } from "../settings/settings";
 import {
@@ -47,7 +51,7 @@ export interface ViewerChromeDeps {
   refreshChart: () => void;
   openDelimiterDialog: () => void;
   openChartDialog: () => void;
-  postToParent: (message: Record<string, unknown>) => void;
+  postToParent: (message: ViewerToHostMessage) => void;
   runViewerOperation: (title: string, operation: () => void | Promise<unknown>) => void;
 }
 
@@ -200,12 +204,14 @@ export function createViewerChrome(deps: ViewerChromeDeps) {
       const { file, commit } = gitFile.dataset;
       const path = state.sourcePath;
       const token = JSON.parse(state.text).token;
-      deps.contextMenu.append(createViewerNewTabMenuItem(() => {
-        deps.contextMenu.hidden = true;
-        if (gitFile.isConnected && !gitFile.closest("[inert]")) {
-          deps.postToParent({ type: INLINE_PREVIEW_MESSAGES.GIT_OPEN_FILE_MESSAGE, token, path, commit, file });
-        }
-      }));
+      if (file && commit && typeof token === "string") {
+        deps.contextMenu.append(createViewerNewTabMenuItem(() => {
+          deps.contextMenu.hidden = true;
+          if (gitFile.isConnected && !gitFile.closest("[inert]")) {
+            deps.postToParent({ type: INLINE_PREVIEW_MESSAGES.GIT_OPEN_FILE_MESSAGE, token, path, commit, file });
+          }
+        }));
+      }
     }
     const formatSpec = viewerFormatSpec(state.format);
     if (formatSpec.supportsDelimiter) {

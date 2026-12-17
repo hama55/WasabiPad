@@ -6,7 +6,7 @@ pub(crate) async fn open_path(
     open_as: Option<OpenAs>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<DocInfo, String> {
+) -> Result<DocInfo, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(&app);
     let generation = app.state::<DocumentOpenGeneration>().advance();
@@ -15,16 +15,16 @@ pub(crate) async fn open_path(
         let latest = app.state::<DocumentOpenGeneration>();
         let mut report = make_progress_reporter(&app, &latest, generation);
         let mut d = Doc::open_with_progress_as(&PathBuf::from(&path), open_as, Some(&mut report))
-            .map_err(load_error)?;
+            .map_err(IpcError::from_load_io)?;
         // フォルダを開いた場合 d.path は先頭の実ファイルを指す (フォルダ自体は保存先を持たない)
         let info_path = d
             .path()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or(path);
-        let info = d.info(info_path).map_err(|error| error.to_string())?;
+        let info = d.info(info_path)?;
         let indexer = with_doc(&state, |doc| {
             if !latest.is_current(generation) {
-                return Err(wasabipad_core::LOAD_CANCELLED_ERROR.to_owned());
+                return Err(IpcError::Code(wasabipad_core::ERR_DOCUMENT_OPEN_CANCELLED));
             }
             d.take_deleted_entries_from(doc);
             let indexer = d.take_background_indexer();
@@ -35,8 +35,7 @@ pub(crate) async fn open_path(
         access::allow_asset_scope_for_path(&app, std::path::Path::new(&info.path));
         Ok(info)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -55,7 +54,7 @@ pub(crate) fn new_doc(
     window: tauri::WebviewWindow,
     state: State,
     generation: tauri::State<'_, DocumentOpenGeneration>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(window.app_handle());
     generation.advance();
@@ -67,7 +66,7 @@ pub(crate) fn close_doc(
     window: tauri::WebviewWindow,
     state: State,
     generation: tauri::State<'_, DocumentOpenGeneration>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(window.app_handle());
     generation.advance();
@@ -80,13 +79,12 @@ pub(crate) async fn lines(
     count: usize,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         with_doc(&app.state::<Mutex<DocState>>(), |doc| doc.lines(start, count))
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -94,13 +92,12 @@ pub(crate) async fn line_char_len(
     line: usize,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<usize, String> {
+) -> Result<usize, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         with_doc(&app.state::<Mutex<DocState>>(), |doc| doc.line_char_len(line))
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -108,15 +105,14 @@ pub(crate) async fn markdown_fence_state_before(
     line: usize,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<Option<MarkdownFenceState>, String> {
+) -> Result<Option<MarkdownFenceState>, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         with_doc(&app.state::<Mutex<DocState>>(), |doc| {
             doc.markdown_fence_state_before(line)
         })
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -126,7 +122,7 @@ pub(crate) async fn select_entry(
     cache_directory: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<DocInfo, String> {
+) -> Result<DocInfo, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(&app);
     let generation = app.state::<DocumentOpenGeneration>().advance();
@@ -138,7 +134,7 @@ pub(crate) async fn select_entry(
             latest
                 .is_current(generation)
                 .then_some(())
-                .ok_or_else(|| wasabipad_core::LOAD_CANCELLED_ERROR.to_owned())
+                .ok_or(IpcError::Code(wasabipad_core::ERR_DOCUMENT_OPEN_CANCELLED))
         };
         require_current()?;
         let selection = with_doc(&state, |doc| doc.folder_file_selection(&rel_path, open_as))?;
@@ -157,14 +153,14 @@ pub(crate) async fn select_entry(
                     Some(&mut report),
                 ),
             }
-            .map_err(load_error)?
-            .ok_or_else(|| "no entry".to_owned())?;
+            .map_err(IpcError::from_load_io)?
+            .ok_or_else(|| IpcError::from("no entry"))?;
             let indexer = with_doc(&state, |doc| {
                 require_current()?;
                 selection.take_deleted_entries_from(doc);
                 let indexer = selection.take_background_indexer();
                 *doc = selection;
-                Ok::<_, String>(indexer)
+                Ok::<_, IpcError>(indexer)
             })??;
             spawn_background_indexer(indexer, &app, generation);
             info
@@ -177,15 +173,14 @@ pub(crate) async fn select_entry(
                     }
                     None => doc.select_entry_with_cache(&rel_path, cache.as_ref()),
                 }
-                .map_err(load_error)?
-                .ok_or_else(|| "no entry".to_owned())
+                .map_err(IpcError::from_load_io)?
+                .ok_or_else(|| IpcError::from("no entry"))
             })??
         };
         access::allow_asset_scope_for_path(&app, std::path::Path::new(&info.path));
         Ok(info)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 // ツリーの展開ボタン用。アーカイブの中身一覧だけを安価に取得する (本文は読まない)。
@@ -198,7 +193,7 @@ pub(crate) async fn save_file(
     eol: Eol,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<SaveOutcome, String> {
+) -> Result<SaveOutcome, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
@@ -208,16 +203,14 @@ pub(crate) async fn save_file(
                     let _ = app.emit(EVENT_DOCUMENT_SAVE_PROGRESS, progress);
                 })?;
             Ok::<_, std::io::Error>((outcome, doc.take_background_indexer()))
-        })?
-        .map_err(|e| e.to_string())?;
+        })??;
         if indexer.is_some() {
             let generation = app.state::<DocumentOpenGeneration>().advance();
             spawn_background_indexer(indexer, &app, generation);
         }
         Ok(outcome)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 // 外部変更ポーリング (フロントの定期タイマーから呼ぶ)。dirty はフロントが管理する
@@ -227,12 +220,16 @@ pub(crate) async fn poll_external(
     dirty: bool,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<ExternalCheck, String> {
+) -> Result<ExternalCheck, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
+        let Some(plan) = with_doc(&state, |doc| doc.prepare_poll_external(dirty))? else {
+            return Ok(ExternalCheck::Unchanged);
+        };
+        let loaded = plan.check();
         let (check, indexer) = with_doc(&state, |doc| {
-            let check = doc.poll_external(dirty);
+            let check = doc.apply_poll_external(loaded);
             let indexer = matches!(check, ExternalCheck::Reloaded { .. })
                 .then(|| doc.take_background_indexer())
                 .flatten();
@@ -244,84 +241,84 @@ pub(crate) async fn poll_external(
         }
         Ok(check)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
 pub(crate) async fn reload_from_disk(
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<DocInfo, String> {
+) -> Result<DocInfo, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(&app);
+    let generation = app.state::<DocumentOpenGeneration>().advance();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
+        let latest = app.state::<DocumentOpenGeneration>();
+        let plan = with_doc(&state, |doc| doc.prepare_reload_from_disk())??;
+        let loaded = plan.read()?;
         let (info, indexer) = with_doc(&state, |doc| {
-            let info = doc.reload_from_disk()?;
-            Ok::<_, std::io::Error>((info, doc.take_background_indexer()))
-        })?
-        .map_err(|e| e.to_string())?;
+            if !latest.is_current(generation) {
+                return Err(IpcError::Code(wasabipad_core::ERR_DOCUMENT_OPEN_CANCELLED));
+            }
+            let info = doc.apply_reload(loaded)?;
+            Ok((info, doc.take_background_indexer()))
+        })??;
         if indexer.is_some() {
-            let generation = app.state::<DocumentOpenGeneration>().advance();
             spawn_background_indexer(indexer, &app, generation);
         }
         Ok(info)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
 pub(crate) async fn ack_external(
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<DocInfo, String> {
+) -> Result<DocInfo, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, Doc::ack_external)?.map_err(|error| error.to_string())
+        let plan = with_doc(&state, |doc| doc.prepare_ack_external())??;
+        let loaded = plan.read()?;
+        Ok(with_doc(&state, |doc| doc.apply_ack_external(loaded))??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
 pub(crate) async fn external_merge_preview(
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<ExternalMergePreview, String> {
+) -> Result<ExternalMergePreview, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| doc.external_merge_preview())
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())
+        let plan = with_doc(&state, |doc| doc.prepare_external_merge_preview())??;
+        let prepared = plan.read_and_diff()?;
+        Ok(with_doc(&state, |doc| doc.apply_external_merge_preview(prepared))??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
 pub(crate) async fn merge_external(
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<DocInfo, String> {
+) -> Result<DocInfo, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| doc.merge_external())
-            .map_err(|error| error.to_string())?
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::WouldBlock {
-                    EXTERNAL_MERGE_RETRY_CODE.to_string()
-                } else {
-                    error.to_string()
-                }
-            })
+        with_doc(&state, |doc| doc.merge_external())?.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                IpcError::Code(wasabipad_core::ERR_EXTERNAL_MERGE_RETRY)
+            } else {
+                IpcError::Io(error)
+            }
+        })
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -329,7 +326,7 @@ pub(crate) fn set_encoding(
     enc: EncodingId,
     window: tauri::WebviewWindow,
     state: State,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     with_doc(&state, |doc| doc.set_enc(enc.into()))
 }
@@ -339,7 +336,7 @@ pub(crate) fn set_eol(
     eol: Eol,
     window: tauri::WebviewWindow,
     state: State,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     with_doc(&state, |doc| doc.set_eol(eol))
 }
@@ -349,23 +346,27 @@ pub(crate) async fn reload_with_encoding(
     enc: EncodingId,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<DocInfo, String> {
+) -> Result<DocInfo, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(&app);
+    let generation = app.state::<DocumentOpenGeneration>().advance();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
+        let latest = app.state::<DocumentOpenGeneration>();
+        let plan = with_doc(&state, |doc| doc.prepare_reload_with_encoding())??;
+        let loaded = plan.read_with_encoding(enc.into())?;
         let (info, indexer) = with_doc(&state, |doc| {
-            let info = doc.reload_with_encoding(enc.into())?;
-            Ok::<_, std::io::Error>((info, doc.take_background_indexer()))
-        })?
-        .map_err(|e| e.to_string())?;
+            if !latest.is_current(generation) {
+                return Err(IpcError::Code(wasabipad_core::ERR_DOCUMENT_OPEN_CANCELLED));
+            }
+            let info = doc.apply_reload(loaded)?;
+            Ok((info, doc.take_background_indexer()))
+        })??;
         if indexer.is_some() {
-            let generation = app.state::<DocumentOpenGeneration>().advance();
             spawn_background_indexer(indexer, &app, generation);
         }
         Ok(info)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 

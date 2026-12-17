@@ -1,15 +1,20 @@
 use std::{
-    collections::HashMap,
-    io::Read,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use tauri::http::{Method, Request, Response};
 
-use crate::html_preview::MAX_HTML_PREVIEW_ASSET_BYTES;
+use crate::{
+    html_preview::MAX_HTML_PREVIEW_ASSET_BYTES,
+    ipc_error::IpcError,
+    preview_store::{
+        not_found_response, parse_preview_request_path, read_bounded_asset, validate_preview_id,
+        OwnedPreviewStore,
+    },
+};
 
 #[derive(Default)]
-pub(crate) struct ExternalHtmlPreviews(Mutex<HashMap<String, Arc<ExternalHtmlPreview>>>);
+pub(crate) struct ExternalHtmlPreviews(OwnedPreviewStore<ExternalHtmlPreviewSource>);
 
 enum ExternalHtmlPreviewSource {
     Directory(PathBuf),
@@ -20,30 +25,14 @@ enum ExternalHtmlPreviewSource {
     },
 }
 
-struct ExternalHtmlPreview {
-    source: ExternalHtmlPreviewSource,
-    owner_label: String,
-}
-
-fn validate_preview_id(id: &str) -> Result<(), String> {
-    if id.len() != 36
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-    {
-        return Err("Invalid external HTML preview id".into());
-    }
-    Ok(())
-}
-
 impl ExternalHtmlPreviews {
     pub(crate) fn register(
         &self,
         id: String,
         entry_path: PathBuf,
         owner_label: String,
-    ) -> Result<(), String> {
-        validate_preview_id(&id)?;
+    ) -> Result<(), IpcError> {
+        validate_preview_id(&id, "Invalid external HTML preview id")?;
         if !entry_path.is_absolute() {
             return Err("External HTML preview entry path must be absolute".into());
         }
@@ -73,17 +62,12 @@ impl ExternalHtmlPreviews {
         if !canonical_entry.starts_with(&root) {
             return Err("External HTML preview entry escaped its root directory".into());
         }
-        self.0
-            .lock()
-            .map_err(|error| error.to_string())?
-            .insert(
-                id,
-                Arc::new(ExternalHtmlPreview {
-                    source: ExternalHtmlPreviewSource::Directory(root),
-                    owner_label,
-                }),
-            );
-        Ok(())
+        self.0.insert(
+            id,
+            owner_label,
+            ExternalHtmlPreviewSource::Directory(root),
+            "Invalid external HTML preview id",
+        )
     }
 
     pub(crate) fn register_memory(
@@ -93,50 +77,36 @@ impl ExternalHtmlPreviews {
         mime: &'static str,
         bytes: Arc<Vec<u8>>,
         owner_label: String,
-    ) -> Result<(), String> {
-        validate_preview_id(&id)?;
+    ) -> Result<(), IpcError> {
+        validate_preview_id(&id, "Invalid external HTML preview id")?;
         if file_name.is_empty() || file_name.contains(['/', '\\', ':', '\0']) {
             return Err("Invalid external memory preview file name".into());
         }
         if bytes.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
             return Err("External memory preview exceeds asset size limit".into());
         }
-        self.0
-            .lock()
-            .map_err(|error| error.to_string())?
-            .insert(
-                id,
-                Arc::new(ExternalHtmlPreview {
-                    source: ExternalHtmlPreviewSource::Memory {
-                        file_name,
-                        mime,
-                        bytes,
-                    },
-                    owner_label,
-                }),
-            );
-        Ok(())
+        self.0.insert(
+            id,
+            owner_label,
+            ExternalHtmlPreviewSource::Memory {
+                file_name,
+                mime,
+                bytes,
+            },
+            "Invalid external HTML preview id",
+        )
     }
 
-    pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), String> {
-        let mut map = self.0.lock().map_err(|error| error.to_string())?;
-        if let Some(entry) = map.get(id) {
-            crate::access::require_matching_viewer_label_str(caller_label, &entry.owner_label)?;
-            map.remove(id);
-        }
-        Ok(())
+    pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), IpcError> {
+        self.0.remove(caller_label, id)
     }
 
     pub(crate) fn remove_for_owner(&self, owner_label: &str) {
-        if let Ok(mut map) = self.0.lock() {
-            map.retain(|_, entry| entry.owner_label != owner_label);
-        }
+        self.0.remove_for_owner(owner_label);
     }
 
     pub(crate) fn clear(&self) {
-        if let Ok(mut map) = self.0.lock() {
-            map.clear();
-        }
+        self.0.clear();
     }
 
     pub(crate) fn serve(&self, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -145,36 +115,17 @@ impl ExternalHtmlPreviews {
             if method != Method::GET && method != Method::HEAD {
                 return None;
             }
-            let (id, raw_path) = request.uri().path().strip_prefix('/')?.split_once('/')?;
-            let preview = self.0.lock().ok()?.get(id)?.clone();
+            let (id, raw_path) = parse_preview_request_path(&request)?;
+            let preview = self.0.get(id)?;
             let decoded = percent_encoding::percent_decode_str(raw_path)
                 .decode_utf8()
                 .ok()?;
-            let (mime, len, bytes) = match &preview.source {
+            let (mime, len, bytes) = match &*preview {
                 ExternalHtmlPreviewSource::Directory(root) => {
                     let path = scoped_asset(root, &decoded)?;
-                    let file = std::fs::File::open(&path).ok()?;
-                    let meta = file.metadata().ok()?;
-                    if !meta.is_file() {
-                        return None;
-                    }
-                    let len = meta.len();
-                    if len > MAX_HTML_PREVIEW_ASSET_BYTES {
-                        return None;
-                    }
-                    let bytes = if method == Method::HEAD {
-                        Vec::new()
-                    } else {
-                        let mut buf = Vec::with_capacity(len.min(1024 * 1024) as usize);
-                        file.take(MAX_HTML_PREVIEW_ASSET_BYTES + 1)
-                            .read_to_end(&mut buf)
-                            .ok()?;
-                        if buf.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
-                            return None;
-                        }
-                        buf
-                    };
                     let mime = external_asset_type(&path)?;
+                    let (len, bytes) =
+                        read_bounded_asset(&path, MAX_HTML_PREVIEW_ASSET_BYTES, method == Method::HEAD)?;
                     (mime, len, bytes)
                 }
                 ExternalHtmlPreviewSource::Memory {
@@ -221,7 +172,7 @@ impl ExternalHtmlPreviews {
             }
             builder.body(bytes).ok()
         })();
-        data.unwrap_or_else(|| Response::builder().status(404).body(Vec::new()).unwrap())
+        data.unwrap_or_else(not_found_response)
     }
 }
 

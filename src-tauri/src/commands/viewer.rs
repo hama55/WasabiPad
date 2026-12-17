@@ -1,8 +1,11 @@
 use tauri::AppHandle;
 
 use crate::access;
+use crate::ipc_error::IpcError;
 use crate::state::State;
-use crate::viewer::{self, FindShortcutGuard, ViewerFormat, ViewerPayload, ViewerSelection, ViewerStore};
+use crate::viewer::{
+    self, FindShortcutGuard, ViewerFormat, ViewerPayload, ViewerSelection, ViewerStore,
+};
 
 // Windowsでは同期command中のWebView生成がイベントループを塞ぐためasyncで実行する。
 #[tauri::command]
@@ -17,7 +20,7 @@ pub(crate) async fn open_viewer(
     app: AppHandle,
     doc_state: State<'_>,
     state: tauri::State<'_, ViewerStore>,
-) -> Result<String, String> {
+) -> Result<String, IpcError> {
     access::require_main_window(&window)?;
     if let Some(path) = source_path.as_deref() {
         access::allow_asset_scope_for_path(&app, std::path::Path::new(path));
@@ -52,7 +55,7 @@ pub(crate) fn take_viewer_payload(
     label: String,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, ViewerStore>,
-) -> Result<ViewerPayload, String> {
+) -> Result<ViewerPayload, IpcError> {
     access::require_matching_viewer_label(&window, &label)?;
     viewer::take_viewer_payload(label, state)
 }
@@ -65,7 +68,7 @@ pub(crate) fn update_viewer(
     window: tauri::WebviewWindow,
     app: AppHandle,
     state: tauri::State<'_, ViewerStore>,
-) -> Result<bool, String> {
+) -> Result<bool, IpcError> {
     access::require_main_window(&window)?;
     viewer::update_viewer(label, text, selection, app, state)
 }
@@ -76,7 +79,7 @@ pub(crate) fn close_viewer(
     window: tauri::WebviewWindow,
     app: AppHandle,
     state: tauri::State<'_, ViewerStore>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     viewer::close_viewer(label, app, state)
 }

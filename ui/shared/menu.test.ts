@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { showContextMenu, showMenu } from "./menu";
+import { createMenuController, showContextMenu, showMenu } from "./menu";
 import { MENU_ICON } from "./menu-icons";
 
 describe("Feature: menu", () => {
@@ -145,5 +145,28 @@ describe("Feature: menu", () => {
     expect(action).toHaveBeenCalledOnce();
     expect(dropdown.hidden).toBe(true);
     expect(dropdown.childElementCount).toBe(0);
+  });
+
+  // Feature: 注入ルートによるメニュー独立制御
+  // Scenario: createMenuControllerで任意のルート要素に描画しdisposeでwindowリスナを解除する
+  // Given: #dropdown ではない任意の customRoot 要素で生成した MenuController
+  // When: showMenu で表示し、外側 mousedown で閉じ、再表示後に dispose を呼ぶ
+  // Then: customRoot に描画され、外側クリックで閉じ、dispose 後は DOM 破棄とリスナ解除が完了する
+  it("Scenario: renders into an injected root element and cleans up listeners on dispose", () => {
+    const customRoot = document.createElement("div");
+    document.body.append(customRoot);
+    const menu = createMenuController(customRoot);
+
+    menu.showMenu(10, 20, [{ label: "独立項目", iconClass: MENU_ICON.more, action: vi.fn() }]);
+    expect(customRoot.hidden).toBe(false);
+    expect(customRoot.querySelector(".dd-item")?.textContent).toBe("独立項目");
+
+    window.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(customRoot.hidden).toBe(true);
+
+    menu.showMenu(10, 20, [{ label: "再表示", iconClass: MENU_ICON.more, action: vi.fn() }]);
+    menu.dispose();
+    expect(customRoot.hidden).toBe(true);
+    expect(customRoot.childElementCount).toBe(0);
   });
 });

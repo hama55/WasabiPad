@@ -1,20 +1,21 @@
-use std::{
-    collections::HashMap,
-    io::Read,
-    path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex},
-};
+use std::path::{Component, Path, PathBuf};
 use tauri::http::{Request, Response};
+
+use crate::{
+    ipc_error::IpcError,
+    preview_store::{
+        not_found_response, parse_preview_request_path, read_bounded_asset, OwnedPreviewStore,
+    },
+};
 
 pub(crate) const MAX_HTML_PREVIEW_ASSET_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Default)]
-pub(crate) struct HtmlPreviews(Mutex<HashMap<String, Arc<Preview>>>);
+pub(crate) struct HtmlPreviews(OwnedPreviewStore<Preview>);
 
 struct Preview {
     html: String,
     root: Option<PathBuf>,
-    owner_label: String,
 }
 
 impl HtmlPreviews {
@@ -24,45 +25,26 @@ impl HtmlPreviews {
         html: String,
         source_path: Option<String>,
         owner_label: String,
-    ) -> Result<(), String> {
-        if id.len() != 36
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-        {
-            return Err("Invalid HTML preview id".into());
-        }
+    ) -> Result<(), IpcError> {
         let root = source_path
             .as_deref()
             .and_then(|path| Path::new(path).parent())
             .filter(|path| path.is_absolute())
             .and_then(|path| path.canonicalize().ok());
         self.0
-            .lock()
-            .map_err(|error| error.to_string())?
-            .insert(id, Arc::new(Preview { html, root, owner_label }));
-        Ok(())
+            .insert(id, owner_label, Preview { html, root }, "Invalid HTML preview id")
     }
 
-    pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), String> {
-        let mut map = self.0.lock().map_err(|error| error.to_string())?;
-        if let Some(entry) = map.get(id) {
-            crate::access::require_matching_viewer_label_str(caller_label, &entry.owner_label)?;
-            map.remove(id);
-        }
-        Ok(())
+    pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), IpcError> {
+        self.0.remove(caller_label, id)
     }
 
     pub(crate) fn remove_for_owner(&self, owner_label: &str) {
-        if let Ok(mut map) = self.0.lock() {
-            map.retain(|_, entry| entry.owner_label != owner_label);
-        }
+        self.0.remove_for_owner(owner_label);
     }
 
     pub(crate) fn clear(&self) {
-        if let Ok(mut map) = self.0.lock() {
-            map.clear();
-        }
+        self.0.clear();
     }
 
     pub(crate) fn serve(&self, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -70,8 +52,8 @@ impl HtmlPreviews {
             if request.method() != tauri::http::Method::GET {
                 return None;
             }
-            let (id, path) = request.uri().path().strip_prefix('/')?.split_once('/')?;
-            let preview = self.0.lock().ok()?.get(id)?.clone();
+            let (id, path) = parse_preview_request_path(&request)?;
+            let preview = self.0.get(id)?;
             let (mime, bytes) = if path == "__wasabipad_document__.html" {
                 ("text/html; charset=utf-8", preview.html.as_bytes().to_vec())
             } else {
@@ -81,17 +63,7 @@ impl HtmlPreviews {
                     .ok()?;
                 let path = scoped_asset(root, &path)?;
                 let mime = asset_type(&path)?;
-                let file = std::fs::File::open(path).ok()?;
-                if file.metadata().ok()?.len() > MAX_HTML_PREVIEW_ASSET_BYTES {
-                    return None;
-                }
-                let mut bytes = Vec::new();
-                file.take(MAX_HTML_PREVIEW_ASSET_BYTES + 1)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                if bytes.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
-                    return None;
-                }
+                let (_, bytes) = read_bounded_asset(&path, MAX_HTML_PREVIEW_ASSET_BYTES, false)?;
                 (mime, bytes)
             };
             let scheme = if cfg!(windows) {
@@ -120,7 +92,7 @@ impl HtmlPreviews {
                 .body(bytes)
                 .ok()
         })();
-        data.unwrap_or_else(|| Response::builder().status(404).body(Vec::new()).unwrap())
+        data.unwrap_or_else(not_found_response)
     }
 }
 

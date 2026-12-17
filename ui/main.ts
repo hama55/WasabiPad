@@ -38,13 +38,12 @@ import { showError } from "./shared/dialogs";
 import { confirmMessage, confirmSaveDiscard, promptFields, showLog } from "./shared/prompt";
 import { promptSaveFormat, saveFormatFields, saveFormatFromValues } from "./document/save-format";
 import { isPasswordCancelled, withArchivePassword } from "./workspace/archive-password";
-import { archiveRelOf } from "./workspace/archive-path";
-import { comparableDocumentPath, comparablePath, joinWindowsRoot, parentDirectory } from "./shared/path";
+import { archiveRelOf } from "./shared/archive-path";
+import { comparablePath, joinWindowsRoot, parentDirectory } from "./shared/path";
 import { createCommandRegistry, globalCommandForEvent, runFindForTarget } from "./editor/commands";
 import { TabManager } from "./document/tabs";
 import {
   getSetting,
-  clampSidebarWidth,
   flushSettings,
   initSettings,
   loadSearchOptions,
@@ -64,7 +63,7 @@ import { searchResultGoto } from "./editor/search-results";
 import { runAsyncBoundary, reportUnhandledRejection } from "./shared/async-boundary";
 import { openPath as openPathInTabs, reopenFolderPreservingTree } from "./workspace/path-opener";
 import { runAppStartup } from "./settings/app-startup";
-import { applyUserSettingsToUi } from "./settings/settings-sync";
+import { applyUserSettingsToUi, bindUserSettingsToUi, type SettingsUiSyncPorts } from "./settings/settings-sync";
 import {
   promptRegisteredCommand,
   saveRegisteredCommand,
@@ -75,19 +74,20 @@ import type { ExternalPreviewAdapter } from "./preview/external-preview-adapter-
 import { promptAndSaveRegisteredString } from "./settings/registered-string-dialog";
 import { openSearchSettings as openSearchSettingsDialog } from "./editor/search-settings-dialog";
 import { isStandardPreviewEnabled } from "./viewer/viewer-formats";
-import { documentPathOf } from "./document/session";
 import {
+  clampSidebarWidth,
   PREVIEW_MIN_WIDTH,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MIN_WIDTH,
   PANE_SPLITTER_WIDTH,
   type PreviewPlacement,
 } from "./preview/preview-layout";
-import { bindPreviewResize, bindSplitterDrag } from "./preview/preview-resize";
-import {
-  PREVIEW_TOGGLE_DEFAULT_WIDTH,
-  isPreviewTogglePeekPoint,
-} from "./preview/pane-toggle";
+import { PREVIEW_TOGGLE_DEFAULT_WIDTH } from "./preview/pane-toggle";
+import { bindPreviewTogglePeek } from "./preview/preview-toggle-peek";
+import { bindPaneSplitters } from "./preview/pane-splitters";
+import { openFilesInDiff as launchFilesInDiff } from "./preview/diff-launcher";
+import { startFolderRefreshLoop } from "./workspace/folder-refresh-loop";
+import { initMenu } from "./shared/menu";
 import { reportErrorSafely } from "./shared/report-error";
 import { processExternalWindowRequests } from "./settings/external-window-request";
 import { canCloseWindow } from "./settings/close-request";
@@ -98,6 +98,7 @@ import { computeExternalPreviewSettingsUpdate } from "./preview/external-preview
 import { createPaneLayoutController } from "./preview/pane-layout-controller";
 import { createPreviewController } from "./preview/preview-controller";
 
+export async function bootstrapApp(): Promise<void> {
 const win = getCurrentWindow();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const externalPreviewLogButton = $("external-preview-log");
@@ -289,8 +290,9 @@ const preview = createPreviewController({
   getTabs: () => tabs,
   getEditor: () => editor,
   getInlinePreview: () => inlinePreview,
-  getEditingStatusbar: () => editingStatusbar,
-  getSidebar: () => sidebar,
+  setStatusbarPreviewFormat: (format) => editingStatusbar.setPreviewFormat(format),
+  notifyStatusbar: (message) => editingStatusbar.notify(message),
+  refreshWorkspaceFolder: () => sidebar?.refreshFolderEntries() ?? Promise.resolve(),
   registeredCommandPorts,
   runBackground,
   reportBackgroundError,
@@ -415,8 +417,13 @@ const editorPorts = {
     editingStatusbar.setFont(family, size);
     if (changed !== "size") inlinePreview.setFontFamily(family);
     if (!restoringEditorFont) {
-      if (changed !== "size") setSetting("fontFamily", family);
-      if (changed !== "family") setSetting("fontSize", size);
+      restoringEditorFont = true;
+      try {
+        if (changed !== "size") setSetting("fontFamily", family);
+        if (changed !== "family") setSetting("fontSize", size);
+      } finally {
+        restoringEditorFont = false;
+      }
     }
   },
   registeredCommandPorts,
@@ -493,73 +500,45 @@ layoutRuntime = createWindowLayoutRuntime(window, {
   },
 });
 
-function applySettingsToUi() {
-  applyUserSettingsToUi({
-    setSidebarWidth,
-    restoreEditorFont: (family, size) => {
-      restoringEditorFont = true;
-      try {
-        editor.setFont(family, size);
-      } finally {
-        restoringEditorFont = false;
-      }
-    },
-    setIndent: (size) => {
-      editor.setTabSize(editingStatusbar.setIndent(size));
-    },
-    setPreviewFontFamily: (family) => inlinePreview.setFontFamily(family),
-    setPreviewFontSize: (size) => inlinePreview.setFontSize(size),
-    setMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
-    setMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
-    setMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
-    setMarkdownMathEnabled: (enabled) => inlinePreview.setMarkdownMathEnabled(enabled),
-    setMarkdownMathAiCopyRecoveryEnabled: (enabled) => inlinePreview.setMarkdownMathAiCopyRecoveryEnabled(enabled),
-    setEnabledStandardPreviews: preview.handleEnabledStandardPreviewsChange,
-    setPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
-    syncSidebar: () => {
-      sidebar?.setSearchOptions(loadSearchOptions());
-      sidebar?.syncDisplaySettings();
-    },
-    setPreviewLayout: preview.setLayout,
-    updatePreviewVisibility,
-  });
-}
+const settingsUiPorts: SettingsUiSyncPorts = {
+  setSidebarWidth,
+  restoreEditorFont: (family, size, changed) => {
+    if (restoringEditorFont) return;
+    restoringEditorFont = true;
+    try {
+      editor.setFont(family, size, changed);
+    } finally {
+      restoringEditorFont = false;
+    }
+  },
+  setIndent: (size) => {
+    editor.setTabSize(editingStatusbar.setIndent(size));
+  },
+  setPreviewFontFamily: (family) => inlinePreview.setFontFamily(family),
+  setPreviewFontSize: (size) => inlinePreview.setFontSize(size),
+  setMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
+  setMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
+  setMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
+  setMarkdownMathEnabled: (enabled) => inlinePreview.setMarkdownMathEnabled(enabled),
+  setMarkdownMathAiCopyRecoveryEnabled: (enabled) => inlinePreview.setMarkdownMathAiCopyRecoveryEnabled(enabled),
+  setEnabledStandardPreviews: preview.handleEnabledStandardPreviewsChange,
+  setPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
+  syncSidebar: () => {
+    sidebar?.setSearchOptions(loadSearchOptions());
+    sidebar?.syncDisplaySettings();
+  },
+  setPreviewLayout: preview.setLayout,
+  updatePreviewVisibility,
+};
 
-applySettingsToUi();
+applyUserSettingsToUi(settingsUiPorts);
+const unbindUserSettings = bindUserSettingsToUi(settingsUiPorts);
 
 settingsPorts = {
   getTheme: () => normalizeTheme(document.documentElement.getAttribute("data-theme")),
   setTheme: applyTheme,
   getSetting,
   setSetting,
-  applyFontFamily: (family) => {
-    restoringEditorFont = true;
-    try {
-      editor.setFont(family, getSetting("fontSize"), "family");
-    } finally {
-      restoringEditorFont = false;
-    }
-  },
-  applyFontSize: (size) => {
-    restoringEditorFont = true;
-    try {
-      editor.setFont(getSetting("fontFamily"), size, "size");
-    } finally {
-      restoringEditorFont = false;
-    }
-  },
-  applyIndent: (size) => {
-    editor.setTabSize(size);
-    editingStatusbar.setIndent(size);
-  },
-  applyPreviewFontSize: (size) => inlinePreview.setFontSize(size),
-  applyMarkdownSoftBreaks: (enabled) => inlinePreview.setMarkdownSoftBreaks(enabled),
-  applyMarkdownLineHeight: (value) => inlinePreview.setMarkdownLineHeight(value),
-  applyMarkdownHeadingUnderlines: (enabled) => inlinePreview.setMarkdownHeadingUnderlines(enabled),
-  applyMarkdownMathEnabled: (enabled) => inlinePreview.setMarkdownMathEnabled(enabled),
-  applyMarkdownMathAiCopyRecoveryEnabled: (enabled) => inlinePreview.setMarkdownMathAiCopyRecoveryEnabled(enabled),
-  applyEnabledStandardPreviews: preview.handleEnabledStandardPreviewsChange,
-  applyPreviewCacheDirectory: (directory) => inlinePreview.setPreviewCacheDirectory(directory),
   pickPreviewCacheDirectory: async (defaultPath?: string) => {
     try {
       const selected = await openDialog({ directory: true, multiple: false, defaultPath });
@@ -614,7 +593,7 @@ settingsPorts = {
   resetSettings: () => {
     resetUserSettings();
     applyTheme("dark");
-    applySettingsToUi();
+    applyUserSettingsToUi(settingsUiPorts);
   },
 };
 
@@ -942,21 +921,23 @@ window.addEventListener("beforeunload", () => {
   windowChrome.dispose();
   externalWatch.dispose();
   favbar.dispose();
+  unbindUserSettings();
+  unbindPreviewTogglePeek();
+  unbindPaneSplitters();
+  stopFolderRefreshLoop();
+  menuController.dispose();
 });
 
 async function openFilesInDiff(firstRelPath: string, secondRelPath: string): Promise<void> {
-  if (!isStandardPreviewEnabled("diff", getSetting("enabledStandardPreviews"))) return;
-  const activeTabIdBefore = tabs?.state.activeId ?? null;
-  const opened = await preview.navigateTreeEntry(firstRelPath);
-  if (!opened) return;
-  if ((tabs?.state.activeId ?? null) !== activeTabIdBefore) return;
-  if (comparableDocumentPath(doc.current.selectedRelPath) !== comparableDocumentPath(firstRelPath)) return;
-  const targetPath = await api.setDiffTargetEntry(secondRelPath);
-  if ((tabs?.state.activeId ?? null) !== activeTabIdBefore) return;
-  if (comparableDocumentPath(doc.current.selectedRelPath) !== comparableDocumentPath(firstRelPath)) return;
-  const session = doc.current;
-  preview.openPreviewFormat(session, documentPathOf(session), "diff", null, {
-    diffTargetPath: targetPath,
+  await launchFilesInDiff(firstRelPath, secondRelPath, {
+    isDiffEnabled: () => isStandardPreviewEnabled("diff", getSetting("enabledStandardPreviews")),
+    getActiveTabId: () => tabs?.state.activeId ?? null,
+    getCurrentSession: () => doc.current,
+    navigateTreeEntry: (relPath) => preview.navigateTreeEntry(relPath),
+    setDiffTargetEntry: (relPath) => api.setDiffTargetEntry(relPath),
+    openDiffPreview: (session, path, targetPath) => {
+      preview.openPreviewFormat(session, path, "diff", null, { diffTargetPath: targetPath });
+    },
   });
 }
 
@@ -1041,93 +1022,32 @@ for (const button of previewOpenButtons) {
   button.addEventListener("click", () => preview.openPreview(button.dataset.previewPlacement as PreviewPlacement));
 }
 
-// プレビュー切替は本文上へ常駐させず、エディタと縦スクロールバーの境界へ
-// ポインターを近づけたときだけ見せる。キーボード操作中はfocus-visibleで表示する。
-let previewToggleHovered = false;
-let previewTogglePeekTimer: number | undefined;
-function showPreviewTogglePeek() {
-  window.clearTimeout(previewTogglePeekTimer);
-  previewTogglePeekTimer = undefined;
-  mainEl.classList.add("preview-toggle-peek");
-}
-function hidePreviewTogglePeekLater() {
-  window.clearTimeout(previewTogglePeekTimer);
-  previewTogglePeekTimer = window.setTimeout(() => {
-    previewTogglePeekTimer = undefined;
-    if (!previewToggleHovered && !previewOpenButtons.includes(document.activeElement as HTMLButtonElement)) {
-      mainEl.classList.remove("preview-toggle-peek");
-    }
-  }, 450);
-}
-function pointerNearPreviewBoundary(clientX: number): boolean {
-  const boundary = editorHost.getBoundingClientRect().right;
-  return isPreviewTogglePeekPoint(
-    clientX,
-    boundary,
-    previewToggle.offsetWidth || PREVIEW_TOGGLE_DEFAULT_WIDTH,
-  );
-}
-mainEl.addEventListener("pointermove", (event) => {
-  if (pointerNearPreviewBoundary(event.clientX)) showPreviewTogglePeek();
-  else if (!previewToggleHovered) hidePreviewTogglePeekLater();
-});
+const menuController = initMenu($("dropdown"));
 
-mainEl.addEventListener("pointerleave", hidePreviewTogglePeekLater);
-for (const button of previewOpenButtons) {
-  button.addEventListener("pointerenter", () => {
-    previewToggleHovered = true;
-    showPreviewTogglePeek();
-  });
-  button.addEventListener("pointerleave", () => {
-    previewToggleHovered = false;
-    hidePreviewTogglePeekLater();
-  });
-  button.addEventListener("focus", showPreviewTogglePeek);
-  button.addEventListener("blur", hidePreviewTogglePeekLater);
-}
+const unbindPreviewTogglePeek = bindPreviewTogglePeek({
+  mainEl,
+  editorHost,
+  previewToggle,
+  previewOpenButtons,
+});
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 
-// サイドバー幅のドラッグ変更
-bindSplitterDrag(splitter, {
-  onStart: () => {
-    if (getSetting("treeAutoFitWidth")) sidebar.setAutoFit(false);
-    document.body.classList.add("preview-resizing");
-  },
-  onMove: (ev) => {
-    setSidebarWidth(ev.clientX);
-    updateSidebarVisibility();
-  },
-  onStop: () => {
-    document.body.classList.remove("preview-resizing");
-    const width = Number.parseFloat(sidebarEl.style.width);
-    if (Number.isFinite(width)) setSetting("sidebarWidth", clampSidebarWidth(width));
-  },
-});
-
-// プレビューの分割軸に沿ってドラッグし、右幅と上下共通の高さを別々に保存する。
-bindPreviewResize(previewSplitter, {
-  placement: () => preview.getLayoutState().placement,
-  bounds: () => {
-    const main = mainEl.getBoundingClientRect();
-    return { left: editorHost.getBoundingClientRect().left, right: main.right, top: main.top, bottom: main.bottom };
-  },
-  setSize: (size) => {
-    const placement = preview.getLayoutState().placement;
-    const main = mainEl.getBoundingClientRect();
-    const total = placement === "right" ? main.right - editorHost.getBoundingClientRect().left : main.height;
-    const ratio = size / (total - PANE_SPLITTER_WIDTH);
-    if (!Number.isFinite(ratio) || ratio <= 0 || ratio >= 1) return;
-    preview.setRatio(placement, ratio);
-  },
-  onStart: () => {
-    document.body.classList.add("preview-resizing");
-    document.body.classList.toggle("preview-resizing-vertical", preview.getLayoutState().placement !== "right");
-  },
-  onStop: () => {
-    document.body.classList.remove("preview-resizing", "preview-resizing-vertical");
-    const layout = preview.getLayoutState();
-    setSetting("previewRightRatio", layout.rightRatio);
-    setSetting("previewVerticalRatio", layout.verticalRatio);
+const unbindPaneSplitters = bindPaneSplitters({
+  sidebarSplitter: splitter,
+  previewSplitter,
+  mainEl,
+  sidebarEl,
+  editorHost,
+  getTreeAutoFitWidth: () => getSetting("treeAutoFitWidth"),
+  disableTreeAutoFit: () => sidebar.setAutoFit(false),
+  setSidebarWidth,
+  updateSidebarVisibility,
+  saveSidebarWidth: (width) => setSetting("sidebarWidth", width),
+  getPreviewLayoutState: () => preview.getLayoutState(),
+  setPreviewRatio: (placement, ratio) => preview.setRatio(placement, ratio),
+  savePreviewRatios: (rightRatio, verticalRatio) => {
+    setSetting("previewRightRatio", rightRatio);
+    setSetting("previewVerticalRatio", verticalRatio);
   },
 });
 
@@ -1180,31 +1100,11 @@ async function bindDragDropListener() {
 }
 
 // フォルダビューは他アプリによる増減を拾うため定期的に取り直す
-let folderRefreshRunning = false;
-let folderRefreshErrorReported = false;
-async function refreshFolderPeriodically() {
-  if (document.hidden) return;
-  fileStatusbar.refreshModifiedAt();
-  if (!doc.current.folderRoot || folderRefreshRunning) return;
-  folderRefreshRunning = true;
-  try {
-    await sidebar.refreshFolderEntries();
-    folderRefreshErrorReported = false;
-  } catch (error) {
-    // 一時的に列挙できなくても、次の周期で再試行する。
-    if (!folderRefreshErrorReported) {
-      folderRefreshErrorReported = true;
-      await reportBackgroundError("フォルダ一覧を更新できませんでした", error);
-    }
-  } finally {
-    folderRefreshRunning = false;
-  }
-}
-window.setInterval(() => {
-  void refreshFolderPeriodically();
-}, 3000);
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) void refreshFolderPeriodically();
+const stopFolderRefreshLoop = startFolderRefreshLoop({
+  hasFolderRoot: () => Boolean(doc.current.folderRoot),
+  refreshModifiedAt: () => fileStatusbar.refreshModifiedAt(),
+  refreshFolderEntries: () => sidebar.refreshFolderEntries(),
+  onError: reportBackgroundError,
 });
 
 // ---- 起動 ----
@@ -1277,3 +1177,6 @@ await runAppStartup({
   finish: () => doc.updateTitle(),
   reportError: reportBackgroundError,
 });
+}
+
+void bootstrapApp();

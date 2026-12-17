@@ -3,7 +3,13 @@ import type { ViewerFormat } from "../api";
 export const PREVIEW_MIN_WIDTH = 260;
 export const SIDEBAR_MIN_WIDTH = 120;
 export const SIDEBAR_DEFAULT_WIDTH = 220;
+export const SIDEBAR_MAX_WIDTH = 640;
 export const EDITOR_MIN_WIDTH = 120;
+
+export function clampSidebarWidth(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return SIDEBAR_DEFAULT_WIDTH;
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(value)));
+}
 export const PANE_SPLITTER_WIDTH = 4;
 export const EDITOR_MIN_HEIGHT = 120;
 export const PREVIEW_MIN_HEIGHT = 160;

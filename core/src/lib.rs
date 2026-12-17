@@ -53,10 +53,12 @@ pub use diff_preview::{
     DiffPreviewStatus, DiffRow, TextDiffResult, MAX_DIFF_FILE_BYTES,
 };
 pub use doc::{
-    ArchiveAssetReadPlan, Doc, DocInfo, EditManyItem, EditManyResult, EditResult, ExternalCheck,
-    ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview, FindCursor, FindOutcome,
-    FindResult, FolderEntry, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC,
-    ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
+    AckExternalPlan, ArchiveAssetReadPlan, ArchiveListPlan, Doc, DocInfo, EditManyItem,
+    EditManyResult, EditResult, ExternalCheck, ExternalMergeChange, ExternalMergeContextLine,
+    ExternalMergePlan, ExternalMergePreview, ExternalPollLoaded, ExternalPollPlan, FindCursor,
+    FindOutcome, FindResult, FolderEntry, LoadedAckExternal, LoadedReload, MarkdownFenceChar,
+    MarkdownFenceState, OpenAs, PosC, PreparedExternalMerge, ReloadPlan, ReplaceChunkResult,
+    SaveOutcome, WorkspaceSearchResult,
 };
 pub use buffer::TextSnapshot;
 pub use document_types::{
@@ -99,7 +101,9 @@ pub use sqlite_preview::{
     is_sqlite_preview_eligible, read_sqlite_preview, SqliteCell, SqliteObject, SqlitePreview,
 };
 pub use document_assets::FileAssetReadPlan;
-pub use workspace_ops::create_folder as create_folder_in_root;
+pub use workspace_ops::{
+    copy_workspace_entry_no_overwrite, create_folder as create_folder_in_root,
+};
 pub use workspace_search::{
     search_workspace, FileNameMatchMode, SearchOptions, WorkspaceSearchOutcome,
 };

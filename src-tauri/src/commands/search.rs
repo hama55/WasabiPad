@@ -7,7 +7,8 @@ use tauri::{Emitter, Manager};
 use wasabipad_core::{SearchOptions, WorkspaceSearchOutcome, EVENT_WORKSPACE_SEARCH_BATCH};
 
 use crate::access;
-use crate::state::{with_doc, State};
+use crate::ipc_error::IpcError;
+use crate::state::{lock_or_err, lock_recover, with_doc, State};
 
 #[derive(Clone, serde::Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -20,23 +21,17 @@ pub struct WorkspaceSearchBatch {
 pub(crate) struct SearchSlot(pub(crate) Mutex<Option<(u32, Arc<AtomicBool>)>>);
 
 impl SearchSlot {
-    pub(crate) fn take_over(&self, search_id: u32) -> Result<Arc<AtomicBool>, String> {
+    pub(crate) fn take_over(&self, search_id: u32) -> Result<Arc<AtomicBool>, IpcError> {
         let flag = Arc::new(AtomicBool::new(false));
-        let mut slot = self
-            .0
-            .lock()
-            .map_err(|_| "検索を開始できません".to_string())?;
+        let mut slot = lock_or_err(&self.0, "検索状態")?;
         if let Some((_, previous)) = slot.replace((search_id, flag.clone())) {
             previous.store(true, Ordering::Relaxed);
         }
         Ok(flag)
     }
 
-    pub(crate) fn cancel(&self, search_id: u32) -> Result<(), String> {
-        let slot = self
-            .0
-            .lock()
-            .map_err(|_| "検索を中止できません".to_string())?;
+    pub(crate) fn cancel(&self, search_id: u32) -> Result<(), IpcError> {
+        let slot = lock_or_err(&self.0, "検索状態")?;
         if let Some((active_id, flag)) = slot.as_ref() {
             if *active_id == search_id {
                 flag.store(true, Ordering::Relaxed);
@@ -46,18 +41,14 @@ impl SearchSlot {
     }
 
     pub(crate) fn cancel_active(&self) {
-        let Ok(slot) = self.0.lock() else {
-            return;
-        };
+        let slot = lock_recover(&self.0);
         if let Some((_, flag)) = slot.as_ref() {
             flag.store(true, Ordering::Relaxed);
         }
     }
 
     pub(crate) fn clear(&self, search_id: u32) {
-        let Ok(mut slot) = self.0.lock() else {
-            return;
-        };
+        let mut slot = lock_recover(&self.0);
         if slot
             .as_ref()
             .is_some_and(|(active_id, _)| *active_id == search_id)
@@ -94,10 +85,10 @@ pub(crate) async fn workspace_search(
     app: tauri::AppHandle,
     state: State<'_>,
     cancel: tauri::State<'_, SearchCancel>,
-) -> Result<WorkspaceSearchOutcome, String> {
+) -> Result<WorkspaceSearchOutcome, IpcError> {
     access::require_main_window(&window)?;
     let root = with_doc(&state, |doc| doc.workspace_root())?
-        .ok_or_else(|| "folder is not open".to_string())?;
+        .ok_or_else(|| IpcError::from("folder is not open"))?;
     let flag = cancel.0.take_over(search_id)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let emit_flag = Arc::clone(&flag);
@@ -116,7 +107,7 @@ pub(crate) async fn workspace_search(
         wasabipad_core::search_workspace(&root, &pat, &options, &flag, &emit)
     })
     .await
-    .map_err(|error| error.to_string());
+    .map_err(IpcError::from);
     cancel.0.clear(search_id);
     result
 }
@@ -126,7 +117,7 @@ pub(crate) fn workspace_search_cancel(
     search_id: u32,
     window: tauri::WebviewWindow,
     cancel: tauri::State<'_, SearchCancel>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     cancel.0.cancel(search_id)
 }

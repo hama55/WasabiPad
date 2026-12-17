@@ -956,7 +956,6 @@ impl Drop for ActiveJobGuard {
 }
 
 #[allow(dead_code)]
-
 pub(super) fn validate_request_id(request_id: &str) -> Result<(), String> {
     if request_id.is_empty() || request_id.len() > 128 || request_id.chars().any(char::is_control) {
         return Err(

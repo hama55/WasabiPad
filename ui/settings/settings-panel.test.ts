@@ -64,15 +64,6 @@ function makePorts(
     setTheme: vi.fn(),
     getSetting: <K extends keyof Settings>(key: K) => values[key],
     setSetting,
-    applyFontFamily: vi.fn(),
-    applyFontSize: vi.fn(),
-    applyIndent: vi.fn(),
-    applyPreviewFontSize: vi.fn(),
-    applyMarkdownSoftBreaks: vi.fn(),
-    applyMarkdownLineHeight: vi.fn(),
-    applyMarkdownHeadingUnderlines: vi.fn(),
-    applyMarkdownMathEnabled: vi.fn(),
-    applyMarkdownMathAiCopyRecoveryEnabled: vi.fn(),
     pickExternalPreviewTemporaryDirectory,
     flushSettings: vi.fn(async () => {}),
     openSearchSettings: vi.fn(),
@@ -558,7 +549,6 @@ describe("Feature: settings modal", () => {
     input.click();
 
     expect(ports.setSetting).toHaveBeenCalledWith("markdownSoftBreaks", false);
-    expect(ports.applyMarkdownSoftBreaks).toHaveBeenCalledWith(false);
     expect(document.querySelector(".settings-box")).not.toBeNull();
   });
 
@@ -578,7 +568,6 @@ describe("Feature: settings modal", () => {
     input.dispatchEvent(new Event("change"));
 
     expect(ports.setSetting).toHaveBeenCalledWith("markdownLineHeight", 1.8);
-    expect(ports.applyMarkdownLineHeight).toHaveBeenCalledWith(1.8);
   });
 
   // Given: SQLiteプレビュー行数100の現在のアプリ設定
@@ -611,7 +600,6 @@ describe("Feature: settings modal", () => {
     input.click();
 
     expect(ports.setSetting).toHaveBeenCalledWith("markdownHeadingUnderlines", true);
-    expect(ports.applyMarkdownHeadingUnderlines).toHaveBeenCalledWith(true);
   });
 
   // Feature: 登録コマンドの設定画面
@@ -960,12 +948,10 @@ describe("Feature: settings modal", () => {
   it("Scenario: プレビューキャッシュ保存場所変更中は全削除を抑止し保存完了後に反映通知する", async () => {
     let resolveFlush: (() => void) | undefined;
     const flushSettings = vi.fn(() => new Promise<void>((resolve) => { resolveFlush = resolve; }));
-    const applyPreviewCacheDirectory = vi.fn();
     const pickPreviewCacheDirectory = vi.fn(() => "D:\\cache-new");
     const ports = Object.assign(makePorts({ previewCacheDirectory: "D:\\cache-old" }), {
       flushSettings,
       pickPreviewCacheDirectory,
-      applyPreviewCacheDirectory,
       clearPreviewCache: vi.fn(),
     });
     openSettingsModal(ports as SettingsPanelPorts);
@@ -977,10 +963,10 @@ describe("Feature: settings modal", () => {
 
     await vi.waitFor(() => expect(flushSettings).toHaveBeenCalledOnce());
     expect(clear.disabled).toBe(true);
-    expect(applyPreviewCacheDirectory).not.toHaveBeenCalled();
+    expect(previewSection.querySelector('[data-setting="preview-cache-directory"]')?.textContent).toBe("D:\\cache-old");
 
     resolveFlush!();
-    await vi.waitFor(() => expect(applyPreviewCacheDirectory).toHaveBeenCalledWith("D:\\cache-new"));
+    await vi.waitFor(() => expect(previewSection.querySelector('[data-setting="preview-cache-directory"]')?.textContent).toBe("D:\\cache-new"));
     expect(clear.disabled).toBe(false);
   });
 
@@ -991,13 +977,11 @@ describe("Feature: settings modal", () => {
   // Then: setSetting("previewCacheDirectory", "D:\\cache-old") で復元し、applyPreviewCacheDirectory は呼ばれず表示も旧値を保つ
   it("Scenario: プレビューキャッシュ保存場所の保存失敗時に旧値へロールバックする", async () => {
     const flushSettings = vi.fn(async () => { throw new Error("disk full"); });
-    const applyPreviewCacheDirectory = vi.fn();
     const getPreviewCacheInfo = vi.fn(async () => ({ directory: "D:\\cache-old", bytes: 10 }));
     const pickPreviewCacheDirectory = vi.fn(() => "D:\\cache-new");
     const ports = Object.assign(makePorts({ previewCacheDirectory: "D:\\cache-old" }), {
       flushSettings,
       pickPreviewCacheDirectory,
-      applyPreviewCacheDirectory,
       getPreviewCacheInfo,
     });
     openSettingsModal(ports as SettingsPanelPorts);
@@ -1010,7 +994,6 @@ describe("Feature: settings modal", () => {
       "previewCacheDirectory",
       "D:\\cache-old",
     ));
-    expect(applyPreviewCacheDirectory).not.toHaveBeenCalled();
     expect(getPreviewCacheInfo).toHaveBeenCalledTimes(1);
     expect(previewSection.querySelector('[data-setting="preview-cache-directory"]')?.textContent)
       .toBe("D:\\cache-old");
@@ -1027,8 +1010,7 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
   // When: プレビューセクションでPDFチェックボックスをOFFにする
   // Then: enabledStandardPreviews.pdfがfalseで保存・適用され、.pdfの外部プレビュー選択肢が「標準プレビュー（無効）」へ更新される
   it("Scenario: 標準プレビューチェックボックス変更が保存と外部プレビュー表記へ連動する", () => {
-    const applyEnabledStandardPreviews = vi.fn();
-    const ports = Object.assign(makePorts({
+    const ports = makePorts({
       externalPreviewAdapters: [{
         id: "ext-pdf",
         name: "ExtPDF",
@@ -1038,7 +1020,7 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
         outputFormat: "html",
         preferExternal: false,
       }],
-    }), { applyEnabledStandardPreviews });
+    });
     openSettingsModal(ports as SettingsPanelPorts);
 
     const previewSection = document.querySelector<HTMLElement>("[data-settings-section=プレビュー]")!;
@@ -1055,9 +1037,6 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
 
     expect(ports.setSetting).toHaveBeenCalledWith(
       "enabledStandardPreviews",
-      expect.objectContaining({ pdf: false, binary: true }),
-    );
-    expect(applyEnabledStandardPreviews).toHaveBeenCalledWith(
       expect.objectContaining({ pdf: false, binary: true }),
     );
     expect(extOption.textContent).toBe("標準プレビュー（無効）");
@@ -1111,7 +1090,6 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
     mathBox.checked = false;
     mathBox.dispatchEvent(new Event("change"));
     expect(ports.setSetting).toHaveBeenCalledWith("markdownMathEnabled", false);
-    expect(ports.applyMarkdownMathEnabled).toHaveBeenCalledWith(false);
     expect(aiBox.disabled).toBe(true);
     expect(aiBox.checked).toBe(true);
 
@@ -1122,6 +1100,5 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
     aiBox.checked = false;
     aiBox.dispatchEvent(new Event("change"));
     expect(ports.setSetting).toHaveBeenCalledWith("markdownMathAiCopyRecoveryEnabled", false);
-    expect(ports.applyMarkdownMathAiCopyRecoveryEnabled).toHaveBeenCalledWith(false);
   });
 });

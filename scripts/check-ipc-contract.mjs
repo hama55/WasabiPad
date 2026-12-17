@@ -303,6 +303,7 @@ export function checkIpcContract() {
   // Rust DTO から生成した型のフィールド集合を確認する。生成物のヘッダだけを確認すると、
   // 古い生成物を残したままでも通るため、追加・改名・削除の取りこぼしをここで止める。
   const settingsRs = read("core/src/settings.rs");
+  const externalPreviewTypes = read("external_preview_runner/src/types.rs");
   const wireStructs = [
     [settingsRs, "AuthorizedSettingsSnapshot", "AuthorizedSettingsSnapshot", true],
     [settingsRs, "AuthorizedExternalPreviewAdapter", "AuthorizedExternalPreviewAdapter", true],
@@ -338,9 +339,9 @@ export function checkIpcContract() {
     [diffPreview, "DiffRow", "DiffRow", true],
     [diffPreview, "DiffHunk", "DiffHunk", true],
     [diffPreview, "TextDiffResult", "TextDiffResult", true],
-    [backendStructSource("ExternalPreviewResolveRequest"), "ExternalPreviewResolveRequest", "ExternalPreviewResolveRequest", true],
-    [backendStructSource("ExternalPreviewResolved"), "ExternalPreviewResolved", "ExternalPreviewResolved", true],
-    [backendStructSource("ExternalPreviewRequest"), "ExternalPreviewRequest", "ExternalPreviewRequest", true],
+    [externalPreviewTypes, "ExternalPreviewResolveRequest", "ExternalPreviewResolveRequest", true],
+    [externalPreviewTypes, "ExternalPreviewResolved", "ExternalPreviewResolved", true],
+    [externalPreviewTypes, "ExternalPreviewRequest", "ExternalPreviewRequest", true],
     [backendStructSource("ExternalCommandRequest"), "ExternalCommandRequest", "ExternalCommandRequest", true],
     [workspaceSearch, "SearchOptions", "WorkspaceSearchOptions"],
     [workspaceSearch, "WorkspaceSearchOutcome", "WorkspaceSearchOutcome"],

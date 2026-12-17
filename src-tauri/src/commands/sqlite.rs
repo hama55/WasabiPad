@@ -2,18 +2,18 @@ use tauri::AppHandle;
 use wasabipad_core::{read_sqlite_preview as read_sqlite_preview_core, SqlitePreview};
 
 use crate::access::{self, resolve_authorized_source_path};
+use crate::ipc_error::IpcError;
 
 #[tauri::command]
 pub(crate) async fn probe_sqlite_preview(
     path: String,
     window: tauri::WebviewWindow,
-) -> Result<bool, String> {
+) -> Result<bool, IpcError> {
     access::require_main_window(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    Ok(tauri::async_runtime::spawn_blocking(move || {
         wasabipad_core::is_sqlite_preview_eligible(std::path::Path::new(&path))
     })
-    .await
-    .map_err(|error| error.to_string())
+    .await?)
 }
 
 #[tauri::command]
@@ -27,7 +27,7 @@ pub(crate) async fn read_sqlite_preview(
     query_sql: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<SqlitePreview, String> {
+) -> Result<SqlitePreview, IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -46,7 +46,7 @@ pub(crate) async fn read_sqlite_preview(
             include_metadata,
             query_sql.as_deref(),
         )
+        .map_err(IpcError::from)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }

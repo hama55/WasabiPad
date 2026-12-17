@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   archiveEntryPath,
   archiveRelOf,
+  classificationPathForSource,
   isArchiveEntryPath,
   isArchiveEntryUnder,
   splitArchiveEntryPath,
@@ -36,5 +37,18 @@ describe("Feature: archive path codec", () => {
     expect(isArchiveEntryUnder("data.zip::sheet1", "data.zip")).toBe(true);
     expect(isArchiveEntryUnder("data.zip.bak::sheet1", "data.zip")).toBe(false);
     expect(archiveRelOf("plain.txt")).toBe("");
+  });
+
+  // Feature: 分類用パス解決 SSoT
+  // Scenario: 書庫内エントリと未保存ビューアで有効拡張子と書庫判定を正しく扱う
+  // Given: 通常ファイル・アーカイブ内エントリ・未保存(null)パスと有効拡張子
+  // When: classificationPathForSource を呼ぶ
+  // Then: アーカイブ内エントリでは書庫拡張子を付加せず、通常拡張子や未保存フォールバックは正しく付加する
+  it("Scenario: resolves classification paths consistently for archive entries and unsaved sources", () => {
+    expect(classificationPathForSource("note.bin", false, "md")).toBe("note.bin.md");
+    expect(classificationPathForSource("archive.bin::memo.bin", true, "zip")).toBe("archive.bin::memo.bin");
+    expect(classificationPathForSource("archive.bin::memo.bin", true, "md")).toBe("archive.bin::memo.bin.md");
+    expect(classificationPathForSource(null, false, "md", "source")).toBe("source.md");
+    expect(classificationPathForSource(null, false, "md")).toBeNull();
   });
 });

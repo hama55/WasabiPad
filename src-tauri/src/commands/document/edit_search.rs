@@ -9,13 +9,13 @@ pub(crate) fn edit(
     coalesce: bool,
     window: tauri::WebviewWindow,
     state: State,
-) -> Result<EditResult, String> {
+) -> Result<EditResult, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(window.app_handle());
     with_doc(&state, |doc| {
         doc.edit(start, end, caret_before, &text, coalesce)
     })?
-    .ok_or_else(|| "閲覧専用の文書は編集できません".to_string())
+    .ok_or_else(|| IpcError::from("閲覧専用の文書は編集できません"))
 }
 
 #[tauri::command]
@@ -25,24 +25,29 @@ pub(crate) fn edit_many(
     primary_index: usize,
     window: tauri::WebviewWindow,
     state: State,
-) -> Result<EditManyResult, String> {
+) -> Result<EditManyResult, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(window.app_handle());
-    with_doc(&state, |doc| {
+    Ok(with_doc(&state, |doc| {
         doc.try_edit_many(edits, caret_before, primary_index)
-    })?
-    .map_err(|message| message.to_string())
+    })??)
 }
 
 #[tauri::command]
-pub(crate) fn undo(window: tauri::WebviewWindow, state: State) -> Result<Option<EditResult>, String> {
+pub(crate) fn undo(
+    window: tauri::WebviewWindow,
+    state: State,
+) -> Result<Option<EditResult>, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(window.app_handle());
     with_doc(&state, Doc::undo)
 }
 
 #[tauri::command]
-pub(crate) fn redo(window: tauri::WebviewWindow, state: State) -> Result<Option<EditResult>, String> {
+pub(crate) fn redo(
+    window: tauri::WebviewWindow,
+    state: State,
+) -> Result<Option<EditResult>, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(window.app_handle());
     with_doc(&state, Doc::redo)
@@ -59,7 +64,7 @@ pub(crate) async fn find(
     whole_word: bool,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<Option<FindResult>, String> {
+) -> Result<Option<FindResult>, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
@@ -81,8 +86,7 @@ pub(crate) async fn find(
             _ => Ok(None),
         }
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -97,7 +101,7 @@ pub(crate) async fn find_all_in_range(
     max_matches: usize,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<Vec<FindResult>, String> {
+) -> Result<Vec<FindResult>, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
@@ -120,9 +124,9 @@ pub(crate) async fn find_all_in_range(
                 .map(|(start, end)| FindResult { start, end })
                 .collect()
         })
+        .map_err(IpcError::from)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -140,7 +144,7 @@ pub(crate) async fn doc_find(
     app: AppHandle,
     state: State<'_>,
     cancel: tauri::State<'_, DocFindCancel>,
-) -> Result<DocFindOutcome, String> {
+) -> Result<DocFindOutcome, IpcError> {
     access::require_main_window(&window)?;
     let snap = with_doc(&state, |doc| doc.search_snapshot())?;
     let flag = cancel.0.take_over(search_id)?;
@@ -175,9 +179,9 @@ pub(crate) async fn doc_find(
             &flag,
             &on_progress,
         )
+        .map_err(IpcError::from)
     })
-    .await
-    .map_err(|error| error.to_string())?;
+    .await?;
     cancel.0.clear(search_id);
     result
 }
@@ -187,7 +191,7 @@ pub(crate) fn doc_find_cancel(
     search_id: u32,
     window: tauri::WebviewWindow,
     cancel: tauri::State<'_, DocFindCancel>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     cancel.0.cancel(search_id)
 }
@@ -205,7 +209,7 @@ pub(crate) async fn doc_search_all(
     app: AppHandle,
     state: State<'_>,
     cancel: tauri::State<'_, DocSearchAllCancel>,
-) -> Result<DocSearchAllOutcome, String> {
+) -> Result<DocSearchAllOutcome, IpcError> {
     access::require_main_window(&window)?;
     let snap = with_doc(&state, |doc| doc.search_snapshot())?;
     let flag = cancel.0.take_over(search_id)?;
@@ -229,7 +233,7 @@ pub(crate) async fn doc_search_all(
         )
     })
     .await
-    .map_err(|error| error.to_string());
+    .map_err(IpcError::from);
     cancel.0.clear(search_id);
     result
 }
@@ -239,7 +243,7 @@ pub(crate) fn doc_search_all_cancel(
     search_id: u32,
     window: tauri::WebviewWindow,
     cancel: tauri::State<'_, DocSearchAllCancel>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
     cancel.0.cancel(search_id)
 }
@@ -256,11 +260,11 @@ pub(crate) async fn find_step(
     whole_word: bool,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<FindOutcome, String> {
+) -> Result<FindOutcome, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| {
+        Ok(with_doc(&state, |doc| {
             doc.find_step_with_options(
                 &pat,
                 from,
@@ -270,10 +274,9 @@ pub(crate) async fn find_step(
                 cursor,
                 budget,
             )
-        })?
+        })??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -287,30 +290,28 @@ pub(crate) async fn replace_all_chunk(
     whole_word: bool,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<ReplaceChunkResult, String> {
+) -> Result<ReplaceChunkResult, IpcError> {
     access::require_main_window(&window)?;
     cancel_active_doc_searches(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        with_doc(&state, |doc| {
+        Ok(with_doc(&state, |doc| {
             doc.replace_all_chunk_with_options(&pat, &rep, match_case, use_regex, whole_word, budget)
-        })?
+        })??)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
 pub(crate) async fn replace_all_cancel(
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<EditResult, String> {
+) -> Result<EditResult, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
         with_doc(&state, Doc::replace_all_cancel)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 

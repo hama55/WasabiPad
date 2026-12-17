@@ -925,6 +925,38 @@ fn delete_entry_to_recycle_bin(path: &Path) -> io::Result<()> {
     }
 }
 
+pub fn copy_workspace_entry_no_overwrite(
+    root: &Path,
+    source_rel_path: &str,
+    target_rel_dir: &str,
+    target_name: &str,
+) -> io::Result<()> {
+    let plan = plan_entry_transfer(
+        root,
+        source_rel_path,
+        target_rel_dir,
+        target_name,
+        "コピー",
+    )?;
+    if plan.is_same_location() || std::fs::symlink_metadata(&plan.destination).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "コピー先に同名のファイルまたはフォルダがあります",
+        ));
+    }
+    if let Err(error) = copy_entry_recursive(&plan.source, &plan.destination) {
+        if let Ok(meta) = std::fs::symlink_metadata(&plan.destination) {
+            if meta.is_dir() && !is_symlink_or_reparse_point(&meta) {
+                let _ = std::fs::remove_dir_all(&plan.destination);
+            } else {
+                let _ = std::fs::remove_file(&plan.destination);
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1001,6 +1033,28 @@ mod tests {
         assert!(err.is_err());
         assert!(asset_dir.join("a.png").is_file());
         assert!(!root.join("sub").join("image_markdown").join("renamed").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Feature: ロック外でのワークスペースエントリ非上書きコピー
+    // Scenario: 新規コピーは成功し、同名既存エントリへの上書きは AlreadyExists で拒否される
+    // Given: ワークスペースに source.txt と existing.txt がある
+    // When: copy_workspace_entry_no_overwrite で copied.txt へコピーし、次に existing.txt へコピーする
+    // Then: copied.txt は内容ごと複製され、existing.txt は AlreadyExists で保護される
+    #[test]
+    fn copies_workspace_entry_without_overwrite_and_protects_existing() {
+        let root = temp_workspace("copy-no-overwrite");
+        std::fs::write(root.join("source.txt"), "hello copy").unwrap();
+        std::fs::write(root.join("existing.txt"), "keep me").unwrap();
+
+        copy_workspace_entry_no_overwrite(&root, "source.txt", "", "copied.txt").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("copied.txt")).unwrap(), "hello copy");
+
+        let err = copy_workspace_entry_no_overwrite(&root, "source.txt", "", "existing.txt")
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(root.join("existing.txt")).unwrap(), "keep me");
 
         let _ = std::fs::remove_dir_all(&root);
     }

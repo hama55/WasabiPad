@@ -4132,7 +4132,6 @@ name = "wasabipad"
 version = "1.12.1"
 dependencies = [
  "getrandom 0.3.4",
- "libc",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -4143,6 +4142,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "ts-rs",
  "wasabipad-core",
+ "wasabipad-external-preview",
  "webview2-com",
  "windows-sys 0.60.2",
 ]
@@ -4166,6 +4166,17 @@ dependencies = [
  "windows",
  "windows-sys 0.60.2",
  "zeroize",
+]
+
+[[package]]
+name = "wasabipad-external-preview"
+version = "1.12.1"
+dependencies = [
+ "libc",
+ "serde",
+ "sha2",
+ "ts-rs",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

@@ -127,6 +127,7 @@ function main() {
   const exportDirectory = mkdtempSync(join(tmpdir(), "wasabipad-ipc-"));
   try {
     exportPackage("wasabipad-core", exportDirectory);
+    exportPackage("wasabipad-external-preview", exportDirectory);
     exportPackage("wasabipad", exportDirectory);
     syncGeneratedFiles(exportDirectory, join(root, "ui", "generated"));
     syncCommandNames(join(root, "ui", "generated"));

@@ -1,9 +1,9 @@
 import { joinPath, writeClipboardText } from "../platform";
 import * as api from "../api";
-import { isArchiveEntryPath } from "../workspace/archive-path";
-import type { DocumentController } from "../document/document-controller";
-import type { EditingSurfaceHost } from "../editor/editing-surface-host";
-import type { EditorPorts } from "../editor/editor";
+import { isArchiveEntryPath } from "../shared/archive-path";
+import type { EditorPorts, VirtualEditor } from "../editor/editor";
+import type { EditorViewState } from "../editor/editor-view-state";
+import type { ExternalSourceNavigator } from "./external-source-navigation";
 import {
   externalPreviewAdapterForPath,
   previewSelectionForAdapter,
@@ -11,7 +11,8 @@ import {
 } from "./external-preview-adapter-model";
 import { createExternalPreviewSession, type ManagedPreviewDocument } from "./external-preview-session";
 import { isArchiveFormat } from "../generated/Protocol";
-import type { InlinePreviewPorts } from "./inline-preview";
+import type { InlinePreview, InlinePreviewPorts } from "./inline-preview";
+import type { PreviewEditCommand } from "./inline-preview-protocol";
 import { MAX_TEXT_IN_RANGE_BYTES } from "../editor/line-cache";
 import { markdownLinkActionOf } from "./markdown-link-navigation";
 import { showMenu } from "../shared/menu";
@@ -41,7 +42,6 @@ import {
   type DocumentSession,
 } from "../document/session";
 import { flushSettings, getSetting, setSetting } from "../settings/settings";
-import type { TabManager } from "../document/tabs";
 import {
   isAssetViewerFormat,
   isStandardPreviewAutoOpenEnabled,
@@ -55,7 +55,7 @@ import {
   type SqlitePreviewFallback,
 } from "../viewer/viewer-formats";
 import type { GitPreviewTarget } from "../viewer/viewer-git";
-import type { WorkspaceHost } from "../workspace/workspace-host";
+import type { ViewerSelectionWithCaret } from "../viewer/viewer-selection";
 
 export interface PreviewLayoutState {
   available: boolean;
@@ -78,13 +78,63 @@ export interface OpenPreviewFormatOptions {
   diffDocError?: api.TextDiffResult | null;
 }
 
+export interface PreviewDocumentPort {
+  readonly current: Readonly<DocumentSession>;
+  save: () => Promise<boolean>;
+}
+
+export interface PreviewTabsPort {
+  readonly state: { readonly activeId: string | null };
+  navigateEntry: (relPath: string, openAs?: api.OpenAs) => Promise<boolean>;
+  openInNewTab: (path: string, goto?: api.Pos) => Promise<boolean>;
+  openMarkdownLink: (path: string, sourceTabId: string | null, fragment: string | null) => Promise<boolean>;
+}
+
+export interface PreviewEditorPort {
+  captureViewState: () => EditorViewState;
+  cancelPendingTextViewerOpens: () => Promise<void>;
+  resetPreviewRange: () => boolean;
+  openTextViewer: VirtualEditor["openTextViewer"];
+  setPreviewFocused: (focused: boolean) => void;
+  setFont: (fontFamily: string, fontSize: number, changed?: "family" | "size" | "both") => void;
+  editCsvCell: (row: string, line: number, startOffset: number, endOffset: number, text: string, isCurrent: () => boolean) => Promise<boolean>;
+  executePreviewCommand: (command: PreviewEditCommand) => Promise<void>;
+  applyPreviewSelection: (selection: ViewerSelectionWithCaret) => Promise<void>;
+  goToPreview: (selection: api.ViewerSelection) => Promise<void>;
+  createExternalSourceNavigator: (isCurrent?: () => boolean) => Promise<ExternalSourceNavigator>;
+}
+
+export type PreviewInlineSurfacePort = Pick<
+  InlinePreview,
+  | "clear"
+  | "open"
+  | "resend"
+  | "refreshGit"
+  | "syncCsvEditState"
+  | "setPreviewStatus"
+  | "setPendingExternalOutputPath"
+  | "setSourcePath"
+  | "setExternalOutputPath"
+  | "setExternalSaveState"
+  | "setEnabledStandardPreviews"
+  | "setHtmlMode"
+  | "setDiffInitialState"
+  | "setVisibility"
+  | "setDelimiter"
+  | "setMarkdownFragment"
+  | "setExternalSourceNavigator"
+  | "promoteSavedExternalOutputPath"
+  | "mayReferenceExternalOutputPath"
+>;
+
 export interface PreviewControllerHost {
-  getDoc: () => DocumentController;
-  getTabs: () => TabManager | undefined;
-  getEditor: () => EditingSurfaceHost["editor"];
-  getInlinePreview: () => EditingSurfaceHost["preview"];
-  getEditingStatusbar: () => EditingSurfaceHost["statusbar"];
-  getSidebar: () => WorkspaceHost["sidebar"] | undefined;
+  getDoc: () => PreviewDocumentPort;
+  getTabs: () => PreviewTabsPort | undefined;
+  getEditor: () => PreviewEditorPort;
+  getInlinePreview: () => PreviewInlineSurfacePort;
+  setStatusbarPreviewFormat: (format: api.ViewerFormat | null) => void;
+  notifyStatusbar: (message: string) => void;
+  refreshWorkspaceFolder?: () => Promise<void>;
   registeredCommandPorts: RegisteredCommandMenuPorts;
   runBackground: (
     title: string,
@@ -204,7 +254,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     getTabs: () => host.getTabs(),
     getEditor: () => host.getEditor(),
     getInlinePreview: () => host.getInlinePreview(),
-    getSidebar: () => host.getSidebar(),
+    refreshWorkspaceFolder: host.refreshWorkspaceFolder,
     confirmMessage: (title, message, okLabel) => host.confirmMessage(title, message, okLabel),
     setExternalPreviewLog: (detail) => host.setExternalPreviewLog(detail),
     notify: (text) => host.notify(text),
@@ -233,7 +283,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     clearExternalPreviewOutput();
     if (!clearSelection) return;
     previewDocument = null;
-    host.getEditingStatusbar().setPreviewFormat(null);
+    host.setStatusbarPreviewFormat(null);
   }
 
   function clearPreview(session: Readonly<DocumentSession>) {
@@ -249,7 +299,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     previewDocument = null;
     previewFullscreen = false;
     previewFullscreenTabId = null;
-    host.getEditingStatusbar().setPreviewFormat(null);
+    host.setStatusbarPreviewFormat(null);
     pendingPreviewClear = inlinePreview.clear().then(() => {
       if (retiredOutputPath && externalPreviewOutputLifecycle.displayedOutputPath() === retiredOutputPath
         && !inlinePreview.mayReferenceExternalOutputPath(retiredOutputPath)) clearDisplayedExternalPreviewOutput();
@@ -351,7 +401,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       if (resolved.format) {
         openPreviewFormat(session, path, resolved.format, null, { placement });
       } else if (resolved.disabledReasonFormat) {
-        host.getEditingStatusbar().notify(`${viewerFormatSpec(resolved.disabledReasonFormat).settingsLabel} プレビューは設定で無効になっています`);
+        host.notifyStatusbar(`${viewerFormatSpec(resolved.disabledReasonFormat).settingsLabel} プレビューは設定で無効になっています`);
       }
       return;
     }
@@ -371,7 +421,6 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
   ) {
     const inlinePreview = host.getInlinePreview();
     const editor = host.getEditor();
-    const editingStatusbar = host.getEditingStatusbar();
     const {
       sqliteMismatch = "markdown",
       keepPreviewRange = false,
@@ -482,7 +531,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
           if (action === "markdown") {
             if (!isStandardPreviewEnabled("markdown", getSetting("enabledStandardPreviews"))) {
               clearPreview(session);
-              editingStatusbar.notify(`${viewerFormatSpec("markdown").settingsLabel} プレビューは設定で無効になっています`);
+              host.notifyStatusbar(`${viewerFormatSpec("markdown").settingsLabel} プレビューは設定で無効になっています`);
               return;
             }
             resolvedFormat = action;
@@ -566,7 +615,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
         inlinePreview.setPreviewStatus(nextDisplayedSource
           ? { kind: "external", busy: false, message: nextDisplayedSource }
           : null);
-        editingStatusbar.setPreviewFormat(resolvedFormat);
+        host.setStatusbarPreviewFormat(resolvedFormat);
         inlinePreview.syncCsvEditState();
         if (fragment !== null && resolvedFormat === "markdown") inlinePreview.setMarkdownFragment(fragment);
       } catch (error) {
@@ -622,7 +671,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
   async function openGitPreview(relPath: string) {
     const enabledStandardPreviews = getSetting("enabledStandardPreviews");
     if (!isStandardPreviewEnabled("git", enabledStandardPreviews)) {
-      host.getEditingStatusbar().notify(`${viewerFormatSpec("git").settingsLabel} プレビューは設定で無効になっています`);
+      host.notifyStatusbar(`${viewerFormatSpec("git").settingsLabel} プレビューは設定で無効になっています`);
       return;
     }
     const generation = ++gitSelectionGeneration;
@@ -847,7 +896,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     },
     onFormatChange: (format) => {
       if (!isStandardPreviewEnabled(format, getSetting("enabledStandardPreviews"))) {
-        host.getEditingStatusbar().notify(`${viewerFormatSpec(format).settingsLabel} プレビューは設定で無効になっています`);
+        host.notifyStatusbar(`${viewerFormatSpec(format).settingsLabel} プレビューは設定で無効になっています`);
         return;
       }
       const session = host.getDoc().current;
@@ -1001,7 +1050,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     }
     const label = await inlinePreview.open(format, text, selection, externalOutputPath, isCurrentRequest);
     if (!isCurrentRequest()) return null;
-    host.getEditingStatusbar().setPreviewFormat(format);
+    host.setStatusbarPreviewFormat(format);
     if (format === "sqlite" && isCurrentSqliteRequest()) {
       previewDocument = { ownerTabId, path, format };
     } else if (openingPreviewRequestGeneration === null

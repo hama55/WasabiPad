@@ -17,6 +17,7 @@ import {
   parseSettingsResult,
   resetUserSettings,
   setSetting,
+  subscribeSetting,
 } from "./settings";
 
 describe("Feature: settings", () => {
@@ -675,6 +676,50 @@ describe("Feature: settings", () => {
     expect(partial.autoOpenStandardPreviews.git).toBe(false);
     expect(partial.autoOpenStandardPreviews.binary).toBe(true);
     expect("diff" in partial.autoOpenStandardPreviews).toBe(false);
+  });
+
+  // Feature: 設定ストアの購読通知
+  // Scenario: setSettingで値が変化した時だけ購読者へ通知し解除後は呼ばれない
+  // Given: fontSize の購読リスナを登録した設定ストア
+  // When: 同じ値・異なる値・解除後の値で setSetting を呼ぶ
+  // Then: 同値では未呼出、変化時は (newValue, previousValue) で通知され、解除後は呼ばれない
+  it("Scenario: setSettingで値が変化した時だけ購読者へ通知し解除後は呼ばない", async () => {
+    await initSettings();
+    const initial = getSetting("fontSize");
+    const listener = vi.fn();
+    const unsubscribe = subscribeSetting("fontSize", listener);
+
+    setSetting("fontSize", initial);
+    expect(listener).not.toHaveBeenCalled();
+
+    setSetting("fontSize", 18);
+    expect(listener).toHaveBeenCalledWith(18, initial);
+
+    unsubscribe();
+    setSetting("fontSize", 20);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  // Feature: 設定ストアの購読通知
+  // Scenario: resetUserSettingsで既定値と異なる項目だけ購読者へ通知される
+  // Given: markdownSoftBreaks=false に変更し購読リスナを登録した状態
+  // When: resetUserSettings を実行する
+  // Then: 変更されていた項目だけ既定値で通知される
+  it("Scenario: resetUserSettingsで既定値へ戻った項目だけ購読通知される", async () => {
+    await initSettings();
+    setSetting("markdownSoftBreaks", false);
+    const softBreaksListener = vi.fn();
+    const indentListener = vi.fn();
+    const unsub1 = subscribeSetting("markdownSoftBreaks", softBreaksListener);
+    const unsub2 = subscribeSetting("indentSize", indentListener);
+    try {
+      resetUserSettings();
+      expect(softBreaksListener).toHaveBeenCalledWith(true, false);
+      expect(indentListener).not.toHaveBeenCalled();
+    } finally {
+      unsub1();
+      unsub2();
+    }
   });
 
 });

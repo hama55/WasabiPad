@@ -1,8 +1,5 @@
 import * as api from "../api";
-import type { DocumentController } from "../document/document-controller";
 import { classificationPathOf, documentPathOf, type DocumentSession } from "../document/session";
-import type { TabManager } from "../document/tabs";
-import type { VirtualEditor } from "../editor/editor";
 import { flushSettings, getSetting, setSetting } from "../settings/settings";
 import {
   externalPreviewAdapterForPath,
@@ -12,10 +9,9 @@ import {
   type ExternalPreviewAdapter,
 } from "./external-preview-adapter-model";
 import { createExternalPreviewOutputLifecycle } from "./preview-replacement";
-import type { InlinePreview } from "./inline-preview";
+import type { PreviewDocumentPort, PreviewEditorPort, PreviewInlineSurfacePort, PreviewTabsPort } from "./preview-controller";
 import { isCurrentPreviewDocument, type PreviewDocument } from "./preview-layout";
 import { viewerFormatForAutomaticPreview } from "../viewer/viewer-formats";
-import type { Sidebar } from "../workspace/sidebar";
 
 export type ManagedPreviewDocument = PreviewDocument & {
   externalAdapter?: ExternalPreviewAdapter;
@@ -24,11 +20,11 @@ export type ManagedPreviewDocument = PreviewDocument & {
 };
 
 export interface ExternalPreviewSessionDeps {
-  getDoc: () => DocumentController;
-  getTabs: () => TabManager | undefined;
-  getEditor: () => VirtualEditor;
-  getInlinePreview: () => InlinePreview;
-  getSidebar: () => Sidebar | undefined;
+  getDoc: () => PreviewDocumentPort;
+  getTabs: () => PreviewTabsPort | undefined;
+  getEditor: () => PreviewEditorPort;
+  getInlinePreview: () => PreviewInlineSurfacePort;
+  refreshWorkspaceFolder?: () => Promise<void>;
   confirmMessage: (title: string, message: string, okLabel: string) => Promise<boolean>;
   setExternalPreviewLog: (detail: string | null) => void;
   notify: (text: string) => void;
@@ -270,7 +266,7 @@ export function createExternalPreviewSession(deps: ExternalPreviewSessionDeps) {
         displayedKind = "saved";
         outputLifecycle.adoptSavedOutputPath(outcome.output_path);
         inlinePreview.promoteSavedExternalOutputPath(outputPath, outcome.output_path);
-        if (doc.current.folderRoot) void deps.getSidebar()?.refreshFolderEntries();
+        if (doc.current.folderRoot) void deps.refreshWorkspaceFolder?.();
         deps.notify("外部プレビューを保存しました");
       }
     } finally {

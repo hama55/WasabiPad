@@ -12,7 +12,7 @@ import {
   rebaseWindowsPath,
   type PathRebase,
 } from "../shared/path";
-import { splitArchiveEntryPath } from "../workspace/archive-path";
+import { splitArchiveEntryPath } from "../shared/archive-path";
 import { TabBarView, type TabDropSpot } from "./tab-view";
 import type { RegisteredCommandMenuPorts } from "../settings/registered-command-menu";
 import type { SidebarViewState } from "../workspace/sidebar";

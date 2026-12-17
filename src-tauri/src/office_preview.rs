@@ -10,7 +10,7 @@ use wasabipad_core::{
     ParsedOfficeDocument, MAX_OFFICE_FILE_BYTES,
 };
 
-use crate::access;
+use crate::{access, ipc_error::IpcError, state::lock_recover};
 
 const MAX_OFFICE_SESSIONS: usize = 4;
 const MAX_OFFICE_STORE_BYTES: usize = 128 * 1024 * 1024;
@@ -46,7 +46,7 @@ impl OfficeSessionStore {
         let session_id = format!("office-{}-{seq}-{nanos}", std::process::id());
         let preview = doc.into_preview(session_id.clone());
 
-        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.sessions);
         guard.push(OfficeSession {
             id: session_id,
             owner_label,
@@ -73,15 +73,15 @@ impl OfficeSessionStore {
         &self,
         caller_label: &str,
         session_id: &str,
-        missing_msg: &str,
-        f: impl FnOnce(&ParsedOfficeDocument) -> Result<T, String>,
-    ) -> Result<T, String> {
+        missing_msg: &'static str,
+        f: impl FnOnce(&ParsedOfficeDocument) -> Result<T, IpcError>,
+    ) -> Result<T, IpcError> {
         let doc = {
-            let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_recover(&self.sessions);
             let idx = guard
                 .iter()
                 .position(|s| s.id == session_id)
-                .ok_or_else(|| missing_msg.to_string())?;
+                .ok_or_else(|| IpcError::from(missing_msg))?;
             access::require_matching_viewer_label_str(caller_label, &guard[idx].owner_label)?;
             let session = guard.remove(idx);
             let doc = Arc::clone(&session.doc);
@@ -96,7 +96,7 @@ impl OfficeSessionStore {
         caller_label: &str,
         session_id: &str,
         range: OfficeSheetRangeRequest,
-    ) -> Result<OfficeExcelSheetChunk, String> {
+    ) -> Result<OfficeExcelSheetChunk, IpcError> {
         self.with_session(
             caller_label,
             session_id,
@@ -109,7 +109,7 @@ impl OfficeSessionStore {
                     range.col_start,
                     range.col_count,
                 )
-                .map_err(|e| e.to_string())
+                .map_err(|e| IpcError::from(e.to_string()))
             },
         )
     }
@@ -119,7 +119,7 @@ impl OfficeSessionStore {
         caller_label: &str,
         session_id: &str,
         media_id: &str,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, IpcError> {
         self.with_session(
             caller_label,
             session_id,
@@ -127,7 +127,7 @@ impl OfficeSessionStore {
             |doc| {
                 doc.media_bytes(media_id)
                     .map(|b| b.to_vec())
-                    .ok_or_else(|| "画像データが見つかりません".to_string())
+                    .ok_or_else(|| IpcError::from("画像データが見つかりません"))
             },
         )
     }
@@ -137,17 +137,17 @@ impl OfficeSessionStore {
         caller_label: &str,
         session_id: &str,
         query: &OfficeSearchQuery,
-    ) -> Result<OfficeSearchOutcome, String> {
+    ) -> Result<OfficeSearchOutcome, IpcError> {
         self.with_session(
             caller_label,
             session_id,
             "Officeプレビューセッションが見つかりません。再読み込みしてください",
-            |doc| doc.search(query).map_err(|e| e.to_string()),
+            |doc| doc.search(query).map_err(|e| IpcError::from(e.to_string())),
         )
     }
 
-    pub(crate) fn release(&self, caller_label: &str, session_id: &str) -> Result<(), String> {
-        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    pub(crate) fn release(&self, caller_label: &str, session_id: &str) -> Result<(), IpcError> {
+        let mut guard = lock_recover(&self.sessions);
         if let Some(idx) = guard.iter().position(|s| s.id == session_id) {
             access::require_matching_viewer_label_str(caller_label, &guard[idx].owner_label)?;
             guard.remove(idx);
@@ -156,30 +156,30 @@ impl OfficeSessionStore {
     }
 
     pub(crate) fn remove_for_owner(&self, owner_label: &str) {
-        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.sessions);
         guard.retain(|s| s.owner_label != owner_label);
     }
 
     pub(crate) fn clear(&self) {
-        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.sessions);
         guard.clear();
     }
 }
 
-pub(crate) fn read_office_file_bytes(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_office_file_bytes(path: &Path) -> Result<Vec<u8>, IpcError> {
     let file = File::open(path).map_err(|e| format!("Officeファイルを開けません: {e}"))?;
     let meta = file
         .metadata()
         .map_err(|e| format!("Officeファイル情報を取得できません: {e}"))?;
     if meta.len() > MAX_OFFICE_FILE_BYTES {
-        return Err(wasabipad_core::OfficeError::TooLarge.to_string());
+        return Err(wasabipad_core::OfficeError::TooLarge.to_string().into());
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_OFFICE_FILE_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Officeファイルを読み込めません: {e}"))?;
     if bytes.len() as u64 > MAX_OFFICE_FILE_BYTES {
-        return Err(wasabipad_core::OfficeError::TooLarge.to_string());
+        return Err(wasabipad_core::OfficeError::TooLarge.to_string().into());
     }
     Ok(bytes)
 }
@@ -250,8 +250,16 @@ mod tests {
             let p = store.insert("main".to_string(), dummy_doc(HashMap::new()));
             ids.push(p.session_id);
         }
-        assert!(store.read_media("main", &ids[0], "none").unwrap_err().contains("セッション"));
-        assert!(store.read_media("main", ids.last().unwrap(), "none").unwrap_err().contains("画像"));
+        assert!(store
+            .read_media("main", &ids[0], "none")
+            .unwrap_err()
+            .to_wire_string()
+            .contains("セッション"));
+        assert!(store
+            .read_media("main", ids.last().unwrap(), "none")
+            .unwrap_err()
+            .to_wire_string()
+            .contains("画像"));
     }
 
     // Feature: Office シート範囲読取リクエストとウィンドウ認可
@@ -273,12 +281,14 @@ mod tests {
 
         let other_err = store
             .read_sheet_range("viewer-2", &preview.session_id, range)
-            .unwrap_err();
+            .unwrap_err()
+            .to_wire_string();
         assert!(other_err.contains("他のビューア"));
 
         let owner_err = store
             .read_sheet_range("main", &preview.session_id, range)
-            .unwrap_err();
+            .unwrap_err()
+            .to_wire_string();
         assert!(!owner_err.contains("他のビューア"));
     }
 }

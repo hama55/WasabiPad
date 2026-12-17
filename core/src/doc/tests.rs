@@ -132,6 +132,7 @@
             is_binary: false,
             merge_base: None,
             pending_merge: None,
+            edit_seq: 0,
             archives: ArchiveSession::new(Arc::new(FakeArchivePort::default())),
             delete_backups: DeleteBackupHistory::default(),
             diagram_assets: DiagramAssets::default(),
@@ -901,6 +902,7 @@
             is_binary: false,
             merge_base: None,
             pending_merge: None,
+            edit_seq: 0,
             archives: ArchiveSession::new(archive_port::system()),
             delete_backups: DeleteBackupHistory::default(),
             diagram_assets: DiagramAssets::default(),
@@ -4139,6 +4141,88 @@
                 .line(total_lines - 1)
                 .starts_with(&format!("REPLACED_{}:", total_lines - 1))
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: ロック外外部監視と編集割り込み保護
+    // Scenario: poll_external のロック外読み込み中にユーザーが編集した場合は自動再読込せず Conflict を返す
+    // Given: ディスク上のファイルを開いた Doc があり、外部変更後に prepare_poll_external で計画を取得する
+    // When: plan.check() の実行中に doc.edit(...) で本文を編集し、その後 apply_poll_external を呼ぶ
+    // Then: ExternalCheck::Conflict が返り、ユーザーの編集内容が保持される
+    #[test]
+    fn poll_external_returns_conflict_when_edited_mid_flight() {
+        let dir = sevenz_root("poll-mid-flight");
+        let path = dir.join("note.txt");
+        std::fs::write(&path, "initial\n").unwrap();
+
+        let mut doc = Doc::open(&path).unwrap();
+        std::fs::write(&path, "external change\n").unwrap();
+
+        let plan = doc.prepare_poll_external(false).unwrap();
+        let loaded = plan.check();
+
+        doc.edit(pos(0, 0), pos(0, 7), pos(0, 0), "my edit", false)
+            .unwrap();
+        let check = doc.apply_poll_external(loaded);
+
+        assert!(matches!(check, ExternalCheck::Conflict));
+        assert_eq!(doc.lines(0, 1), vec!["my edit"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: ロック外外部マージプレビューの編集割り込み検出
+    // Scenario: external_merge_preview のロック外読み込み中にユーザーが編集した場合は WouldBlock で拒否する
+    // Given: ディスク上のファイルを開いて編集した Doc があり、外部変更後に prepare_external_merge_preview で計画を取得する
+    // When: plan.read_and_diff() の実行中にさらに doc.edit(...) で編集し、apply_external_merge_preview を呼ぶ
+    // Then: ErrorKind::WouldBlock が返り、古いスナップショットは pending_merge に採用されない
+    #[test]
+    fn external_merge_preview_rejects_mid_flight_edit() {
+        let dir = sevenz_root("merge-mid-flight");
+        let path = dir.join("merge.txt");
+        std::fs::write(&path, "line1\nline2\n").unwrap();
+
+        let mut doc = Doc::open(&path).unwrap();
+        doc.edit(pos(0, 0), pos(0, 5), pos(0, 0), "mine1", false)
+            .unwrap();
+        std::fs::write(&path, "line1\ntheirs2\n").unwrap();
+
+        let plan = doc.prepare_external_merge_preview().unwrap();
+        let prepared = plan.read_and_diff().unwrap();
+
+        doc.edit(pos(0, 5), pos(0, 5), pos(0, 5), "!", false)
+            .unwrap();
+        let err = doc.apply_external_merge_preview(prepared).err().unwrap();
+
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(doc.pending_merge.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: ロック外でのアーカイブエントリ一覧取得
+    // Scenario: prepare_list_archive_entries の計画を Doc ロック外で読み取って一覧を得る
+    // Given: フォルダ内に 2 エントリを含む zip ファイルがある
+    // When: prepare_list_archive_entries で ArchiveListPlan を作り、plan.read() を呼ぶ
+    // Then: zip 内の全エントリ名が返る
+    #[test]
+    fn prepare_list_archive_entries_reads_entries_outside_doc() {
+        let dir = sevenz_root("archive-list-plan");
+        let zip_path = dir.join("sample.zip");
+        let zip_bytes =
+            crate::ziptext::build_stored_zip(&[("a.txt", b"hello"), ("sub/b.txt", b"world")]);
+        std::fs::write(&zip_path, zip_bytes).unwrap();
+
+        let doc = Doc::open(&dir).unwrap();
+        let plan = doc
+            .prepare_list_archive_entries("sample.zip")
+            .unwrap()
+            .unwrap();
+        drop(doc);
+
+        let entries = plan.read().unwrap();
+        assert_eq!(entries, vec!["a.txt", "sub/b.txt"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,7 +4,8 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
 use crate::access::{self, resolve_authorized_source_path};
-use crate::state::{self, DocState};
+use crate::ipc_error::IpcError;
+use crate::state::{self, lock_or_err, DocState};
 use crate::viewer::ViewerStore;
 use crate::{external_html_preview, external_preview_runner, html_preview, pdf_preview};
 
@@ -15,7 +16,7 @@ pub(crate) async fn register_html_preview(
     source_path: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -36,8 +37,7 @@ pub(crate) async fn register_html_preview(
         app.state::<html_preview::HtmlPreviews>()
             .register(id, html, authorized_source, label)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -45,7 +45,7 @@ pub(crate) fn release_html_preview(
     id: String,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, html_preview::HtmlPreviews>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_viewer_or_main(&window)?;
     state.remove(window.label(), &id)
 }
@@ -82,11 +82,11 @@ fn authorize_external_html_entry(
     candidate: &std::path::Path,
     scope: ExternalHtmlAuthScope<'_>,
     operations: &external_preview_runner::ExternalPreviewOperations,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, IpcError> {
     let candidate_meta = std::fs::symlink_metadata(candidate)
         .map_err(|error| format!("External HTML preview path could not be resolved: {error}"))?;
     if external_preview_runner::is_symlink_or_reparse_point(&candidate_meta) {
-        return Err("External HTML preview path cannot be a symbolic link.".to_owned());
+        return Err("External HTML preview path cannot be a symbolic link.".into());
     }
     let canonical = candidate
         .canonicalize()
@@ -113,7 +113,7 @@ fn authorize_external_html_entry(
         }
     };
     if !allowed {
-        return Err("External HTML preview path is not authorized.".to_owned());
+        return Err("External HTML preview path is not authorized.".into());
     }
     Ok(canonical)
 }
@@ -124,7 +124,7 @@ pub(crate) async fn register_external_html_preview(
     entry_path: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -132,17 +132,17 @@ pub(crate) async fn register_external_html_preview(
         if external_preview_runner::is_memory_output_path(&entry_path) {
             if !access::is_main_window_label(&label) {
                 let store = app.state::<ViewerStore>();
-                let map = store.0.lock().map_err(|error| error.to_string())?;
+                let map = lock_or_err(&store.0, "ビュー状態")?;
                 let payload = map
                     .get(&label)
-                    .ok_or_else(|| "Viewer window is not registered.".to_owned())?;
+                    .ok_or_else(|| IpcError::from("Viewer window is not registered."))?;
                 if payload.external_output_path.as_deref() != Some(entry_path.as_str()) {
-                    return Err("External memory preview path is not authorized.".to_owned());
+                    return Err("External memory preview path is not authorized.".into());
                 }
             }
-            let (format, bytes) = operations
-                .get_memory_output(&entry_path)
-                .ok_or_else(|| "External memory preview output is no longer available.".to_owned())?;
+            let (format, bytes) = operations.get_memory_output(&entry_path).ok_or_else(|| {
+                IpcError::from("External memory preview output is no longer available.")
+            })?;
             return app
                 .state::<external_html_preview::ExternalHtmlPreviews>()
                 .register_memory(
@@ -169,10 +169,10 @@ pub(crate) async fn register_external_html_preview(
         } else {
             let (source_path, external_output_path) = {
                 let store = app.state::<ViewerStore>();
-                let map = store.0.lock().map_err(|error| error.to_string())?;
+                let map = lock_or_err(&store.0, "ビュー状態")?;
                 let payload = map
                     .get(&label)
-                    .ok_or_else(|| "Viewer window is not registered.".to_owned())?;
+                    .ok_or_else(|| IpcError::from("Viewer window is not registered."))?;
                 (
                     payload.source_path.as_deref().map(PathBuf::from),
                     payload.external_output_path.as_deref().map(PathBuf::from),
@@ -190,8 +190,7 @@ pub(crate) async fn register_external_html_preview(
         app.state::<external_html_preview::ExternalHtmlPreviews>()
             .register(id, canonical, label)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -199,7 +198,7 @@ pub(crate) fn release_external_html_preview(
     id: String,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, external_html_preview::ExternalHtmlPreviews>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_viewer_or_main(&window)?;
     state.remove(window.label(), &id)
 }
@@ -210,7 +209,7 @@ pub(crate) async fn register_pdf_preview(
     path: String,
     window: tauri::WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -224,8 +223,7 @@ pub(crate) async fn register_pdf_preview(
         app.state::<pdf_preview::PdfPreviews>()
             .register(id, canonical, label)
     })
-    .await
-    .map_err(|error| error.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -233,7 +231,7 @@ pub(crate) fn release_pdf_preview(
     id: String,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, pdf_preview::PdfPreviews>,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     access::require_viewer_or_main(&window)?;
     state.remove(window.label(), &id)
 }

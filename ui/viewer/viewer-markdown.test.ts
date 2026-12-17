@@ -32,15 +32,15 @@ describe("Feature: Markdown viewer specifications", () => {
     let current = false;
 
     current = applyMarkdownHeadingUnderlinesMessage(root, current, {
-      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_HEADING_UNDERLINES_MESSAGE,
-      enabled: true,
+      type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE,
+      settings: { markdownHeadingUnderlines: true },
     });
     expect(current).toBe(true);
     expect(root.classList.contains("markdown-heading-underlines")).toBe(true);
 
     current = applyMarkdownHeadingUnderlinesMessage(root, current, {
-      type: INLINE_PREVIEW_MESSAGES.MARKDOWN_HEADING_UNDERLINES_MESSAGE,
-      enabled: false,
+      type: INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE,
+      settings: { markdownHeadingUnderlines: false },
     });
     expect(current).toBe(false);
     expect(root.classList.contains("markdown-heading-underlines")).toBe(false);
