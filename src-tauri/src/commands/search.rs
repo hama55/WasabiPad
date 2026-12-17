@@ -4,10 +4,17 @@ use std::sync::{
 };
 
 use tauri::{Emitter, Manager};
-use wasabipad_core::{SearchOptions, WorkspaceSearchOutcome};
+use wasabipad_core::{SearchOptions, WorkspaceSearchOutcome, EVENT_WORKSPACE_SEARCH_BATCH};
 
+use crate::access;
 use crate::state::{with_doc, State};
-use crate::{WorkspaceSearchBatch, EVENT_WORKSPACE_SEARCH_BATCH};
+
+#[derive(Clone, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct WorkspaceSearchBatch {
+    pub search_id: u32,
+    pub results: Vec<wasabipad_core::WorkspaceSearchResult>,
+}
 
 #[derive(Default)]
 pub(crate) struct SearchSlot(pub(crate) Mutex<Option<(u32, Arc<AtomicBool>)>>);
@@ -78,14 +85,17 @@ pub(crate) fn cancel_active_doc_searches(app: &tauri::AppHandle) {
     }
 }
 
+#[tauri::command]
 pub(crate) async fn workspace_search(
     pat: String,
     options: SearchOptions,
     search_id: u32,
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     state: State<'_>,
     cancel: tauri::State<'_, SearchCancel>,
 ) -> Result<WorkspaceSearchOutcome, String> {
+    access::require_main_window(&window)?;
     let root = with_doc(&state, |doc| doc.workspace_root())?
         .ok_or_else(|| "folder is not open".to_string())?;
     let flag = cancel.0.take_over(search_id)?;
@@ -111,10 +121,13 @@ pub(crate) async fn workspace_search(
     result
 }
 
+#[tauri::command]
 pub(crate) fn workspace_search_cancel(
     search_id: u32,
+    window: tauri::WebviewWindow,
     cancel: tauri::State<'_, SearchCancel>,
 ) -> Result<(), String> {
+    access::require_main_window(&window)?;
     cancel.0.cancel(search_id)
 }
 

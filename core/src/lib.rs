@@ -3,6 +3,7 @@
 // doc が Tauri/GUI から叩く高レベルAPI(可視行取得・編集・検索・保存)を提供する。
 mod address_path;
 mod archive;
+mod archive_ops;
 mod archive_port;
 mod atomic_file;
 mod binary_preview;
@@ -32,6 +33,7 @@ mod settings;
 mod sevenz;
 mod sqlite_preview;
 mod undo;
+mod workspace_ops;
 mod workspace_search;
 mod xlstext;
 mod ziptext;

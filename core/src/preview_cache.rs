@@ -155,6 +155,61 @@ fn decode_cache<'a>(encoded: &'a [u8], fingerprint: &str) -> Option<&'a [u8]> {
     (stored == fingerprint.as_bytes()).then(|| encoded.get(payload_start..)).flatten()
 }
 
+pub(crate) fn fingerprint(path: &std::path::Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(format!(
+        "v1:size={};mtime={}.{}",
+        metadata.len(),
+        modified.as_secs(),
+        modified.subsec_nanos(),
+    ))
+}
+
+pub(crate) fn archive_key(archive: &std::path::Path, entry: &str) -> String {
+    let archive = archive.to_string_lossy();
+    format!(
+        "wasabipad-preview:v1:archive:path-len={}:{}:entry-len={}:{}",
+        archive.len(),
+        archive,
+        entry.len(),
+        entry,
+    )
+}
+
+pub(crate) fn file_key(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    format!("wasabipad-preview:v1:file:path-len={}:{}", path.len(), path)
+}
+
+pub(crate) fn load_cached(
+    cache: Option<&PreviewCache>,
+    key: Option<&str>,
+    fingerprint: Option<&str>,
+) -> Option<Vec<u8>> {
+    let (Some(cache), Some(key), Some(fingerprint)) = (cache, key, fingerprint) else {
+        return None;
+    };
+    let bytes = cache.load(key, fingerprint).ok().flatten()?;
+    (bytes.len() <= crate::ziptext::MAX_ENTRY).then_some(bytes)
+}
+
+pub(crate) fn save_cached(
+    cache: Option<&PreviewCache>,
+    key: Option<&str>,
+    fingerprint: Option<&str>,
+    bytes: &[u8],
+) {
+    let (Some(cache), Some(key), Some(fingerprint)) = (cache, key, fingerprint) else {
+        return;
+    };
+    let _ = cache.save(key, fingerprint, bytes);
+}
+
 #[cfg(test)]
 mod tests {
     use super::PreviewCache;

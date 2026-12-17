@@ -8,9 +8,31 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
-use wasabipad_core::PosC;
+use wasabipad_core::{PosC, EVENT_EXTERNAL_WINDOW_REQUEST};
 
-use crate::{WindowRequest, EVENT_EXTERNAL_WINDOW_REQUEST};
+#[derive(Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct EditorViewState {
+    pub anchor: PosC,
+    pub caret: PosC,
+    pub top_line: f64,
+    pub wrap_intra_line_px: f64,
+    pub scroll_left: f64,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct WindowRequest {
+    pub secondary: bool,
+    pub path: Option<String>,
+    pub goto: Option<PosC>,
+    pub selected_rel_path: Option<String>,
+    pub view_state: Option<EditorViewState>,
+}
 
 // Explorerから起動された新プロセスが、既存プロセスのうち最も新しいものへ
 // ファイルを渡すためのローカルエンドポイント。
@@ -538,11 +560,11 @@ pub(crate) fn take_pending_window_requests(
 #[cfg(test)]
 mod tests {
     use super::{
-        generate_token, handle_incoming_connection, read_authenticated_window_request,
-        send_window_request, InstanceEndpoint, InstanceServer, SendOutcome, AUTH_DIGEST_BYTES,
-        CLIENT_NONCE_BYTES, MAX_PENDING_REQUESTS, MAX_WINDOW_REQUEST_BYTES,
+        generate_token, handle_incoming_connection, parse_window_request,
+        read_authenticated_window_request, send_window_request, InstanceEndpoint, InstanceServer,
+        SendOutcome, WindowRequest, AUTH_DIGEST_BYTES, CLIENT_NONCE_BYTES, MAX_PENDING_REQUESTS,
+        MAX_WINDOW_REQUEST_BYTES,
     };
-    use crate::WindowRequest;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
@@ -703,5 +725,39 @@ mod tests {
         // フォールバックの disabled() インスタンスは安全に終了できる
         let disabled = InstanceServer::disabled();
         disabled.remove_endpoint();
+    }
+
+    // Feature: 起動引数の WindowRequest パース
+    // Scenario: 内部起動の JSON 引数が往復一致する
+    // Given: secondary・path・goto・selected_rel_path・view_state を持つ WindowRequest の JSON 引数
+    // When: parse_window_request を呼ぶ
+    // Then: 元の WindowRequest と一致する
+    #[test]
+    fn internal_request_round_trips_as_one_json_argument() {
+        let json = r#"{"secondary":true,"path":"C:\\日本語 folder\\memo.txt","goto":{"line":3,"col":4},"selectedRelPath":"sub\\memo.txt","viewState":{"anchor":{"line":1,"col":2},"caret":{"line":3,"col":4},"topLine":1.5,"wrapIntraLinePx":2,"scrollLeft":80}}"#;
+        let request = parse_window_request(
+            ["--wasabipad-window-request".to_string(), json.to_string()].into_iter(),
+        )
+        .unwrap();
+        assert!(request.secondary);
+        assert_eq!(request.path.as_deref(), Some(r"C:\日本語 folder\memo.txt"));
+        assert_eq!(request.goto.unwrap().line, 3);
+        assert_eq!(request.selected_rel_path.as_deref(), Some(r"sub\memo.txt"));
+        assert_eq!(request.view_state.unwrap().scroll_left, 80.0);
+    }
+
+    // Feature: 起動引数の WindowRequest パース
+    // Scenario: レガシーなファイル関連付け起動引数が同じ WindowRequest へ正規化される
+    // Given: パス引数と +line:col が渡される
+    // When: parse_window_request を呼ぶ
+    // Then: secondary=false, path=Some(...), goto=Some(...) の WindowRequest が返る
+    #[test]
+    fn legacy_file_association_is_normalized_to_the_same_request() {
+        let request =
+            parse_window_request([r"C:\work\memo.txt".to_string(), "+8:2".to_string()].into_iter())
+                .unwrap();
+        assert!(!request.secondary);
+        assert_eq!(request.path.as_deref(), Some(r"C:\work\memo.txt"));
+        assert_eq!(request.goto.unwrap().col, 2);
     }
 }

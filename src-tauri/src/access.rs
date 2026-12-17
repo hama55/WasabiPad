@@ -676,6 +676,41 @@ pub(crate) fn ensure_non_shell_preview_executable(executable: &str) -> Result<()
     Ok(())
 }
 
+pub(crate) fn resolve_authorized_source_path(
+    app: &tauri::AppHandle,
+    label: &str,
+    requested_path: &str,
+    allow_any_for_main: bool,
+    denied_message: &str,
+) -> Result<std::path::PathBuf, String> {
+    use std::sync::Mutex;
+    use tauri::Manager;
+    let expected = if is_main_window_label(label) {
+        if allow_any_for_main {
+            None
+        } else {
+            let doc_state = app.state::<Mutex<crate::state::DocState>>();
+            crate::state::with_doc(&doc_state, |doc| doc.path().map(std::path::PathBuf::from))?
+        }
+    } else {
+        let viewer_store = app.state::<crate::viewer::ViewerStore>();
+        let path = viewer_store
+            .0
+            .lock()
+            .map_err(|_| "ビュー状態の参照に失敗しました".to_owned())?
+            .get(label)
+            .and_then(|payload| payload.source_path.as_deref().map(std::path::PathBuf::from));
+        path
+    };
+    authorize_scoped_path(
+        label,
+        requested_path,
+        expected.as_deref(),
+        allow_any_for_main,
+        denied_message,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

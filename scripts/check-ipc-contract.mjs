@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { extractTauriCommands, rustFiles } from "./sync-ipc.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(root, path), "utf8");
@@ -104,10 +105,10 @@ function splitTopLevel(source) {
   return parts;
 }
 
-function rustCommandParameters(source, command) {
-  const marker = source.match(new RegExp(`(?:async\\s+)?fn\\s+${command}\\s*\\(`));
-  if (!marker) fail(`cannot find Rust command ${command}`);
-  const open = source.indexOf("(", marker.index);
+export function rustCommandParameters(record) {
+  const { name: command, source, paramOpenOffset } = record;
+  const open = paramOpenOffset;
+  if (open < 0 || source[open] !== "(") fail(`cannot find Rust command ${command}`);
   const close = matchingDelimiter(source, open, "(", ")");
   return splitTopLevel(source.slice(open + 1, close))
     .map((parameter) => parameter.trim())
@@ -120,6 +121,37 @@ function rustCommandParameters(source, command) {
         type: parameter.slice(separator + 1).trim(),
       };
     });
+}
+
+export function parseGenerateHandlerCommands(mainSource) {
+  const handlerBlock = mainSource.match(/tauri::generate_handler!\[([\s\S]*?)\]\)/)?.[1];
+  if (!handlerBlock) fail("cannot find tauri command handler registration");
+  const stripped = handlerBlock.replace(/\/\/[^\r\n]*/g, "");
+  const handler = stripped
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => entry.split("::").pop().trim());
+  if (handler.length !== new Set(handler).size) {
+    fail("duplicate command registration in tauri::generate_handler!");
+  }
+  return handler;
+}
+
+export function findBackendMarkerSource(backendFiles, pattern, label) {
+  const matches = backendFiles.filter(({ source }) => pattern.test(source));
+  if (matches.length === 0) fail(`cannot find ${label}`);
+  if (matches.length > 1) {
+    fail(`multiple definitions of ${label}: ${matches.map((m) => m.filePath).join(", ")}`);
+  }
+  return matches[0].source;
+}
+
+export function findViewerLabelPrefix(backendFiles) {
+  const viewerLabelSource = findBackendMarkerSource(backendFiles, /\bfn\s+viewer_label\s*\(/, "fn viewer_label");
+  const prefix = blockAfter(viewerLabelSource, "fn viewer_label").match(/format!\("([\w-]+)-\{\}"/)?.[1];
+  if (!prefix) fail("cannot find viewer window label prefix");
+  return prefix;
 }
 
 function invokeArgumentKeys(source, command) {
@@ -145,8 +177,8 @@ function tsUnion(typeName, source) {
   return names(/"([^"]+)"/g, match[1]);
 }
 
-function rustStructFields(source, structName) {
-  return names(/^\s*(?:pub\s+)?(\w+):/gm, blockAfter(source, `struct ${structName} {`));
+export function rustStructFields(source, structName) {
+  return names(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(\w+):/gm, blockAfter(source, `struct ${structName} {`));
 }
 
 function generatedStructFields(typeName) {
@@ -161,7 +193,11 @@ function camelCase(value) {
 }
 
 export function checkIpcContract() {
-  const backend = read("src-tauri/src/main.rs");
+  const backendFiles = rustFiles(resolve(root, "src-tauri/src")).map((filePath) => ({
+    filePath,
+    source: read(filePath),
+  }));
+  const mainRs = read("src-tauri/src/main.rs");
   const documentTypes = read("core/src/document_types.rs");
   const fileio = read("core/src/fileio.rs");
   const frontend = read("ui/api.ts");
@@ -170,8 +206,6 @@ export function checkIpcContract() {
   const sqlitePreview = read("core/src/sqlite_preview.rs");
   const binaryPreview = read("core/src/binary_preview.rs");
   const diffPreview = read("core/src/diff_preview.rs");
-  const externalPreviewRunner = read("src-tauri/src/external_preview_runner.rs");
-  const systemCommands = read("src-tauri/src/commands/system.rs");
   const officePreview = read("core/src/office_preview/mod.rs");
   const workspaceSearch = read("core/src/workspace_search.rs");
   const generatedFileNameMatchMode = read("ui/generated/FileNameMatchMode.ts");
@@ -184,15 +218,11 @@ export function checkIpcContract() {
   const capabilities = JSON.parse(read("src-tauri/capabilities/default.json"));
   const viewerCapabilities = JSON.parse(read("src-tauri/capabilities/viewer.json"));
 
-  const commands = names(/#\[tauri::command\](?:\s*#\[[^\]]*\])*\s*\r?\n(?:async\s+)?fn\s+(\w+)/g, backend);
-  const handlerBlock = backend.match(/tauri::generate_handler!\[([\s\S]*?)\]\)/)?.[1];
-  if (!handlerBlock) fail("cannot find tauri command handler registration");
-  const handler = handlerBlock
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean);
+  const commandRecords = extractTauriCommands(backendFiles);
+  const commands = commandRecords.map((record) => record.name);
+  const handler = parseGenerateHandlerCommands(mainRs);
   assertSameSet("Tauri command registration", commands, handler);
-  if (!generatedIpcCommands.startsWith("// This file was generated from src-tauri/src/main.rs")) {
+  if (!generatedIpcCommands.startsWith("// This file was generated from src-tauri/src")) {
     fail("IpcCommands.ts must be generated from Rust command definitions");
   }
   const generatedCommandNames = names(/^\s+\w+:\s+"([^"]+)",$/gm, generatedIpcCommands);
@@ -203,11 +233,11 @@ export function checkIpcContract() {
 
   // Tauri は Rust の引数名を camelCase のIPCキーとして受け取る。名前だけの集合を
   // 照合すると edit の caret_before/caretBefore のような実行時だけの破綻を見逃す。
-  for (const command of commands) {
-    const expected = rustCommandParameters(backend, command)
+  for (const record of commandRecords) {
+    const expected = rustCommandParameters(record)
       .filter(({ type }) => !/\b(?:State|AppHandle|Window|WebviewWindow)\b/.test(type))
       .map(({ name }) => camelCase(name));
-    assertSameSet(`${command} argument keys`, expected, invokeArgumentKeys(frontend, command));
+    assertSameSet(`${record.name} argument keys`, expected, invokeArgumentKeys(frontend, record.name));
   }
 
   const encodingBlock = blockAfter(fileio, "pub enum EncodingId");
@@ -224,7 +254,12 @@ export function checkIpcContract() {
     .map((name) => name.toLowerCase());
   assertSameSet("document kind wire values", docKinds, tsUnion("DocKind", generatedDocKind));
 
-  const viewerFormats = names(/#\[serde\(rename = "([^"]+)"\)\]/g, blockAfter(backend, "enum ViewerFormat"));
+  const viewerFormatSource = findBackendMarkerSource(
+    backendFiles,
+    /\b(?:pub(?:\s*\([^)]*\))?\s+)?enum\s+ViewerFormat\s*\{/,
+    "enum ViewerFormat",
+  );
+  const viewerFormats = names(/#\[serde\(rename = "([^"]+)"\)\]/g, blockAfter(viewerFormatSource, "enum ViewerFormat"));
   assertSameSet("viewer format wire values", viewerFormats, tsUnion("ViewerFormat", generatedViewerFormat));
 
   const fileNameMatchModes = names(/^\s*(\w+),\s*$/gm, blockAfter(workspaceSearch, "pub enum FileNameMatchMode"))
@@ -238,7 +273,7 @@ export function checkIpcContract() {
   for (const file of readdirSync(resolve(root, "ui/generated")).filter((name) => name.endsWith(".ts"))) {
     const source = read(`ui/generated/${file}`);
     const expectedPrefix = file === "IpcCommands.ts"
-      ? "// This file was generated from src-tauri/src/main.rs"
+      ? "// This file was generated from src-tauri/src"
       : file === "Protocol.ts"
         ? "// This file was generated from shared/protocol.json"
         : "// This file was generated by [ts-rs]";
@@ -257,6 +292,13 @@ export function checkIpcContract() {
   if (!progressMax || !maxRenderedRows || progressMax > maxRenderedRows) {
     fail(`search progress cap exceeds rendered rows; core=${progressMax}, ui=${maxRenderedRows}`);
   }
+
+  const backendStructSource = (structName) =>
+    findBackendMarkerSource(
+      backendFiles,
+      new RegExp(`\\b(?:pub(?:\\s*\\([^)]*\\))?\\s+)?struct\\s+${structName}\\s*\\{`),
+      `struct ${structName}`,
+    );
 
   // Rust DTO から生成した型のフィールド集合を確認する。生成物のヘッダだけを確認すると、
   // 古い生成物を残したままでも通るため、追加・改名・削除の取りこぼしをここで止める。
@@ -292,18 +334,18 @@ export function checkIpcContract() {
     [diffPreview, "DiffRow", "DiffRow", true],
     [diffPreview, "DiffHunk", "DiffHunk", true],
     [diffPreview, "TextDiffResult", "TextDiffResult", true],
-    [externalPreviewRunner, "ExternalPreviewResolveRequest", "ExternalPreviewResolveRequest", true],
-    [externalPreviewRunner, "ExternalPreviewResolved", "ExternalPreviewResolved", true],
-    [externalPreviewRunner, "ExternalPreviewRequest", "ExternalPreviewRequest", true],
-    [systemCommands, "ExternalCommandRequest", "ExternalCommandRequest", true],
+    [backendStructSource("ExternalPreviewResolveRequest"), "ExternalPreviewResolveRequest", "ExternalPreviewResolveRequest", true],
+    [backendStructSource("ExternalPreviewResolved"), "ExternalPreviewResolved", "ExternalPreviewResolved", true],
+    [backendStructSource("ExternalPreviewRequest"), "ExternalPreviewRequest", "ExternalPreviewRequest", true],
+    [backendStructSource("ExternalCommandRequest"), "ExternalCommandRequest", "ExternalCommandRequest", true],
     [workspaceSearch, "SearchOptions", "WorkspaceSearchOptions"],
     [workspaceSearch, "WorkspaceSearchOutcome", "WorkspaceSearchOutcome"],
-    [backend, "ViewerPayload", "ViewerPayload"],
-    [backend, "ViewerSelection", "ViewerSelection"],
-    [backend, "CommandOutputPreviewRequest", "CommandOutputPreviewRequest", true],
-    [backend, "EditorViewState", "EditorViewState", true],
-    [backend, "WindowRequest", "WindowRequest", true],
-    [backend, "WorkspaceSearchBatch", "WorkspaceSearchBatch"],
+    [backendStructSource("ViewerPayload"), "ViewerPayload", "ViewerPayload"],
+    [backendStructSource("ViewerSelection"), "ViewerSelection", "ViewerSelection"],
+    [backendStructSource("CommandOutputPreviewRequest"), "CommandOutputPreviewRequest", "CommandOutputPreviewRequest", true],
+    [backendStructSource("EditorViewState"), "EditorViewState", "EditorViewState", true],
+    [backendStructSource("WindowRequest"), "WindowRequest", "WindowRequest", true],
+    [backendStructSource("WorkspaceSearchBatch"), "WorkspaceSearchBatch", "WorkspaceSearchBatch"],
     [officePreview, "OfficePreview", "OfficePreview", true],
     [officePreview, "WordPageLayout", "WordPageLayout", true],
     [officePreview, "OfficeWordDocument", "OfficeWordDocument", true],
@@ -340,8 +382,7 @@ export function checkIpcContract() {
   }
   // ビューのウィンドウは動的生成のため、ラベル接頭辞が capability の許可パターンと外れると
   // 権限を失ったまま静かに開いてしまう
-  const viewerLabelPrefix = backend.match(/format!\("([\w-]+)-\{\}"/)?.[1];
-  if (!viewerLabelPrefix) fail("cannot find viewer window label prefix");
+  const viewerLabelPrefix = findViewerLabelPrefix(backendFiles);
   if (!capabilities.windows.includes("main") || capabilities.windows.includes(`${viewerLabelPrefix}-*`)) {
     fail(`main window capability must target only main; windows=[${capabilities.windows.join(", ")}]`);
   }

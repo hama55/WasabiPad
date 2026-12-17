@@ -1,3 +1,11 @@
+pub(crate) mod binary;
+pub(crate) mod diff;
 pub(crate) mod document;
+pub(crate) mod external_preview;
+pub(crate) mod git;
+pub(crate) mod office;
+pub(crate) mod preview_protocol;
 pub(crate) mod search;
+pub(crate) mod sqlite;
 pub(crate) mod system;
+pub(crate) mod viewer;

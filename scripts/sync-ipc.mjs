@@ -41,14 +41,51 @@ export function syncGeneratedFiles(sourceDirectory, targetDirectory) {
   }
 }
 
+export function rustFiles(directory) {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".rs"))
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+export function extractTauriCommands(files) {
+  const pattern =
+    /^[ \t]*#\[tauri::command\](?:\s*(?:#\[[^\]]*\]|\/\/[^\r\n]*))*\s+(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(/gm;
+  const records = [];
+  const seen = new Map();
+  for (const { filePath, source } of files) {
+    for (const match of source.matchAll(pattern)) {
+      const name = match[1];
+      if (seen.has(name)) {
+        throw new Error(`Duplicate #[tauri::command] ${name} in ${seen.get(name)} and ${filePath}`);
+      }
+      seen.set(name, filePath);
+      records.push({
+        name,
+        filePath,
+        source,
+        paramOpenOffset: match.index + match[0].length - 1,
+      });
+    }
+  }
+  return records;
+}
+
 function camelCase(value) {
   return value.replace(/_([a-z])/g, (_match, letter) => letter.toUpperCase());
 }
 
-function syncCommandNames(targetDirectory) {
-  const backend = readFileSync(join(root, "src-tauri", "src", "main.rs"), "utf8");
-  const commands = [...backend.matchAll(/#\[tauri::command\](?:\s*#\[[^\]]*\])*\s*\r?\n(?:async\s+)?fn\s+(\w+)/g)]
-    .map((match) => match[1]);
+export function syncCommandNames(targetDirectory, sourceDirectory = join(root, "src-tauri", "src")) {
+  const files = rustFiles(sourceDirectory).map((filePath) => ({
+    filePath,
+    source: readFileSync(filePath, "utf8"),
+  }));
+  const commands = extractTauriCommands(files)
+    .map((record) => record.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (commands.length === 0) {
+    throw new Error(`No #[tauri::command] definitions found under ${sourceDirectory}`);
+  }
   const keys = new Set();
   const entries = commands.map((command) => {
     const key = camelCase(command);
@@ -57,7 +94,7 @@ function syncCommandNames(targetDirectory) {
     return `  ${key}: "${command}",`;
   });
   const contents = [
-    "// This file was generated from src-tauri/src/main.rs by scripts/sync-ipc.mjs.",
+    "// This file was generated from src-tauri/src by scripts/sync-ipc.mjs.",
     "export const IPC_COMMANDS = {",
     ...entries,
     "} as const;",

@@ -5,16 +5,16 @@
 //
 // 列の単位: IPC境界では Unicode スカラー(char)index、内部では UTF-8 バイト col。
 // 変換は to_byte / to_char が担う (グラフェムは非対応 = ネイティブ版と同じ割り切り)。
+use crate::archive_ops::{ArchiveCommandOutcome, ArchiveSession};
+pub use crate::archive_ops::ArchiveAssetReadPlan;
 use crate::archive_port::{self, ArchivePort};
 use crate::buffer::{Pos, TextBuffer};
-use crate::document_source::{
-    is_binary_image_path, is_binary_image_with_extension, DocumentSource, SourceKind, Target,
-};
 use crate::document_assets::{
-    archive_entry_parent, archive_entry_stem, archive_join, cleanup_image_dir,
-    markdown_asset_dir, markdown_image_relative_dir, markdown_image_relative_path,
-    next_archive_image_name, referenced_image_files, remove_empty_dir, valid_archive_entry_path,
-    PASTED_IMAGE_STEM, image_sources, expand_diagram_references,
+    self, AssetStorage, DiagramAssets, valid_archive_entry_path,
+};
+use crate::document_source::{
+    classification_path, detect_image_open_as, equivalent_existing_path,
+    is_binary_image_with_extension, DocumentSource, SourceKind, Target,
 };
 use crate::editing::{self, ByteEdit};
 pub use crate::document_types::{
@@ -24,139 +24,17 @@ pub use crate::document_types::{
     ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
 };
 use crate::fileio::{self, Encoding, Eol};
-use crate::filename::next_available_path;
 use crate::merge;
 use crate::preview_cache::PreviewCache;
 pub use crate::folder::FolderEntry;
 use crate::search_replace::{self, FindStep};
 use crate::undo::UndoStack;
-use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use zeroize::Zeroizing;
-use std::path::{Component, Path, PathBuf};
+pub use crate::workspace_ops::FolderEntriesPlan;
+use crate::workspace_ops::{self, DeleteBackupHistory, DeleteOutcome, WorkspaceTarget};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_DELETE_BACKUP: AtomicU64 = AtomicU64::new(0);
-
-fn canonicalize_or_existing_ancestor(path: &Path) -> io::Result<Option<PathBuf>> {
-    match path.canonicalize() {
-        Ok(canonical) => Ok(Some(canonical)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let mut cursor = path.parent();
-            while let Some(ancestor) = cursor {
-                if ancestor.as_os_str().is_empty() {
-                    return Ok(None);
-                }
-                match ancestor.canonicalize() {
-                    Ok(canonical) => return Ok(Some(canonical)),
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                        cursor = ancestor.parent();
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn is_delete_target_affected(
-    current_path: Option<&Path>,
-    canonical_target: &Path,
-) -> io::Result<bool> {
-    let Some(path) = current_path else {
-        return Ok(false);
-    };
-    let Some(current) = canonicalize_or_existing_ancestor(path)? else {
-        return Ok(false);
-    };
-    Ok(current == canonical_target || current.starts_with(canonical_target))
-}
-
-fn create_empty_file(path: &Path) -> io::Result<()> {
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "同名のファイルが既にあります",
-        )),
-        Err(error) => Err(error),
-    }
-}
-
-fn normalize_move_path(relative: &str, allow_empty: bool) -> io::Result<String> {
-    if relative.is_empty() {
-        if allow_empty {
-            return Ok(String::new());
-        }
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "移動元が空です"));
-    }
-    let normalized = relative.replace('\\', "/");
-    let path = Path::new(&normalized);
-    if path.is_absolute()
-        || path.components().any(|component| {
-            matches!(component, Component::CurDir | Component::ParentDir | Component::RootDir | Component::Prefix(_))
-        })
-    {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "不正な移動先です"));
-    }
-    Ok(normalized)
-}
-
-fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-fn resolve_workspace_entry(root: &Path, relative: &str) -> io::Result<PathBuf> {
-    let normalized = normalize_move_path(relative, false)?;
-    crate::link::resolve_workspace_target(root, &normalized)
-}
-
-fn resolve_workspace_dir(root: &Path, rel_dir: &str) -> io::Result<PathBuf> {
-    let normalized = normalize_move_path(rel_dir, true)?;
-    let dir = crate::link::resolve_workspace_target(root, &normalized)?;
-    if !std::fs::metadata(&dir)?.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "指定されたフォルダが見つかりません",
-        ));
-    }
-    Ok(dir)
-}
-
-struct MarkdownAssetMovePlan {
-    source: PathBuf,
-    destination: PathBuf,
-    destination_parent: PathBuf,
-}
-
-struct MarkdownAssetMove {
-    source: PathBuf,
-    destination: PathBuf,
-    destination_parent: PathBuf,
-    created_destination_parent: bool,
-}
-
-fn equivalent_existing_path(left: &Path, right: &Path) -> bool {
-    left == right
-        || matches!(
-            (std::fs::canonicalize(left), std::fs::canonicalize(right)),
-            (Ok(a), Ok(b)) if a == b
-        )
-}
+use zeroize::Zeroizing;
 
 fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\r') {
@@ -164,352 +42,6 @@ fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
     } else {
         std::borrow::Cow::Borrowed(text)
     }
-}
-
-fn markdown_asset_move_plan(source: &Path, destination: &Path) -> io::Result<Option<MarkdownAssetMovePlan>> {
-    let source_doc_metadata = std::fs::symlink_metadata(source)?;
-    if !source_doc_metadata.is_file() || is_symlink_or_reparse_point(&source_doc_metadata) {
-        return Ok(None);
-    }
-    let (Some(source_asset), Some(destination_asset)) = (markdown_asset_dir(source), markdown_asset_dir(destination))
-    else {
-        return Ok(None);
-    };
-    let source_metadata = match std::fs::symlink_metadata(&source_asset) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !source_metadata.is_dir() || is_symlink_or_reparse_point(&source_metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "文書画像フォルダの場所にフォルダ以外の項目があります",
-        ));
-    }
-    match std::fs::symlink_metadata(&destination_asset) {
-        Ok(metadata) if is_symlink_or_reparse_point(&metadata) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "移動先に同名の文書画像フォルダがあります",
-            ));
-        }
-        Ok(_) if !equivalent_existing_path(&source_asset, &destination_asset) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "移動先に同名の文書画像フォルダがあります",
-            ));
-        }
-        Ok(_) => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let destination_parent = destination_asset
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書画像フォルダの移動先が不正です"))?
-        .to_path_buf();
-    Ok(Some(MarkdownAssetMovePlan {
-        source: source_asset,
-        destination: destination_asset,
-        destination_parent,
-    }))
-}
-
-fn execute_markdown_asset_move(plan: MarkdownAssetMovePlan) -> io::Result<MarkdownAssetMove> {
-    let created_destination_parent = match std::fs::symlink_metadata(&plan.destination_parent) {
-        Ok(_) => false,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            std::fs::create_dir_all(&plan.destination_parent)?;
-            true
-        }
-        Err(error) => return Err(error),
-    };
-    if let Err(error) = std::fs::rename(&plan.source, &plan.destination) {
-        if created_destination_parent {
-            let _ = remove_empty_dir(&plan.destination_parent);
-        }
-        return Err(error);
-    }
-    Ok(MarkdownAssetMove {
-        source: plan.source,
-        destination: plan.destination,
-        destination_parent: plan.destination_parent,
-        created_destination_parent,
-    })
-}
-
-fn rollback_markdown_asset_move(move_result: &MarkdownAssetMove) {
-    let _ = std::fs::rename(&move_result.destination, &move_result.source);
-    if move_result.created_destination_parent {
-        let _ = remove_empty_dir(&move_result.destination_parent);
-    }
-}
-
-fn cleanup_markdown_asset_source_parent(move_result: &MarkdownAssetMove) {
-    if let Some(parent) = move_result.source.parent() {
-        let _ = remove_empty_dir(parent);
-    }
-}
-
-fn with_markdown_asset_move<T>(
-    asset_plan: Option<MarkdownAssetMovePlan>,
-    operation: impl FnOnce() -> io::Result<T>,
-) -> io::Result<T> {
-    let asset_move = asset_plan.map(execute_markdown_asset_move).transpose()?;
-    let result = operation();
-    match result {
-        Ok(value) => {
-            if let Some(asset_move) = asset_move.as_ref() {
-                cleanup_markdown_asset_source_parent(asset_move);
-            }
-            Ok(value)
-        }
-        Err(error) => {
-            if let Some(asset_move) = asset_move.as_ref() {
-                rollback_markdown_asset_move(asset_move);
-            }
-            Err(error)
-        }
-    }
-}
-
-fn copy_entry_recursive(source: &Path, destination: &Path) -> io::Result<()> {
-    let metadata = std::fs::symlink_metadata(source)?;
-    if is_symlink_or_reparse_point(&metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "シンボリックリンクはコピーできません",
-        ));
-    }
-    if metadata.is_dir() {
-        std::fs::create_dir(destination)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            copy_entry_recursive(&entry.path(), &destination.join(entry.file_name()))?;
-        }
-    } else {
-        std::fs::copy(source, destination)?;
-    }
-    Ok(())
-}
-
-struct EntryPaths {
-    source: PathBuf,
-    target_dir: PathBuf,
-    canonical_source: PathBuf,
-    target_rel_dir: String,
-    source_is_link: bool,
-}
-
-fn join_logical_rel_path(rel_dir: &str, name: &str) -> String {
-    if rel_dir.is_empty() {
-        name.to_string()
-    } else {
-        format!("{rel_dir}/{name}")
-    }
-}
-
-fn resolve_entry_paths(
-    root: &Path,
-    source_rel_path: &str,
-    target_rel_dir: &str,
-    operation: &str,
-) -> io::Result<EntryPaths> {
-    let source_rel_path = normalize_move_path(source_rel_path, false)?;
-    let target_rel_dir = normalize_move_path(target_rel_dir, true)?;
-    let source_loc = crate::link::resolve_workspace_entry_itself(root, &source_rel_path)?;
-    let source_is_link = source_loc.is_link();
-    let source_is_reparse = source_loc.is_reparse_link;
-    let source = source_loc.entry_path;
-    let target_dir = resolve_workspace_dir(root, &target_rel_dir)?;
-    let source_metadata = std::fs::symlink_metadata(&source)?;
-    if source_is_reparse && operation == "コピー" {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "シンボリックリンクはコピーできません",
-        ));
-    }
-    let canonical_target_dir = target_dir.canonicalize()?;
-    if !canonical_target_dir.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{operation}先のフォルダが見つかりません"),
-        ));
-    }
-    let canonical_source = if source_is_reparse {
-        source.clone()
-    } else {
-        source.canonicalize()?
-    };
-    if !source_is_reparse
-        && source_metadata.is_dir()
-        && canonical_target_dir.starts_with(&canonical_source)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("フォルダ自身やその配下へは{operation}できません"),
-        ));
-    }
-    Ok(EntryPaths {
-        source,
-        target_dir,
-        canonical_source,
-        target_rel_dir,
-        source_is_link,
-    })
-}
-
-const MAX_DELETE_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_DELETE_BACKUP_ENTRIES: usize = 5_000;
-
-struct CopyBudget {
-    max_bytes: u64,
-    max_entries: usize,
-    bytes: u64,
-    entries: usize,
-}
-
-fn copy_entry_recursive_limited(
-    source: &Path,
-    destination: &Path,
-    budget: &mut CopyBudget,
-) -> io::Result<()> {
-    budget.entries = budget.entries.saturating_add(1);
-    if budget.entries > budget.max_entries {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "削除バックアップのファイル数が上限を超えています",
-        ));
-    }
-    let metadata = std::fs::symlink_metadata(source)?;
-    if is_symlink_or_reparse_point(&metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "シンボリックリンクはコピーできません",
-        ));
-    }
-    if metadata.is_dir() {
-        std::fs::create_dir(destination)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            copy_entry_recursive_limited(&entry.path(), &destination.join(entry.file_name()), budget)?;
-        }
-    } else {
-        budget.bytes = budget.bytes.saturating_add(metadata.len());
-        if budget.bytes > budget.max_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "削除バックアップの合計サイズが上限を超えています",
-            ));
-        }
-        std::fs::copy(source, destination)?;
-    }
-    Ok(())
-}
-
-fn create_delete_backup(source: &Path) -> io::Result<PathBuf> {
-    create_delete_backup_with_limit(source, MAX_DELETE_BACKUP_BYTES, MAX_DELETE_BACKUP_ENTRIES)
-}
-
-fn create_delete_backup_with_limit(
-    source: &Path,
-    max_bytes: u64,
-    max_entries: usize,
-) -> io::Result<PathBuf> {
-    let id = NEXT_DELETE_BACKUP.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("wasabipad-delete-{}-{id}", std::process::id()));
-    std::fs::create_dir_all(&root)?;
-    let backup = root.join("entry");
-    let mut budget = CopyBudget {
-        max_bytes,
-        max_entries,
-        bytes: 0,
-        entries: 0,
-    };
-    if let Err(error) = copy_entry_recursive_limited(source, &backup, &mut budget) {
-        let _ = std::fs::remove_dir_all(&root);
-        return Err(error);
-    }
-    Ok(backup)
-}
-
-fn remove_delete_backup(backup: &Path) {
-    if let Some(root) = backup.parent() {
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
-fn rebase_path(path: &mut PathBuf, old_root: &Path, new_root: &Path) {
-    if let Ok(rest) = path.strip_prefix(old_root) {
-        *path = if rest.as_os_str().is_empty() {
-            new_root.to_path_buf()
-        } else {
-            new_root.join(rest)
-        };
-    }
-}
-
-fn release_target_file(target: &mut Target) -> bool {
-    match target {
-        Target::File { source_file, .. } | Target::Archive { source_file, .. } => source_file.take().is_some(),
-        Target::None => false,
-    }
-}
-
-fn restore_target_file(target: &mut Target, released: bool) {
-    if !released {
-        return;
-    }
-    match target {
-        Target::File { path, source_file, .. } | Target::Archive { path, source_file, .. } => {
-            if source_file.is_none() {
-                *source_file = fileio::open_exclusive(path).ok();
-            }
-        }
-        Target::None => {}
-    }
-}
-
-fn read_archive_file_with_limit(archive: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let file = std::fs::File::open(archive)?;
-    fileio::read_locked_limit(
-        &file,
-        limit,
-        "256MBを超えるアーカイブは直接展開できません",
-    )
-}
-
-fn restore_target_and_mapping(
-    target: &mut Target,
-    buf: &mut TextBuffer,
-    released_handle: bool,
-    released_mapping: bool,
-) -> io::Result<()> {
-    restore_target_file(target, released_handle);
-    if !released_mapping {
-        return Ok(());
-    }
-    let path = match target {
-        Target::File { path, source_file, .. } => {
-            if let Some(file) = source_file.as_ref().and_then(|f| f.try_clone().ok()) {
-                return buf.restore_backing_file(file);
-            }
-            Some((path.as_path(), false))
-        }
-        Target::Archive { path, .. } => Some((path.as_path(), true)),
-        Target::None => None,
-    };
-    let Some((path, is_archive)) = path else {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "復元先のファイルパスが見つかりません",
-        ));
-    };
-    let file = if is_archive {
-        fileio::open_exclusive(path).or_else(|_| fileio::open_shared(path))?
-    } else {
-        fileio::open_shared(path)?
-    };
-    buf.restore_backing_file(file)
 }
 
 fn buffer_lines(buf: &TextBuffer) -> Vec<String> {
@@ -525,252 +57,6 @@ fn opened_is_binary(opened: &fileio::Opened, path: &Path, open_as: Option<OpenAs
         || crate::document_source::is_office_with_extension(path, ext)
 }
 
-fn classification_path(path: &Path, open_as: Option<OpenAs>) -> PathBuf {
-    let mut classified = path.to_path_buf();
-    if let Some(extension) = open_as.and_then(OpenAs::extension) {
-        classified.set_extension(extension);
-    }
-    classified
-}
-
-fn is_7z_classified_path(path: &Path, open_as: Option<OpenAs>) -> bool {
-    crate::sevenz::is_7z_path(&classification_path(path, open_as))
-}
-
-fn is_confidential_archive(password: &str) -> bool {
-    !password.is_empty()
-}
-
-fn is_pdf_classified_path(path: &Path, open_as: Option<OpenAs>) -> bool {
-    classification_path(path, open_as)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-}
-
-type DecodedArchiveEntry = (String, Option<(Encoding, Eol)>, bool, Option<OpenAs>);
-
-const IMAGE_DETECTION_HEADER_LIMIT: u64 = 1024 * 1024;
-const FILE_ASSET_MAX_BYTES: u64 = crate::ziptext::MAX_ENTRY as u64;
-
-fn is_unc_path(path: &Path) -> bool {
-    if path.to_str().is_some_and(|text| text.starts_with(r"\\") || text.starts_with("//")) {
-        return true;
-    }
-    matches!(
-        path.components().next(),
-        Some(std::path::Component::Prefix(prefix))
-            if matches!(
-                prefix.kind(),
-                std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
-            )
-    )
-}
-
-fn safe_relative_asset_path(src: &str) -> Option<PathBuf> {
-    if src.is_empty() {
-        return None;
-    }
-    let normalized = src.replace('/', std::path::MAIN_SEPARATOR_STR);
-    let candidate = Path::new(&normalized);
-    if candidate.is_absolute() || is_unc_path(candidate) {
-        return None;
-    }
-    let mut relative = PathBuf::new();
-    let mut has_normal = false;
-    for component in candidate.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::Normal(part) => {
-                relative.push(part);
-                has_normal = true;
-            }
-            std::path::Component::Prefix(_)
-            | std::path::Component::RootDir
-            | std::path::Component::ParentDir => return None,
-        }
-    }
-    has_normal.then_some(relative)
-}
-
-fn read_file_bytes_limit(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
-    let file = std::fs::File::open(path)?;
-    if file.metadata()?.len() > max_bytes {
-        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "画像サイズが大きすぎます"));
-    }
-    let mut bytes = Vec::new();
-    std::io::Read::take(file, max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "画像サイズが大きすぎます"));
-    }
-    Ok(bytes)
-}
-
-fn read_utf8_file_limit(path: &Path, max_bytes: u64) -> io::Result<String> {
-    let bytes = read_file_bytes_limit(path, max_bytes)?;
-    String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "UTF-8ではありません"))
-}
-
-fn preview_cache_fingerprint(path: &Path) -> Option<String> {
-    let metadata = std::fs::metadata(path).ok()?;
-    let modified = metadata
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    Some(format!(
-        "v1:size={};mtime={}.{}",
-        metadata.len(),
-        modified.as_secs(),
-        modified.subsec_nanos(),
-    ))
-}
-
-fn preview_cache_archive_key(archive: &Path, entry: &str) -> String {
-    let archive = archive.to_string_lossy();
-    format!(
-        "wasabipad-preview:v1:archive:path-len={}:{}:entry-len={}:{}",
-        archive.len(),
-        archive,
-        entry.len(),
-        entry,
-    )
-}
-
-fn preview_cache_file_key(path: &Path) -> String {
-    let path = path.to_string_lossy();
-    format!("wasabipad-preview:v1:file:path-len={}:{}", path.len(), path)
-}
-
-fn load_preview_cache(
-    cache: Option<&PreviewCache>,
-    key: Option<&str>,
-    fingerprint: Option<&str>,
-) -> Option<Vec<u8>> {
-    let (Some(cache), Some(key), Some(fingerprint)) = (cache, key, fingerprint) else {
-        return None;
-    };
-    let bytes = cache.load(key, fingerprint).ok().flatten()?;
-    (bytes.len() <= crate::ziptext::MAX_ENTRY).then_some(bytes)
-}
-
-fn save_preview_cache(
-    cache: Option<&PreviewCache>,
-    key: Option<&str>,
-    fingerprint: Option<&str>,
-    bytes: &[u8],
-) {
-    let (Some(cache), Some(key), Some(fingerprint)) = (cache, key, fingerprint) else {
-        return;
-    };
-    let _ = cache.save(key, fingerprint, bytes);
-}
-
-fn annotate_sevenz_error_for(
-    archive_port: &Arc<dyn ArchivePort>,
-    password: &str,
-    error: io::Error,
-) -> io::Error {
-    if error.kind() == io::ErrorKind::PermissionDenied && archive_port.is_password_error(&error) {
-        let state = if password.is_empty() { "required" } else { "wrong" };
-        return io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{}:{state}", crate::archive_port::PASSWORD_ERROR_MARKER),
-        );
-    }
-    error
-}
-
-fn detected_svg(bytes: &[u8]) -> bool {
-    let Ok(mut source) = std::str::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
-    else {
-        return false;
-    };
-    loop {
-        source = source.trim_start_matches(char::is_whitespace);
-        if source.starts_with("<?xml") {
-            let Some(end) = source.find("?>") else {
-                return false;
-            };
-            source = &source[end + 2..];
-            continue;
-        }
-        if source.starts_with("<!--") {
-            let Some(end) = source.find("-->") else {
-                return false;
-            };
-            source = &source[end + 3..];
-            continue;
-        }
-        break;
-    }
-    let Some(rest) = source.strip_prefix("<svg") else {
-        return false;
-    };
-    rest.starts_with(char::is_whitespace) || rest.starts_with('>') || rest.starts_with('/')
-}
-
-fn detected_avif(bytes: &[u8]) -> bool {
-    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
-        return false;
-    }
-    let declared = u32::from_be_bytes(bytes[0..4].try_into().unwrap()) as usize;
-    if declared < 12 {
-        return false;
-    }
-    let end = declared.min(bytes.len());
-    bytes[8..end]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|brand| brand == b"avif" || brand == b"avis")
-}
-
-fn detect_image_open_as_bytes(bytes: &[u8]) -> io::Result<OpenAs> {
-    let detected = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        if bytes.windows(4).any(|window| window == b"acTL") {
-            Some(OpenAs::Apng)
-        } else {
-            Some(OpenAs::Png)
-        }
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some(OpenAs::Gif)
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some(OpenAs::Jpg)
-    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        Some(OpenAs::Webp)
-    } else if bytes.starts_with(b"BM") {
-        Some(OpenAs::Bmp)
-    } else if bytes.starts_with(&[0, 0, 1, 0]) {
-        Some(OpenAs::Ico)
-    } else if detected_avif(bytes) {
-        Some(OpenAs::Avif)
-    } else if detected_svg(bytes) {
-        Some(OpenAs::Svg)
-    } else {
-        None
-    };
-    detected.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "画像形式を判別できませんでした",
-        )
-    })
-}
-
-fn detect_image_open_as(path: &Path) -> io::Result<OpenAs> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(IMAGE_DETECTION_HEADER_LIMIT)
-        .read_to_end(&mut bytes)?;
-    detect_image_open_as_bytes(&bytes)
-}
-
-enum ArchiveCommandOutcome {
-    Reopened,
-    ReopenFailed(io::Error),
-}
-
 struct PendingExternalMerge {
     base: Vec<String>,
     mine: Vec<String>,
@@ -781,135 +67,9 @@ struct PendingExternalMerge {
     eol: Eol,
 }
 
-struct CachedArchiveAsset {
-    archive: PathBuf,
-    entry: String,
-    bytes: Vec<u8>,
-}
-
-// アーカイブの検証・現在選択済み資産の取り出しだけをDocStateのロック中に行い、
-// 実際の7z展開はこの計画をロック外で実行できるようにする。
-pub struct ArchiveAssetReadPlan {
-    archive: PathBuf,
-    entry: String,
-    password: Zeroizing<String>,
-    archive_port: Arc<dyn ArchivePort>,
-    asset_is_pdf: bool,
-    prepared_bytes: Option<Vec<u8>>,
-    max_bytes: usize,
-    size_error_label: &'static str,
-    allow_legacy_zip_fallback: bool,
-}
-
-impl ArchiveAssetReadPlan {
-    pub fn execute(self) -> io::Result<Vec<u8>> {
-        self.read_with_cache(None)
-    }
-
-    pub fn read_with_cache(self, cache: Option<&PreviewCache>) -> io::Result<Vec<u8>> {
-        let cache_allowed = cache.is_some()
-            && !self.asset_is_pdf
-            && !is_confidential_archive(&self.password);
-        let cache_key = cache_allowed.then(|| preview_cache_archive_key(&self.archive, &self.entry));
-        let fingerprint = cache_allowed
-            .then(|| preview_cache_fingerprint(&self.archive))
-            .flatten();
-        if let Some(bytes) = self.prepared_bytes {
-            if bytes.len() > self.max_bytes {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    self.size_error_label,
-                ));
-            }
-            save_preview_cache(
-                cache,
-                cache_key.as_deref(),
-                fingerprint.as_deref(),
-                &bytes,
-            );
-            return Ok(bytes);
-        }
-        if let Some(bytes) = load_preview_cache(
-            cache,
-            cache_key.as_deref(),
-            fingerprint.as_deref(),
-        ) {
-            return Ok(bytes);
-        }
-        let bytes = match self
-            .archive_port
-            .extract(&self.archive, &self.entry, &self.password)
-        {
-            Ok(bytes) => bytes,
-            Err(error)
-                if self.allow_legacy_zip_fallback
-                    && !self.archive_port.is_password_error(&error) =>
-            {
-                let raw = read_archive_file_with_limit(&self.archive, fileio::MAX_ARCHIVE_BYTES)?;
-                crate::ziptext::read_raw_entry_with_limit(&raw, &self.entry, self.max_bytes)
-                    .map_err(|zip_err| match zip_err {
-                        crate::ziptext::ZipExtractError::TooLarge { .. } => {
-                            io::Error::new(io::ErrorKind::InvalidData, self.size_error_label)
-                        }
-                        _ => error,
-                    })?
-            }
-            Err(error) => {
-                return Err(annotate_sevenz_error_for(
-                    &self.archive_port,
-                    &self.password,
-                    error,
-                ));
-            }
-        };
-        if bytes.len() > self.max_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                self.size_error_label,
-            ));
-        }
-        save_preview_cache(
-            cache,
-            cache_key.as_deref(),
-            fingerprint.as_deref(),
-            &bytes,
-        );
-        Ok(bytes)
-    }
-}
-
-struct DeletedEntry {
-    relative_path: String,
-    backup: PathBuf,
-}
-
-pub struct FolderEntriesPlan {
-    root: PathBuf,
-    rel_dir: String,
-    archive_override: Option<PathBuf>,
-}
-
-impl FolderEntriesPlan {
-    pub fn read(self) -> io::Result<Vec<FolderEntry>> {
-        let mut entries = crate::folder::list_children(&self.root, &self.rel_dir)?;
-        if let Some(path) = self.archive_override {
-            let listed_dir = crate::link::resolve_workspace_target(&self.root, &self.rel_dir)?;
-            if path.parent() == Some(listed_dir.as_path()) {
-                if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                    if let Some(entry) = entries.iter_mut().find(|entry| entry.name == name) {
-                        entry.is_archive = true;
-                    }
-                }
-            }
-        }
-        Ok(entries)
-    }
-}
-
 pub struct Doc {
     buf: TextBuffer,
     undo: UndoStack,
-    diagram_pending_assets: HashSet<String>,
     enc: Encoding,
     eol: Eol,
     source: DocumentSource,
@@ -917,19 +77,15 @@ pub struct Doc {
     // アーカイブ内の現在の項目へ適用した形式。`open_as` は書庫そのものの形式を保持する。
     entry_open_as: Option<OpenAs>,
     replace_progress: Option<search_replace::ReplaceProgress>, // 全置換のチャンク間進行状態
-    byte_len: u64,                             // ステータスバー表示用。開いた実体のバイト数
+    byte_len: u64,                                             // ステータスバー表示用。開いた実体のバイト数
     is_binary: bool,
     // 小ファイルの外部変更を3-wayマージするための、最後に採用した本文。
     merge_base: Option<Vec<String>>,
     // プレビューと適用で同じ外部スナップショットを使い、確認後の再変更を検知する。
     pending_merge: Option<PendingExternalMerge>,
-    // 選択時に展開した画像をプレビューへ所有権移譲し、二重展開とテキスト化を避ける。
-    archive_asset: Option<CachedArchiveAsset>,
-    // 7z/zip のパスワードをアーカイブ絶対パス単位でメモリ保持する (ディスクへは残さず Drop 時にゼロ化)。
-    // 同じフォルダ内の複数の 7z を行き来しても都度入力し直さずに済む。
-    sevenz_passwords: HashMap<PathBuf, Zeroizing<String>>,
-    deleted_entries: Vec<DeletedEntry>,
-    archive_port: Arc<dyn ArchivePort>,
+    archives: ArchiveSession,
+    delete_backups: DeleteBackupHistory,
+    diagram_assets: DiagramAssets,
 }
 
 impl From<SourceKind> for DocKind {
@@ -952,13 +108,34 @@ impl Doc {
         self.entry_open_as.or(self.open_as)
     }
 
-    fn supports_archive_path(&self, path: &Path) -> bool {
-        self.archive_port
-            .supports_path(&classification_path(path, self.open_as_for_path(path)))
+    fn require_folder_root(&self) -> io::Result<PathBuf> {
+        self.source
+            .folder_root()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| io::Error::other("フォルダを開いていません"))
     }
 
-    fn archive_is_7z(&self, path: &Path) -> bool {
-        is_7z_classified_path(path, self.open_as_for_path(path))
+    fn workspace_info(&self, root: &Path) -> io::Result<DocInfo> {
+        let path = self
+            .source
+            .display_path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.to_string_lossy().into_owned());
+        self.info(path)
+    }
+
+    fn reset_after_delete_detach(&mut self, released_mapping: bool) {
+        if released_mapping {
+            self.buf = TextBuffer::new();
+            self.undo = UndoStack::new();
+            self.byte_len = 0;
+            self.is_binary = false;
+        }
+        self.source.target = Target::None;
+        self.merge_base = None;
+        self.pending_merge = None;
+        self.archives.clear_cached_asset();
+        self.replace_progress = None;
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -989,9 +166,13 @@ impl Doc {
         archive: &Path,
         entry: &str,
     ) -> io::Result<ArchiveAssetReadPlan> {
-        self.prepare_archive_binary_read(
+        let open_as = self.open_as_for_path(archive);
+        self.archives.prepare_binary_read(
+            &self.source.target,
             archive,
             entry,
+            open_as,
+            self.entry_open_as,
             crate::ziptext::MAX_ENTRY,
             "画像サイズが大きすぎます",
             false,
@@ -1003,15 +184,14 @@ impl Doc {
         archive: &Path,
         entry: &str,
     ) -> io::Result<ArchiveAssetReadPlan> {
-        let allow_fallback = self
-            .archive_port
-            .supports_legacy_zip_fallback(&classification_path(
-                archive,
-                self.open_as_for_path(archive),
-            ));
-        self.prepare_archive_binary_read(
+        let open_as = self.open_as_for_path(archive);
+        let allow_fallback = self.archives.supports_legacy_zip_fallback(archive, open_as);
+        self.archives.prepare_binary_read(
+            &self.source.target,
             archive,
             entry,
+            open_as,
+            self.entry_open_as,
             crate::office_preview::MAX_OFFICE_FILE_BYTES as usize,
             "Office文書のサイズ上限を超えています",
             allow_fallback,
@@ -1023,68 +203,18 @@ impl Doc {
         archive: &Path,
         entry: &str,
     ) -> io::Result<ArchiveAssetReadPlan> {
-        let allow_fallback = self
-            .archive_port
-            .supports_legacy_zip_fallback(&classification_path(
-                archive,
-                self.open_as_for_path(archive),
-            ));
-        self.prepare_archive_binary_read(
+        let open_as = self.open_as_for_path(archive);
+        let allow_fallback = self.archives.supports_legacy_zip_fallback(archive, open_as);
+        self.archives.prepare_binary_read(
+            &self.source.target,
             archive,
             entry,
+            open_as,
+            self.entry_open_as,
             crate::binary_preview::MAX_BINARY_ARCHIVE_BYTES,
             "バイナリプレビューのサイズ上限を超えています",
             allow_fallback,
         )
-    }
-
-    fn prepare_archive_binary_read(
-        &mut self,
-        archive: &Path,
-        entry: &str,
-        max_bytes: usize,
-        size_error_label: &'static str,
-        allow_legacy_zip_fallback: bool,
-    ) -> io::Result<ArchiveAssetReadPlan> {
-        let Target::Archive { path, .. } = &self.source.target else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "アーカイブを開いていません",
-            ));
-        };
-        if path != archive || !self.supports_archive_path(archive) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "表示中のアーカイブと一致しません",
-            ));
-        }
-        if !valid_archive_entry_path(entry) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "アーカイブ内パスが不正です",
-            ));
-        }
-        let prepared_bytes = if let Some(asset) = self.archive_asset.take() {
-            if asset.archive == archive && asset.entry == entry {
-                Some(asset.bytes)
-            } else {
-                self.archive_asset = Some(asset);
-                None
-            }
-        } else {
-            None
-        };
-        Ok(ArchiveAssetReadPlan {
-            archive: archive.to_path_buf(),
-            entry: entry.to_string(),
-            password: Zeroizing::new(self.sevenz_password(archive).to_string()),
-            archive_port: Arc::clone(&self.archive_port),
-            asset_is_pdf: is_pdf_classified_path(Path::new(entry), self.entry_open_as),
-            prepared_bytes,
-            max_bytes,
-            size_error_label,
-            allow_legacy_zip_fallback,
-        })
     }
 
     pub fn read_archive_asset_with_cache(
@@ -1106,57 +236,7 @@ impl Doc {
         path: &Path,
         cache: Option<&PreviewCache>,
     ) -> io::Result<Vec<u8>> {
-        let Target::File {
-            path: current,
-            source_file,
-            ..
-        } = &self.source.target
-        else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "通常ファイルを開いていません",
-            ));
-        };
-        if current != path {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "表示中のファイルと一致しません",
-            ));
-        }
-        let cache_allowed =
-            cache.is_some() && !is_pdf_classified_path(path, self.open_as_for_path(path));
-        let cache_key = cache_allowed.then(|| preview_cache_file_key(path));
-        let fingerprint = cache_allowed
-            .then(|| preview_cache_fingerprint(path))
-            .flatten();
-        if let Some(bytes) = load_preview_cache(
-            cache,
-            cache_key.as_deref(),
-            fingerprint.as_deref(),
-        ) {
-            return Ok(bytes);
-        }
-        let mut file = match source_file {
-            Some(source_file) => source_file.try_clone()?,
-            None => std::fs::File::open(path)?,
-        };
-        file.seek(SeekFrom::Start(0))?;
-        let mut bytes = Vec::new();
-        file.take(FILE_ASSET_MAX_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > FILE_ASSET_MAX_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "画像サイズが大きすぎます",
-            ));
-        }
-        save_preview_cache(
-            cache,
-            cache_key.as_deref(),
-            fingerprint.as_deref(),
-            &bytes,
-        );
-        Ok(bytes)
+        document_assets::read_file_asset_with_cache(&self.source.target, self.open_as, path, cache)
     }
 
     pub fn empty() -> Doc {
@@ -1167,7 +247,6 @@ impl Doc {
         Doc {
             buf: TextBuffer::new(),
             undo: UndoStack::new(),
-            diagram_pending_assets: HashSet::new(),
             enc: Encoding::Utf8 { bom: false },
             eol: Eol::Crlf,
             source: DocumentSource::untitled(),
@@ -1178,10 +257,9 @@ impl Doc {
             is_binary: false,
             merge_base: None,
             pending_merge: None,
-            archive_asset: None,
-            sevenz_passwords: HashMap::new(),
-            deleted_entries: Vec::new(),
-            archive_port,
+            archives: ArchiveSession::new(archive_port),
+            delete_backups: DeleteBackupHistory::default(),
+            diagram_assets: DiagramAssets::default(),
         }
     }
 
@@ -1230,20 +308,13 @@ impl Doc {
     // サブフォルダの中身は再帰しない (ツリーの展開ボタンで都度呼ばれる想定)。
     // ツリーの展開ボタン用の公開API。
     pub fn prepare_folder_entries(&self, rel_dir: &str) -> Option<FolderEntriesPlan> {
-        let root = self.source.folder_root()?.to_path_buf();
-        let archive_override = if self.open_as.is_some_and(OpenAs::is_archive) {
-            match &self.source.target {
-                Target::Archive { path, .. } => Some(path.clone()),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        Some(FolderEntriesPlan {
-            root,
-            rel_dir: rel_dir.to_owned(),
-            archive_override,
-        })
+        let archive_open_as = self.open_as.filter(|open_as| open_as.is_archive());
+        FolderEntriesPlan::prepare(
+            self.source.folder_root(),
+            archive_open_as,
+            &self.source.target,
+            rel_dir,
+        )
     }
 
     pub fn list_folder_entries(&self, rel_dir: &str) -> io::Result<Option<Vec<FolderEntry>>> {
@@ -1266,9 +337,9 @@ impl Doc {
     ) -> Option<Self> {
         if let Some(root) = self.workspace_root() {
             if let Some((archive_rel, _)) = crate::folder::split_archive_entry_path(rel_path) {
-                let mut selection = Self::empty_with_archive_port(Arc::clone(&self.archive_port));
+                let mut selection = Self::empty_with_archive_port(Arc::clone(self.archives.port()));
                 selection.source.root = Some(root.clone());
-                selection.sevenz_passwords = self.sevenz_passwords.clone();
+                selection.archives = self.archives.clone_for_selection();
                 if let Ok(archive_real) = crate::link::resolve_workspace_target(&root, archive_rel) {
                     if self.source.path() == Some(archive_real.as_path()) {
                         selection.open_as = self.open_as;
@@ -1290,9 +361,9 @@ impl Doc {
             {
                 return None;
             }
-            let mut selection = Self::empty_with_archive_port(Arc::clone(&self.archive_port));
+            let mut selection = Self::empty_with_archive_port(Arc::clone(self.archives.port()));
             selection.source.root = Some(root);
-            selection.sevenz_passwords = self.sevenz_passwords.clone();
+            selection.archives = self.archives.clone_for_selection();
             return Some(selection);
         }
         if let Target::Archive {
@@ -1301,9 +372,9 @@ impl Doc {
             ..
         } = &self.source.target
         {
-            let mut selection = Self::empty_with_archive_port(Arc::clone(&self.archive_port));
+            let mut selection = Self::empty_with_archive_port(Arc::clone(self.archives.port()));
             selection.open_as = self.open_as;
-            selection.sevenz_passwords = self.sevenz_passwords.clone();
+            selection.archives = self.archives.clone_for_selection();
             selection.source.target = Target::Archive {
                 path: path.clone(),
                 source_file: fileio::open_exclusive(path).ok(),
@@ -1346,7 +417,6 @@ impl Doc {
                 return Ok(Doc {
                     buf: TextBuffer::new(),
                     undo: UndoStack::new(),
-            diagram_pending_assets: HashSet::new(),
                     enc: Encoding::Utf8 { bom: false },
                     eol: Eol::Lf,
                     source: DocumentSource {
@@ -1365,10 +435,9 @@ impl Doc {
                     is_binary: false,
                     merge_base: None,
                     pending_merge: None,
-                    archive_asset: None,
-                    sevenz_passwords: HashMap::new(),
-                    deleted_entries: Vec::new(),
-                    archive_port,
+                    archives: ArchiveSession::new(archive_port),
+                    delete_backups: DeleteBackupHistory::default(),
+                    diagram_assets: DiagramAssets::default(),
                 });
             }
         }
@@ -1396,7 +465,6 @@ impl Doc {
         Ok(Doc {
             buf: o.buf,
             undo: UndoStack::new(),
-            diagram_pending_assets: HashSet::new(),
             enc: o.enc,
             eol: o.eol,
             source,
@@ -1407,10 +475,9 @@ impl Doc {
             is_binary,
             merge_base,
             pending_merge: None,
-            archive_asset: None,
-            sevenz_passwords: HashMap::new(),
-            deleted_entries: Vec::new(),
-            archive_port,
+            archives: ArchiveSession::new(archive_port),
+            delete_backups: DeleteBackupHistory::default(),
+            diagram_assets: DiagramAssets::default(),
         })
     }
 
@@ -1438,10 +505,9 @@ impl Doc {
             root: self.source.folder_root().map(Path::to_path_buf),
             ..DocumentSource::file(path.clone(), o.source_file, o.stamp)
         };
-        let replacement = Doc {
+        let mut replacement = Doc {
             buf: o.buf,
             undo: UndoStack::new(),
-            diagram_pending_assets: HashSet::new(),
             enc: o.enc,
             eol: o.eol,
             source,
@@ -1452,11 +518,11 @@ impl Doc {
             is_binary,
             merge_base,
             pending_merge: None,
-            archive_asset: None,
-            sevenz_passwords: std::mem::take(&mut self.sevenz_passwords),
-            deleted_entries: std::mem::take(&mut self.deleted_entries),
-            archive_port: Arc::clone(&self.archive_port),
+            archives: ArchiveSession::new(Arc::clone(self.archives.port())),
+            delete_backups: std::mem::take(&mut self.delete_backups),
+            diagram_assets: DiagramAssets::default(),
         };
+        replacement.archives.take_passwords_from(&mut self.archives);
         let info = replacement.info(path.to_string_lossy().into_owned())?;
         *self = replacement;
         Ok(info)
@@ -1748,7 +814,7 @@ impl Doc {
         cache: Option<&PreviewCache>,
         progress: Option<&mut fileio::LoadProgress<'_>>,
     ) -> io::Result<Option<DocInfo>> {
-        self.archive_asset = None;
+        self.archives.clear_cached_asset();
         if let Some(root) = self.source.folder_root().map(Path::to_path_buf) {
             if let Some((archive_rel, entry_name)) = crate::folder::split_archive_entry_path(rel_path) {
                 if !valid_archive_entry_path(entry_name) {
@@ -1757,7 +823,7 @@ impl Doc {
                         "アーカイブ内パスが不正です",
                     ));
                 }
-                let archive_real = resolve_workspace_entry(&root, archive_rel)?;
+                let archive_real = workspace_ops::resolve_workspace_entry(&root, archive_rel)?;
                 let source_file = fileio::open_exclusive(&archive_real)?;
                 // アーカイブ形式の指定は書庫へ、その他の形式は内部項目へ適用する。
                 // これによりエディタから `.bin::memo.bin` を txt として開いても、
@@ -1766,10 +832,9 @@ impl Doc {
                     .filter(|candidate| candidate.is_archive())
                     .or_else(|| self.open_as_for_path(&archive_real));
                 let entry_open_as = open_as.filter(|candidate| !candidate.is_archive());
-                let classified_archive = classification_path(&archive_real, archive_open_as);
                 let (text, meta, is_binary, resolved_entry_open_as) =
-                    if self.archive_port.supports_path(&classified_archive) {
-                        self.decode_archive_entry_with_open_as(
+                    if self.archives.supports_path(&archive_real, archive_open_as) {
+                        self.archives.decode_entry_with_open_as(
                             &archive_real,
                             entry_name,
                             archive_open_as,
@@ -1815,20 +880,20 @@ impl Doc {
                 };
                 return Ok(Some(self.info(archive_real.to_string_lossy().into_owned())?));
             }
-            let path = resolve_workspace_entry(&root, rel_path)?;
+            let path = workspace_ops::resolve_workspace_entry(&root, rel_path)?;
             if self.source.path() == Some(path.as_path()) && self.open_as == open_as {
                 return Ok(Some(self.info(path.to_string_lossy().into_owned())?));
             }
             let mut d = Doc::open_file_with_progress(
                 &path,
-                Arc::clone(&self.archive_port),
+                Arc::clone(self.archives.port()),
                 open_as,
                 progress,
             )?;
             let path_str = path.to_string_lossy().into_owned();
             d.source.root = Some(root);
-            d.sevenz_passwords = std::mem::take(&mut self.sevenz_passwords);
-            d.deleted_entries = std::mem::take(&mut self.deleted_entries);
+            d.archives.take_passwords_from(&mut self.archives);
+            d.delete_backups = std::mem::take(&mut self.delete_backups);
             let info = d.info(path_str)?;
             *self = d;
             return Ok(Some(info));
@@ -1855,12 +920,9 @@ impl Doc {
                 .filter(|candidate| candidate.is_archive())
                 .or_else(|| self.open_as_for_path(&path));
             let entry_open_as = open_as.filter(|candidate| !candidate.is_archive());
-            if self
-                .archive_port
-                .supports_path(&classification_path(&path, archive_open_as))
-            {
-                let (text, meta, is_binary, resolved_entry_open_as) = self
-                    .decode_archive_entry_with_open_as(
+            if self.archives.supports_path(&path, archive_open_as) {
+                let (text, meta, is_binary, resolved_entry_open_as) =
+                    self.archives.decode_entry_with_open_as(
                         &path,
                         rel_path,
                         archive_open_as,
@@ -1931,201 +993,9 @@ impl Doc {
     }
 
     fn selected_entry_byte_len(&self, text: &str) -> u64 {
-        self.archive_asset
-            .as_ref()
-            .map_or(text.len() as u64, |asset| asset.bytes.len() as u64)
-    }
-
-    // 7z/zip の1エントリを展開してテキスト化する。編集して書き戻せる (=テキストとして
-    // 復元可能な) 場合のみ検出した enc/eol を返す。画像はテキスト化せずプレビューへ渡す。
-    fn decode_archive_entry_with_open_as(
-        &mut self,
-        archive: &Path,
-        entry: &str,
-        archive_open_as: Option<OpenAs>,
-        entry_open_as: Option<OpenAs>,
-        cache: Option<&PreviewCache>,
-    ) -> io::Result<DecodedArchiveEntry> {
-        let cache_allowed = cache.is_some()
-            && !is_confidential_archive(self.sevenz_password(archive));
-        let cache_key = cache_allowed.then(|| preview_cache_archive_key(archive, entry));
-        let fingerprint = cache_allowed
-            .then(|| preview_cache_fingerprint(archive))
-            .flatten();
-        let known_image = match entry_open_as {
-            Some(OpenAs::ImageAuto) | None => is_binary_image_path(Path::new(entry)),
-            Some(_) => is_binary_image_with_extension(
-                Path::new(entry),
-                entry_open_as.and_then(OpenAs::extension),
-            ),
-        };
-        let known_office = crate::document_source::is_office_with_extension(
-            Path::new(entry),
-            entry_open_as.and_then(OpenAs::extension),
-        );
-        if known_image || known_office {
-            if let Some(bytes) = load_preview_cache(
-                cache,
-                cache_key.as_deref(),
-                fingerprint.as_deref(),
-            ) {
-                let entry_open_as = match entry_open_as {
-                    Some(OpenAs::ImageAuto) => Some(detect_image_open_as_bytes(&bytes)?),
-                    other => other,
-                };
-                self.archive_asset = Some(CachedArchiveAsset {
-                    archive: archive.to_path_buf(),
-                    entry: entry.to_string(),
-                    bytes,
-                });
-                return Ok((String::new(), None, true, entry_open_as));
-            }
-        }
-        let bytes = match self
-            .archive_port
-            .extract(archive, entry, self.sevenz_password(archive))
-        {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
-                return Ok((
-                    format!(
-                        "(サイズ超過のためスキップ: {}超)",
-                        crate::protocol::format_byte_size(crate::ziptext::MAX_ENTRY as u64)
-                    ),
-                    None,
-                    false,
-                    entry_open_as,
-                ));
-            }
-            Err(error)
-                if self.archive_port.supports_legacy_zip_fallback(&classification_path(
-                    archive,
-                    archive_open_as,
-                ))
-                    && !self.archive_port.is_password_error(&error) =>
-            {
-                // テスト用の最小 ZIP や一部の古い ZIP は CRC 情報が厳密でないことがある。
-                // 7z で読めない場合だけ既存の軽量パーサへ戻し、通常の ZIP 互換性を保つ。
-                let raw = read_archive_file_with_limit(archive, fileio::MAX_ARCHIVE_BYTES)?;
-                if known_office {
-                    let bytes = crate::ziptext::read_raw_entry_with_limit(
-                        &raw,
-                        entry,
-                        crate::office_preview::MAX_OFFICE_FILE_BYTES as usize,
-                    )
-                    .map_err(|_| error)?;
-                    save_preview_cache(
-                        cache,
-                        cache_key.as_deref(),
-                        fingerprint.as_deref(),
-                        &bytes,
-                    );
-                    self.archive_asset = Some(CachedArchiveAsset {
-                        archive: archive.to_path_buf(),
-                        entry: entry.to_string(),
-                        bytes,
-                    });
-                    return Ok((String::new(), None, true, entry_open_as));
-                }
-                let decoded = crate::archive::decode_one_entry(&raw, entry).ok_or(error)?;
-                let text = decoded.text;
-                let is_binary = decoded.is_binary;
-                let editable = !is_binary
-                    && !text.starts_with("(暗号化エントリ)")
-                    && !text.starts_with("(未対応の圧縮方式:")
-                    && !text.starts_with("(サイズ超過のためスキップ:");
-                return Ok((
-                    text.clone(),
-                    editable.then_some((Encoding::Utf8 { bom: false }, fileio::detect_eol(&text))),
-                    is_binary,
-                    entry_open_as,
-                ));
-            }
-            Err(error) => return Err(self.annotate_and_prune_sevenz_error(archive, error)),
-        };
-        let entry_open_as = match entry_open_as {
-            Some(OpenAs::ImageAuto) => Some(detect_image_open_as_bytes(&bytes)?),
-            other => other,
-        };
-        let image_path = if entry_open_as.is_some() {
-            is_binary_image_with_extension(
-                Path::new(entry),
-                entry_open_as.and_then(OpenAs::extension),
-            )
-        } else {
-            is_binary_image_path(Path::new(entry))
-        };
-        if image_path || known_office {
-            save_preview_cache(
-                cache,
-                cache_key.as_deref(),
-                fingerprint.as_deref(),
-                &bytes,
-            );
-            self.archive_asset = Some(CachedArchiveAsset {
-                archive: archive.to_path_buf(),
-                entry: entry.to_string(),
-                bytes,
-            });
-            return Ok((String::new(), None, true, entry_open_as));
-        }
-        let is_binary = fileio::is_binary_bytes(&bytes);
-        if is_binary {
-            let sanitized = fileio::sanitize_binary_text(fileio::decode(&bytes).0);
-            let is_pdf = Path::new(entry)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
-            if !is_pdf && bytes.len() <= crate::binary_preview::MAX_BINARY_ARCHIVE_BYTES {
-                self.archive_asset = Some(CachedArchiveAsset {
-                    archive: archive.to_path_buf(),
-                    entry: entry.to_string(),
-                    bytes,
-                });
-            }
-            return Ok((sanitized, None, true, entry_open_as));
-        }
-        let (text, enc) = fileio::decode(&bytes);
-        let eol = fileio::detect_eol(&text);
-        Ok((text, Some((enc, eol)), false, entry_open_as))
-    }
-
-    fn sevenz_password(&self, archive: &Path) -> &str {
-        self.sevenz_passwords
-            .get(archive)
-            .map(|value| value.as_str())
-            .unwrap_or("")
-    }
-
-    // パスワード起因の失敗に「未入力か誤りか」を付け ("7z-password:required" 等)、
-    // UI がダイアログの文言を選べるようにする。
-    fn annotate_sevenz_error(&self, archive: &Path, error: io::Error) -> io::Error {
-        if error.kind() == io::ErrorKind::PermissionDenied
-            && self.archive_port.is_password_error(&error)
-        {
-            let state = if self.sevenz_password(archive).is_empty() {
-                "required"
-            } else {
-                "wrong"
-            };
-            return io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("{}:{state}", crate::archive_port::PASSWORD_ERROR_MARKER),
-            );
-        }
-        error
-    }
-
-    // 誤ったパスワードで失敗した場合はメモリ上に残さず即時削除 (Zeroizing によりゼロ化) する。
-    fn annotate_and_prune_sevenz_error(&mut self, archive: &Path, error: io::Error) -> io::Error {
-        let annotated = self.annotate_sevenz_error(archive, error);
-        if annotated.kind() == io::ErrorKind::PermissionDenied
-            && annotated
-                .to_string()
-                .contains(&format!("{}:wrong", crate::archive_port::PASSWORD_ERROR_MARKER))
-        {
-            self.sevenz_passwords.remove(archive);
-        }
-        annotated
+        self.archives
+            .cached_asset_len()
+            .unwrap_or(text.len() as u64)
     }
 
     // パスワード入力ダイアログの結果を保持する。rel_path はパスワードを要求した対象:
@@ -2145,14 +1015,9 @@ impl Doc {
             let root = self.source.folder_root().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "フォルダを開いていません")
             })?;
-            resolve_workspace_entry(root, rel_path)?
+            workspace_ops::resolve_workspace_entry(root, rel_path)?
         };
-        if password.is_empty() {
-            self.sevenz_passwords.remove(&path);
-        } else {
-            self.sevenz_passwords
-                .insert(path, Zeroizing::new(password.to_string()));
-        }
+        self.archives.set_password(path, password);
         Ok(())
     }
 
@@ -2166,57 +1031,10 @@ impl Doc {
             let Some(root) = self.source.folder_root() else {
                 return Ok(None);
             };
-            Some(resolve_workspace_entry(root, rel_path)?)
+            Some(workspace_ops::resolve_workspace_entry(root, rel_path)?)
         };
-        // 7z/zip は自前パーサではなく 7z.exe に一覧させる (暗号化書庫に対応)
-        let archive_abs = if rel_path.is_empty() {
-            match &self.source.target {
-                Target::Archive { path, .. } if self.supports_archive_path(path) => {
-                    Some(path.clone())
-                }
-                _ => None,
-            }
-        } else {
-            resolved_rel
-                .clone()
-                .filter(|p| self.supports_archive_path(p))
-        };
-        if let Some(p) = archive_abs {
-            return self
-                .archive_port
-                .list(&p, self.sevenz_password(&p))
-                .map(Some)
-                .map_err(|e| self.annotate_sevenz_error(&p, e));
-        }
-        let bytes = if rel_path.is_empty() {
-            let Target::Archive { source_file, .. } = &self.source.target else {
-                return Ok(None);
-            };
-            let Some(source_file) = source_file else {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "アーカイブを読み込めません。再度開いてください",
-                ));
-            };
-            fileio::read_locked_limit(
-                source_file,
-                fileio::MAX_ARCHIVE_BYTES,
-                "256MBを超えるアーカイブは直接展開できません",
-            )?
-        } else {
-            let Some(archive_path) = resolved_rel else {
-                return Ok(None);
-            };
-            let file = std::fs::File::open(archive_path)?;
-            fileio::read_locked_limit(
-                &file,
-                fileio::MAX_ARCHIVE_BYTES,
-                "256MBを超えるアーカイブは直接展開できません",
-            )?
-        };
-        crate::archive::list(&bytes)
-            .map(Some)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "アーカイブを読み取れません"))
+        self.archives
+            .list_for_target(&self.source, self.open_as, rel_path, resolved_rel)
     }
 
     // フォルダ内に空の新規ファイルを作り、その場で開く (サイドバーの「新規メモ作成」)。
@@ -2228,23 +1046,9 @@ impl Doc {
         enc: Encoding,
         eol: Eol,
     ) -> io::Result<DocInfo> {
-        crate::validate_windows_file_name(name)?;
-        let root = self
-            .source
-            .folder_root()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let dir = resolve_workspace_dir(&root, rel_dir.unwrap_or(""))?;
-        let path = if dir.join(name).exists() {
-            let requested = dir.join(name);
-            let stem = requested.file_stem().and_then(|value| value.to_str()).unwrap_or(name);
-            let extension = requested.extension().and_then(|value| value.to_str()).unwrap_or("");
-            next_available_path(&dir, stem, extension)?
-        } else {
-            dir.join(name)
-        };
-        create_empty_file(&path)?;
-        let mut d = match Doc::open_file(&path, Arc::clone(&self.archive_port)) {
+        let root = self.require_folder_root()?;
+        let path = workspace_ops::create_note_file(&root, rel_dir, name)?;
+        let mut d = match Doc::open_file(&path, Arc::clone(self.archives.port())) {
             Ok(doc) => doc,
             Err(error) => {
                 let _ = std::fs::remove_file(&path);
@@ -2262,27 +1066,16 @@ impl Doc {
                 return Err(error);
             }
         };
-        d.sevenz_passwords = std::mem::take(&mut self.sevenz_passwords);
-        d.deleted_entries = std::mem::take(&mut self.deleted_entries);
+        d.archives.take_passwords_from(&mut self.archives);
+        d.delete_backups = std::mem::take(&mut self.delete_backups);
         *self = d;
         Ok(info)
     }
 
     // ファイルツリーの作成ボタン/右クリック用。指定ディレクトリ直下へ空フォルダを1つ作る。
     pub fn create_folder(&self, rel_dir: &str, name: &str) -> io::Result<String> {
-        crate::validate_windows_file_name(name)?;
-        let root = self
-            .source
-            .folder_root()
-            .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let dir = resolve_workspace_dir(root, rel_dir)?;
-        let path = next_available_path(&dir, name, "")?;
-        let actual_name = path
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "フォルダ名が不正です"))?;
-        std::fs::create_dir(path)?;
-        Ok(actual_name)
+        let root = self.require_folder_root()?;
+        workspace_ops::create_folder(&root, rel_dir, name)
     }
 
     fn prepare_destination(
@@ -2319,88 +1112,17 @@ impl Doc {
     // サイドバー上のファイル/フォルダ見出しをリネームする。開いている文書自身または
     // その配下がリネーム対象なら、パス表記だけを追従させる (バッファは開き直さない)。
     pub fn rename_entry(&mut self, rel_path: &str, new_name: &str) -> io::Result<DocInfo> {
-        crate::validate_windows_file_name(new_name)?;
-        let rel_path = normalize_move_path(rel_path, false)?;
-        let root = self
-            .source
-            .folder_root()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let loc = crate::link::resolve_workspace_entry_itself(&root, &rel_path)?;
-        let is_link_self = loc.is_link();
-        let old_abs = loc.entry_path;
-        let _metadata = std::fs::symlink_metadata(&old_abs)?;
-        let parent = &loc.parent_real_dir;
-        let new_abs = parent.join(new_name);
-        if std::fs::symlink_metadata(&new_abs).is_ok()
-            && !equivalent_existing_path(&old_abs, &new_abs)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "同名のファイルまたはフォルダが既にあります",
-            ));
-        }
-        let asset_plan = if is_link_self {
-            None
-        } else {
-            markdown_asset_move_plan(&old_abs, &new_abs)?
-        };
-        let current_path = self.source.display_path().map(Path::to_path_buf);
-        let affected = if is_link_self {
-            false
-        } else {
-            let canonical_old = old_abs.canonicalize()?;
-            is_delete_target_affected(current_path.as_deref(), &canonical_old)?
-        };
-        with_markdown_asset_move(asset_plan, || {
-            let mut held_target =
-                affected.then(|| std::mem::replace(&mut self.source.target, Target::None));
-            let released_handle = held_target
-                .as_mut()
-                .map(release_target_file)
-                .unwrap_or(false);
-            let released_mapping = affected && self.buf.release_backing_file();
-            let rename_result = std::fs::rename(&old_abs, &new_abs);
-            match rename_result {
-                Ok(()) => {
-                    if let Some(mut target) = held_target {
-                        match &mut target {
-                            Target::File { path, .. } | Target::Archive { path, .. } => {
-                                rebase_path(path, &old_abs, &new_abs);
-                            }
-                            Target::None => {}
-                        }
-                        let restore_result = restore_target_and_mapping(
-                            &mut target,
-                            &mut self.buf,
-                            released_handle,
-                            released_mapping,
-                        );
-                        self.source.target = target;
-                        restore_result?;
-                    }
-                    Ok(())
-                }
-                Err(error) => {
-                    if let Some(mut target) = held_target {
-                        let _ = restore_target_and_mapping(
-                            &mut target,
-                            &mut self.buf,
-                            released_handle,
-                            released_mapping,
-                        );
-                        self.source.target = target;
-                    }
-                    Err(error)
-                }
-            }
-        })?;
-        let path_str = self
-            .source
-            .display_path()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        self.info(path_str)
+        let root = self.require_folder_root()?;
+        workspace_ops::rename_entry(
+            WorkspaceTarget {
+                root: &root,
+                target: &mut self.source.target,
+                buf: &mut self.buf,
+            },
+            rel_path,
+            new_name,
+        )?;
+        self.workspace_info(&root)
     }
 
     // ファイルツリーからのコピー。コピー元・コピー先とも現在のフォルダ配下に限定し、
@@ -2416,57 +1138,34 @@ impl Doc {
         target_name: &str,
         overwrite: bool,
     ) -> io::Result<DocInfo> {
-        let root = self
-            .source
-            .folder_root()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let EntryPaths {
-            source,
-            target_dir,
-            canonical_source,
+        let root = self.require_folder_root()?;
+        let plan = workspace_ops::plan_entry_transfer(
+            &root,
+            source_rel_path,
             target_rel_dir,
-            source_is_link: _,
-        } = resolve_entry_paths(&root, source_rel_path, target_rel_dir, "コピー")?;
-        let source_name = source.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "コピー元の名前を取得できません")
-        })?;
-        let name = if target_name.is_empty() {
-            source_name.to_os_string()
-        } else {
-            crate::validate_windows_file_name(target_name)?;
-            std::ffi::OsString::from(target_name)
-        };
-        let name_str = name.to_string_lossy().into_owned();
-        let destination_rel_path = join_logical_rel_path(&target_rel_dir, &name_str);
-        let destination = target_dir.join(name);
-        if destination == source
-            || std::fs::canonicalize(&destination).ok().is_some_and(|path| path == canonical_source)
-        {
+            target_name,
+            "コピー",
+        )?;
+        if plan.is_same_location() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "コピー先に同名のファイルまたはフォルダがあります",
             ));
         }
         let replaced = self.prepare_destination(
-            &destination,
-            &destination_rel_path,
+            &plan.destination,
+            &plan.destination_rel_path,
             overwrite,
             "コピー先に同名のファイルまたはフォルダがあります",
         )?;
-        if let Err(error) = copy_entry_recursive(&source, &destination) {
-            if std::fs::symlink_metadata(&destination).is_ok() {
-                let _ = self.delete_entry_without_backup(&destination_rel_path);
+        if let Err(error) = workspace_ops::copy_entry_recursive(&plan.source, &plan.destination) {
+            if std::fs::symlink_metadata(&plan.destination).is_ok() {
+                let _ = self.delete_entry_without_backup(&plan.destination_rel_path);
             }
             self.restore_replaced_destination(replaced.as_deref());
             return Err(error);
         }
-        let path = self
-            .source
-            .display_path()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        self.info(path)
+        self.workspace_info(&root)
     }
 
     // フォルダビューからのD&D移動。移動元・移動先とも現在のフォルダ配下に限定し、
@@ -2482,110 +1181,38 @@ impl Doc {
         target_name: &str,
         overwrite: bool,
     ) -> io::Result<DocInfo> {
-        let root = self
-            .source
-            .folder_root()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let EntryPaths {
-            source,
-            target_dir,
-            canonical_source,
+        let root = self.require_folder_root()?;
+        let plan = workspace_ops::plan_entry_transfer(
+            &root,
+            source_rel_path,
             target_rel_dir,
-            source_is_link,
-        } = resolve_entry_paths(&root, source_rel_path, target_rel_dir, "移動")?;
-        let source_name = source.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "移動元の名前を取得できません")
-        })?;
-        let name = if target_name.is_empty() {
-            source_name.to_os_string()
-        } else {
-            crate::validate_windows_file_name(target_name)?;
-            std::ffi::OsString::from(target_name)
-        };
-        let name_str = name.to_string_lossy().into_owned();
-        let destination_rel_path = join_logical_rel_path(&target_rel_dir, &name_str);
-        let destination = target_dir.join(name);
-        if destination == source
-            || std::fs::canonicalize(&destination).ok().is_some_and(|path| path == canonical_source)
-        {
-            let path = self
-                .source
-                .display_path()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| root.to_string_lossy().into_owned());
-            return self.info(path);
+            target_name,
+            "移動",
+        )?;
+        if plan.is_same_location() {
+            return self.workspace_info(&root);
         }
-        let asset_plan = if source_is_link {
-            None
-        } else {
-            markdown_asset_move_plan(&source, &destination)?
-        };
-        let current_path = self.source.display_path().map(Path::to_path_buf);
-        let affected = if source_is_link {
-            false
-        } else {
-            is_delete_target_affected(current_path.as_deref(), &canonical_source)?
-        };
+        let affected = workspace_ops::compute_move_affected(&self.source.target, &plan)?;
         let replaced = self.prepare_destination(
-            &destination,
-            &destination_rel_path,
+            &plan.destination,
+            &plan.destination_rel_path,
             overwrite,
             "移動先に同名のファイルまたはフォルダがあります",
         )?;
-        let move_result = with_markdown_asset_move(asset_plan, || {
-            let mut held_target = affected.then(|| std::mem::replace(&mut self.source.target, Target::None));
-            let released_handle = held_target
-                .as_mut()
-                .map(release_target_file)
-                .unwrap_or(false);
-            let released_mapping = affected && self.buf.release_backing_file();
-            let rename_result = std::fs::rename(&source, &destination);
-            match rename_result {
-                Ok(()) => {
-                    if let Some(mut target) = held_target {
-                        match &mut target {
-                            Target::File { path, .. } | Target::Archive { path, .. } => {
-                                rebase_path(path, &source, &destination);
-                            }
-                            Target::None => {}
-                        }
-                        let restore_result = restore_target_and_mapping(
-                            &mut target,
-                            &mut self.buf,
-                            released_handle,
-                            released_mapping,
-                        );
-                        self.source.target = target;
-                        restore_result?;
-                    }
-                    Ok(())
-                }
-                Err(error) => {
-                    if let Some(mut target) = held_target {
-                        let _ = restore_target_and_mapping(
-                            &mut target,
-                            &mut self.buf,
-                            released_handle,
-                            released_mapping,
-                        );
-                        self.source.target = target;
-                    }
-                    Err(error)
-                }
-            }
-        });
+        let move_result = workspace_ops::execute_move(
+            WorkspaceTarget {
+                root: &root,
+                target: &mut self.source.target,
+                buf: &mut self.buf,
+            },
+            &plan,
+            affected,
+        );
         if let Err(error) = move_result {
             self.restore_replaced_destination(replaced.as_deref());
             return Err(error);
         }
-
-        let path = self
-            .source
-            .display_path()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        self.info(path)
+        self.workspace_info(&root)
     }
 
     // フォルダビューからの削除は、開いているフォルダの配下だけに限定する。
@@ -2599,665 +1226,150 @@ impl Doc {
     }
 
     fn delete_entry_internal(&mut self, rel_path: &str, record_backup: bool) -> io::Result<DocInfo> {
-        if rel_path.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "フォルダ自体は削除できません",
-            ));
-        }
-        let rel_path = normalize_move_path(rel_path, false)?;
-        let root = self
-            .source
-            .folder_root()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let loc = crate::link::resolve_workspace_entry_itself(&root, &rel_path)?;
-        let is_link_self = loc.is_link();
-        let is_reparse_link = loc.is_reparse_link;
-        let target = loc.entry_path;
-        let _metadata = std::fs::symlink_metadata(&target)?;
-
-        let current_path = self.source.display_path().map(Path::to_path_buf);
-        let affected = if is_link_self {
-            false
-        } else {
-            let canonical_target = target.canonicalize()?;
-            is_delete_target_affected(current_path.as_deref(), &canonical_target)?
-        };
-        let mut held_target = if affected {
-            Some(std::mem::replace(&mut self.source.target, Target::None))
-        } else {
-            None
-        };
-        let released_handle = held_target
-            .as_mut()
-            .map(release_target_file)
-            .unwrap_or(false);
-        let released_mapping = affected && self.buf.release_backing_file();
-        let backup = if record_backup && !is_reparse_link {
-            match create_delete_backup(&target) {
-                Ok(backup) => Some(backup),
-                Err(error) => {
-                    if let Some(mut target) = held_target.take() {
-                        let _ = restore_target_and_mapping(
-                            &mut target,
-                            &mut self.buf,
-                            released_handle,
-                            released_mapping,
-                        );
-                        self.source.target = target;
-                    }
-                    return Err(error);
-                }
-            }
-        } else {
-            None
-        };
-        let delete_result = Self::delete_entry_to_recycle_bin(&target);
-        if let Err(error) = delete_result {
-            if let Some(backup) = backup.as_deref() {
-                remove_delete_backup(backup);
-            }
-            if let Some(mut target) = held_target.take() {
-                let _ = restore_target_and_mapping(
-                    &mut target,
-                    &mut self.buf,
-                    released_handle,
-                    released_mapping,
-                );
-                self.source.target = target;
-            }
-            return Err(error);
-        }
-        if let Some(backup) = backup {
-            self.deleted_entries.push(DeletedEntry {
-                relative_path: rel_path,
-                backup,
-            });
-        }
-
-        if affected {
-            drop(held_target);
-            if released_mapping {
-                self.buf = TextBuffer::new();
-                self.undo = UndoStack::new();
-                self.byte_len = 0;
-                self.is_binary = false;
-            }
-            self.source.target = Target::None;
-            self.merge_base = None;
-            self.pending_merge = None;
-            self.archive_asset = None;
-            self.replace_progress = None;
+        let root = self.require_folder_root()?;
+        let outcome = workspace_ops::delete_entry(
+            WorkspaceTarget {
+                root: &root,
+                target: &mut self.source.target,
+                buf: &mut self.buf,
+            },
+            &mut self.delete_backups,
+            rel_path,
+            record_backup,
+        )?;
+        if let DeleteOutcome::Detached { released_mapping } = outcome {
+            self.reset_after_delete_detach(released_mapping);
             return self.info(root.to_string_lossy().into_owned());
         }
-
-        let path = self
-            .source
-            .display_path()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        self.info(path)
+        self.workspace_info(&root)
     }
 
     // セッション内の直近の削除を元の場所へ戻す。バックアップはアプリ終了まで保持し、
     // 再度削除した場合は新しい履歴として積み直す。
     pub fn restore_deleted_entry(&mut self, rel_path: &str) -> io::Result<DocInfo> {
-        let rel_path = normalize_move_path(rel_path, false)?;
-        let index = self
-            .deleted_entries
-            .iter()
-            .rposition(|entry| entry.relative_path.eq_ignore_ascii_case(&rel_path))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "元に戻す削除履歴がありません"))?;
-        let entry = self.deleted_entries.remove(index);
-        let root = self
-            .source
-            .folder_root()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| io::Error::other("フォルダを開いていません"))?;
-        let loc = match crate::link::resolve_workspace_entry_itself(&root, &rel_path) {
-            Ok(loc) => loc,
-            Err(error) => {
-                self.deleted_entries.insert(index, entry);
-                return Err(error);
-            }
-        };
-        let target = loc.entry_path;
-        if std::fs::symlink_metadata(&target).is_ok() {
-            self.deleted_entries.insert(index, entry);
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "元の場所に同名のファイルまたはフォルダがあります",
-            ));
-        }
-        if let Err(error) = copy_entry_recursive(&entry.backup, &target) {
-            self.deleted_entries.insert(index, entry);
-            return Err(error);
-        }
-        remove_delete_backup(&entry.backup);
-        let path = self
-            .source
-            .display_path()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        self.info(path)
+        let root = self.require_folder_root()?;
+        self.delete_backups.restore(&root, rel_path)?;
+        self.workspace_info(&root)
     }
 
     // 同じフォルダを再オープンしたときだけ、セッション内削除の復元履歴を引き継ぐ。
     // 別フォルダへ移る場合は相対パスが別の対象を指すため引き継がない。
     pub fn take_deleted_entries_from(&mut self, previous: &mut Doc) {
-        for (path, password) in &previous.sevenz_passwords {
-            self.sevenz_passwords
-                .entry(path.clone())
-                .or_insert_with(|| password.clone());
-        }
-        let Some(root) = self.source.folder_root() else {
-            return;
-        };
-        let Some(previous_root) = previous.source.folder_root() else {
-            return;
-        };
-        let same_root = equivalent_existing_path(root, previous_root);
-        if same_root {
-            self.deleted_entries = std::mem::take(&mut previous.deleted_entries);
-        }
-    }
-
-    fn delete_entry_to_recycle_bin(path: &Path) -> io::Result<()> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            use windows_sys::Win32::UI::Shell::{
-                SHFileOperationW, SHFILEOPSTRUCTW, FOF_ALLOWUNDO, FOF_NOERRORUI,
-                FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
-            };
-
-            // SHFileOperationW は複数パスを受け取る形式で、終端のNULが2つ必要。
-            let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-            from.extend([0, 0]);
-            let mut operation = SHFILEOPSTRUCTW {
-                hwnd: std::ptr::null_mut(),
-                wFunc: FO_DELETE,
-                pFrom: from.as_ptr(),
-                pTo: std::ptr::null(),
-                fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
-                fAnyOperationsAborted: 0,
-                hNameMappings: std::ptr::null_mut(),
-                lpszProgressTitle: std::ptr::null(),
-            };
-            let result = unsafe { SHFileOperationW(&mut operation) };
-            if result != 0 {
-                return Err(io::Error::from_raw_os_error(result));
-            }
-            if operation.fAnyOperationsAborted != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "削除が中止されました",
-                ));
-            }
-            Ok(())
-        }
-        #[cfg(not(windows))]
-        {
-            if path.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
-            }
-        }
+        self.archives.take_passwords_from(&mut previous.archives);
+        self.delete_backups.take_from_if_same_root(
+            self.source.folder_root(),
+            previous.source.folder_root(),
+            &mut previous.delete_backups,
+        );
     }
 
     pub fn check_diagram_source(&self, path: &Path, archive_entry: Option<&str>) -> io::Result<()> {
-        if self.display_path() != Some(path) || self.viewer_source().map(|(_, entry)| entry) != archive_entry.map(str::to_string) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "編集対象の文書が変わりました"));
-        }
-        Ok(())
+        document_assets::check_diagram_source(
+            self.display_path(),
+            self.viewer_source(),
+            path,
+            archive_entry,
+        )
     }
 
     pub fn read_diagram_asset(&self, requested: &Path) -> io::Result<Vec<u8>> {
-        if is_unc_path(requested) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "文書の画像資産以外は読み込めません"));
-        }
-        if !requested.extension().and_then(|e| e.to_str()).is_some_and(crate::protocol::is_image_extension) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "画像以外は読み込めません"));
-        }
-        let memo = self.source.path().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書の保存先がありません"))?;
-        let parent = memo.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書の保存先が不正です"))?;
-        let asset_dir = markdown_asset_dir(memo).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "画像フォルダがありません"))?;
-        let canonical_parent = std::fs::canonicalize(parent)?;
-        let mut path = requested.to_path_buf();
-        if !path.exists() && requested.starts_with(parent.join("image_markdown")) {
-            if let Some(name) = requested.file_name() { path = asset_dir.join(name); }
-        }
-        let canonical = std::fs::canonicalize(&path)?;
-        let owns = std::fs::canonicalize(&asset_dir).ok().is_some_and(|dir| canonical.starts_with(dir));
-        let in_parent = canonical.starts_with(&canonical_parent);
-        if !owns && !in_parent {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "文書の画像資産以外は読み込めません"));
-        }
-        let referenced = !self.buf.is_huge() && in_parent && image_sources(&self.buf).iter().any(|src| {
-            let Some(relative) = safe_relative_asset_path(src) else { return false; };
-            let candidate = parent.join(relative);
-            let Ok(canonical_candidate) = std::fs::canonicalize(&candidate) else { return false; };
-            if !canonical_candidate.starts_with(&canonical_parent) { return false; }
-            if canonical_candidate == canonical { return true; }
-            if canonical_candidate.file_name().and_then(|name| name.to_str()).is_some_and(crate::document_assets::generated_diagram_name) {
-                if let Ok(svg) = read_utf8_file_limit(&canonical_candidate, FILE_ASSET_MAX_BYTES) {
-                    if let Ok(Some(backgrounds)) = crate::document_assets::diagram_backgrounds(&svg) {
-                        return backgrounds.iter().any(|name| {
-                            canonical_candidate.parent()
-                                .and_then(|dir| std::fs::canonicalize(dir.join(name)).ok())
-                                .is_some_and(|background| background.starts_with(&canonical_parent) && background == canonical)
-                        });
-                    }
-                }
-            }
-            false
-        });
-        let current_svg_background = !self.buf.is_huge()
-            && in_parent
-            && memo.file_name().and_then(|name| name.to_str()).is_some_and(crate::document_assets::generated_diagram_name)
-            && crate::document_assets::diagram_backgrounds(&(0..self.buf.line_count()).map(|line| self.buf.line(line).into_owned()).collect::<Vec<_>>().join("\n"))
-                .ok().flatten().is_some_and(|backgrounds| backgrounds.iter().any(|name| {
-                    parent.join(name).canonicalize().is_ok_and(|background| background.starts_with(&canonical_parent) && background == canonical)
-                }));
-        if !owns && !referenced && !current_svg_background { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "文書の画像資産以外は読み込めません")); }
-        read_file_bytes_limit(&canonical, FILE_ASSET_MAX_BYTES)
+        document_assets::read_diagram_asset(self.source.path(), &self.buf, requested)
     }
 
-    pub fn save_diagram_image(&mut self, bytes: &[u8], mime_type: &str, shared: bool) -> io::Result<String> {
-        if self.is_view_only() { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "閲覧専用の文書は編集できません")); }
-        if bytes.is_empty() || bytes.len() as u64 > FILE_ASSET_MAX_BYTES { return Err(io::Error::new(io::ErrorKind::InvalidInput, "画像サイズが不正です")); }
-        let extension = crate::protocol::image_extension_for_mime(mime_type).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "対応していない画像形式です"))?;
-        let src = if let Target::Archive { path, editable_entry: Some(entry), .. } = &self.source.target {
-            let archive = path.clone(); let entry = entry.clone();
-            let password = self.sevenz_password(&archive).to_string();
-            let memo_name = archive_entry_stem(&entry).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書名が不正です"))?;
-            let directory = archive_join(archive_entry_parent(&entry), &markdown_image_relative_dir(memo_name));
-            if shared {
-                let entries = self.archive_port.list(&archive, &password)?;
-                for candidate in entries {
-                    if !candidate.starts_with(&(directory.clone() + "/")) || archive_entry_parent(&candidate) != directory || !candidate.ends_with(&format!(".{extension}")) { continue; }
-                    if self.archive_port.extract(&archive, &candidate, &password)? == bytes {
-                        let name = candidate.rsplit('/').next().unwrap_or_default();
-                        let src = markdown_image_relative_path(memo_name, name);
-                        self.diagram_pending_assets.insert(src.clone());
-                        return Ok(src);
-                    }
-                }
-            }
-            self.save_archive_image_with_stem(&archive, &entry, bytes, extension, if shared { PASTED_IMAGE_STEM } else { "diagram" })?
-        } else {
-            let memo = self.source.path().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "先に文書を保存してください"))?;
-            let memo_name = memo.file_stem().and_then(|n| n.to_str()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書名が不正です"))?;
-            let directory = markdown_asset_dir(memo).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "画像フォルダが不正です"))?;
-            std::fs::create_dir_all(&directory)?;
-            if shared {
-                for candidate in std::fs::read_dir(&directory)? {
-                    let candidate = candidate?;
-                    if candidate.file_type()?.is_file() && candidate.path().extension().and_then(|e| e.to_str()) == Some(extension) && candidate.metadata()?.len() == bytes.len() as u64 && std::fs::read(candidate.path())? == bytes {
-                        let src = markdown_image_relative_path(memo_name, &candidate.file_name().to_string_lossy());
-                        self.diagram_pending_assets.insert(src.clone());
-                        return Ok(src);
-                    }
-                }
-            }
-            let path = if shared { next_available_path(&directory, PASTED_IMAGE_STEM, extension)? } else {
-                loop {
-                    let names = std::fs::read_dir(&directory)?.map(|entry| {
-                        let path = entry?.path();
-                        Ok(path.extension().and_then(|value| value.to_str()).filter(|value| value.eq_ignore_ascii_case(extension))
-                            .and_then(|_| path.file_stem().and_then(|value| value.to_str()).map(str::to_owned)))
-                    }).collect::<io::Result<Vec<_>>>()?.into_iter().flatten();
-                    let path = directory.join(format!("{}.{}", crate::document_assets::next_diagram_image_name(names), extension));
-                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                        Ok(mut file) => {
-                            if let Err(error) = file.write_all(bytes) { drop(file); let _ = std::fs::remove_file(&path); return Err(error); }
-                            break path;
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                        Err(error) => return Err(error),
-                    }
-                }
-            };
-            if shared { std::fs::write(&path, bytes)?; }
-            markdown_image_relative_path(memo_name, &path.file_name().unwrap().to_string_lossy())
-        };
-        self.diagram_pending_assets.insert(src.clone());
-        Ok(src)
+    pub fn save_diagram_image(
+        &mut self,
+        bytes: &[u8],
+        mime_type: &str,
+        shared: bool,
+    ) -> io::Result<String> {
+        let view_only = self.is_view_only();
+        self.diagram_assets.save_diagram_image(
+            view_only,
+            AssetStorage {
+                target: &mut self.source.target,
+                open_as: self.open_as,
+                archives: &mut self.archives,
+            },
+            bytes,
+            mime_type,
+            shared,
+        )
     }
 
     pub fn finish_diagram_assets(&mut self) -> io::Result<()> {
-        self.diagram_pending_assets.clear();
+        self.diagram_assets.clear_pending();
         self.cleanup_unused_images()
     }
 
-    pub fn apply_diagram_edit(&mut self, start: PosC, end: PosC, caret_before: PosC, text: &str, expected: &str, expected_line: &str) -> io::Result<EditResult> {
-        if start.line >= self.buf.line_count() || end.line >= self.buf.line_count() || start.line > end.line {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "図の挿入位置が変更されました"));
+    pub fn apply_diagram_edit(
+        &mut self,
+        start: PosC,
+        end: PosC,
+        caret_before: PosC,
+        text: &str,
+        expected: &str,
+        expected_line: &str,
+    ) -> io::Result<EditResult> {
+        if start.line >= self.buf.line_count()
+            || end.line >= self.buf.line_count()
+            || start.line > end.line
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "図の挿入位置が変更されました",
+            ));
         }
-        let byte_start = self.to_byte(start); let byte_end = self.to_byte(end);
-        if byte_start > byte_end || self.buf.line(start.line).as_ref() != expected_line || self.buf.range_text(byte_start, byte_end) != expected {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "編集対象の本文が変更されました"));
+        let byte_start = self.to_byte(start);
+        let byte_end = self.to_byte(end);
+        if byte_start > byte_end
+            || self.buf.line(start.line).as_ref() != expected_line
+            || self.buf.range_text(byte_start, byte_end) != expected
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "編集対象の本文が変更されました",
+            ));
         }
-        self.edit(start, end, caret_before, text, false).ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "閲覧専用の文書は編集できません"))
+        self.edit(start, end, caret_before, text, false)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "閲覧専用の文書は編集できません",
+                )
+            })
     }
 
     // メモごとに画像を分けないと、同じフォルダ内のメモ同士で画像の持ち主が分からなくなる。
     pub fn save_pasted_image(&mut self, bytes: &[u8], mime_type: &str) -> io::Result<String> {
-        if self.is_view_only() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "閲覧専用の文書には画像を貼り付けられません",
-            ));
-        }
-        if bytes.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "画像データが空です",
-            ));
-        }
-        if bytes.len() as u64 > FILE_ASSET_MAX_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "画像サイズが大きすぎます",
-            ));
-        }
-        let extension = crate::protocol::image_extension_for_mime(mime_type).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "対応していない画像形式です")
-        })?;
-        if let Target::Archive {
-            path,
-            editable_entry: Some(entry),
-            ..
-        } = &self.source.target
-        {
-            if self.supports_archive_path(path) {
-                let archive = path.clone();
-                let memo_entry = entry.clone();
-                return self.save_archive_image(&archive, &memo_entry, bytes, extension);
-            }
-        }
-        let memo = self.source.path().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "先にメモを保存してください")
-        })?;
-        let memo_name = memo
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "メモの画像フォルダ名を作れません",
-                )
-            })?;
-        let image_dir = markdown_asset_dir(memo).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "メモの画像フォルダ名を作れません")
-        })?;
-        std::fs::create_dir_all(&image_dir)?;
-        let path = next_available_path(&image_dir, PASTED_IMAGE_STEM, extension)?;
-        std::fs::write(&path, bytes)?;
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "画像ファイル名を作れません")
-            })?;
-        Ok(markdown_image_relative_path(memo_name, name))
-    }
-
-    fn save_archive_image(
-        &mut self,
-        archive: &Path,
-        memo_entry: &str,
-        bytes: &[u8],
-        extension: &str,
-    ) -> io::Result<String> {
-        self.save_archive_image_with_stem(archive, memo_entry, bytes, extension, PASTED_IMAGE_STEM)
-    }
-
-    fn save_archive_image_with_stem(&mut self, archive: &Path, memo_entry: &str, bytes: &[u8], extension: &str, stem: &str) -> io::Result<String> {
-        let password = Zeroizing::new(self.sevenz_password(archive).to_string());
-        let existing = self
-            .archive_port
-            .list(archive, &password)
-            .map_err(|error| self.annotate_and_prune_sevenz_error(archive, error))?;
-        let memo_name = archive_entry_stem(memo_entry).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "メモの画像フォルダ名を作れません",
-            )
-        })?;
-        let parent = archive_entry_parent(memo_entry);
-        let relative_image_dir = markdown_image_relative_dir(memo_name);
-        let relative_dir = archive_join(parent, &relative_image_dir);
-        let image_name = if stem == PASTED_IMAGE_STEM { next_archive_image_name(&existing, &relative_dir, extension)? }
-            else if stem == "diagram" {
-                let relative_dir = relative_dir.replace('\\', "/");
-                let prefix = format!("{relative_dir}/");
-                let names = existing.iter().filter_map(|entry| {
-                    let entry = entry.replace('\\', "/");
-                    if !entry.starts_with(&prefix) { return None; }
-                    if entry.rsplit_once('/')?.0 != relative_dir { return None; }
-                    let name = entry.rsplit('/').next()?;
-                    let (stem, ext) = name.rsplit_once('.')?;
-                    ext.eq_ignore_ascii_case(extension).then(|| stem.to_owned())
-                });
-                format!("{}.{}", crate::document_assets::next_diagram_image_name(names), extension)
-            } else { format!("{stem}.{extension}") };
-        let relative_src = markdown_image_relative_path(memo_name, &image_name);
-        let entry = archive_join(parent, &relative_src);
-        if !valid_archive_entry_path(&entry) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "アーカイブ内パスが不正です",
-            ));
-        }
-        let is_7z = self.archive_is_7z(archive);
-        let header_encrypted = self
-            .archive_port
-            .preserves_header_encryption(archive, &password, is_7z)?;
-        let archive_port = Arc::clone(&self.archive_port);
-        let payload = bytes.to_vec();
-        let archive_result = self.run_archive_command(archive, move || {
-            archive_port.update_bytes(
-                archive,
-                &entry,
-                &payload,
-                &password,
-                header_encrypted,
-            )
-        })?;
-        if let ArchiveCommandOutcome::ReopenFailed(error) = archive_result {
-            return Err(error);
-        }
-        Ok(relative_src)
+        let view_only = self.is_view_only();
+        document_assets::save_pasted_image(
+            view_only,
+            AssetStorage {
+                target: &mut self.source.target,
+                open_as: self.open_as,
+                archives: &mut self.archives,
+            },
+            bytes,
+            mime_type,
+        )
     }
 
     // 本文から参照が消えた画像を削除する。
     pub fn cleanup_unused_images(&mut self) -> io::Result<()> {
-        if self.is_view_only() {
-            return Ok(());
-        }
-        if let Target::Archive {
-            path,
-            editable_entry: Some(entry),
-            ..
-        } = &self.source.target
-        {
-            if self.supports_archive_path(path) {
-                let archive = path.clone();
-                let memo_entry = entry.clone();
-                return self.cleanup_archive_images(&archive, &memo_entry);
-            }
-        }
-        if self.buf.is_huge() {
-            return Ok(());
-        }
-        let Some(memo) = self.source.path() else {
-            return Ok(());
-        };
-        let Some(parent) = memo.parent() else {
-            return Ok(());
-        };
-        let Some(image_dir) = markdown_asset_dir(memo) else {
-            return Ok(());
-        };
-        let Ok(image_dir_meta) = std::fs::symlink_metadata(&image_dir) else {
-            return Ok(());
-        };
-        if !image_dir_meta.is_dir() || is_symlink_or_reparse_point(&image_dir_meta) {
-            return Ok(());
-        }
-        let Some(memo_name) = memo.file_stem().and_then(|value| value.to_str()) else {
-            return Ok(());
-        };
-        let mut referenced = referenced_image_files(&self.buf);
-        referenced.extend(self.undo.image_references());
-        if let Some(progress) = &self.replace_progress {
-            referenced.extend(progress.image_references.iter().cloned());
-        }
-        referenced.extend(self.diagram_pending_assets.iter().cloned());
-        expand_diagram_references(
-            &mut referenced,
-            &markdown_image_relative_dir(memo_name),
-            |reference| {
-                let path = parent.join(reference.replace('/', std::path::MAIN_SEPARATOR_STR));
-                let file = std::fs::File::open(path)?;
-                if file.metadata()?.len() > FILE_ASSET_MAX_BYTES {
-                    return Err(io::Error::new(
-                        io::ErrorKind::FileTooLarge,
-                        "図が大きすぎます",
-                    ));
-                }
-                let mut bytes = Vec::new();
-                file.take(FILE_ASSET_MAX_BYTES + 1).read_to_end(&mut bytes)?;
-                Ok(bytes)
+        let view_only = self.is_view_only();
+        let undo_refs = self.undo.image_references();
+        let replace_refs = self.replace_progress.as_ref().map(|p| &p.image_references);
+        self.diagram_assets.cleanup_unused_images(
+            view_only,
+            &self.buf,
+            undo_refs,
+            replace_refs,
+            AssetStorage {
+                target: &mut self.source.target,
+                open_as: self.open_as,
+                archives: &mut self.archives,
             },
-        )?;
-        cleanup_image_dir(
-            &image_dir,
-            &markdown_image_relative_dir(memo_name),
-            &referenced,
-        )?;
-        if let Some(image_root) = image_dir.parent() {
-            remove_empty_dir(image_root)?;
-        }
-        Ok(())
-    }
-
-    fn cleanup_archive_images(&mut self, archive: &Path, memo_entry: &str) -> io::Result<()> {
-        let password = Zeroizing::new(self.sevenz_password(archive).to_string());
-        let entries = self
-            .archive_port
-            .list(archive, &password)
-            .map_err(|error| self.annotate_and_prune_sevenz_error(archive, error))?;
-        let memo_name = archive_entry_stem(memo_entry).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "メモの画像フォルダ名を作れません",
-            )
-        })?;
-        let parent = archive_entry_parent(memo_entry);
-        let relative_image_dir = markdown_image_relative_dir(memo_name);
-        let relative_prefix = archive_join(parent, &relative_image_dir);
-        let mut referenced = referenced_image_files(&self.buf);
-        referenced.extend(self.undo.image_references());
-        if let Some(progress) = &self.replace_progress { referenced.extend(progress.image_references.iter().cloned()); }
-        referenced.extend(self.diagram_pending_assets.iter().cloned());
-        expand_diagram_references(&mut referenced, &relative_image_dir, |reference| {
-            let entry = archive_join(parent, reference);
-            if !entries.contains(&entry) { return Err(io::Error::new(io::ErrorKind::NotFound, "画像がありません")); }
-            self.archive_port.extract(archive, &entry, &password)
-        })?;
-        let stale: Vec<String> = entries
-            .into_iter()
-            .filter(|entry| {
-                let normalized = entry.replace('\\', "/");
-                let Some(name) = normalized.strip_prefix(&(relative_prefix.clone() + "/"))
-                else {
-                    return false;
-                };
-                !name.contains('/')
-                    && !referenced.contains(&markdown_image_relative_path(memo_name, name))
-            })
-            .collect();
-        if stale.is_empty() {
-            return Ok(());
-        }
-        let archive_port = Arc::clone(&self.archive_port);
-        let archive_result = self.run_archive_command(archive, move || {
-            archive_port.delete(archive, &stale, &password)
-        })?;
-        if let ArchiveCommandOutcome::ReopenFailed(error) = archive_result {
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    fn run_archive_command<F>(
-        &mut self,
-        archive: &Path,
-        operation: F,
-    ) -> io::Result<ArchiveCommandOutcome>
-    where
-        F: FnOnce() -> io::Result<()>,
-    {
-        let target = std::mem::replace(&mut self.source.target, Target::None);
-        let (path, source_file, entries, editable_entry) = match target {
-            Target::Archive {
-                path,
-                source_file,
-                entries,
-                editable_entry,
-            } => (path, source_file, entries, editable_entry),
-            other => {
-                self.source.target = other;
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "アーカイブ更新対象がありません",
-                ));
-            }
-        };
-        if path != archive {
-            self.source.target = Target::Archive {
-                path,
-                source_file,
-                entries,
-                editable_entry,
-            };
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "更新対象のアーカイブが変わっています",
-            ));
-        }
-        drop(source_file);
-        let command_result =
-            operation().map_err(|error| self.annotate_and_prune_sevenz_error(archive, error));
-        let reopened = fileio::open_exclusive(&path);
-        match reopened {
-            Ok(source_file) => {
-                self.source.target = Target::Archive {
-                    path,
-                    source_file: Some(source_file),
-                    entries,
-                    editable_entry,
-                };
-                command_result.map(|()| ArchiveCommandOutcome::Reopened)
-            }
-            Err(reopen_error) => {
-                self.source.target = Target::Archive {
-                    path,
-                    source_file: None,
-                    entries,
-                    editable_entry,
-                };
-                match command_result {
-                    Ok(()) => Ok(ArchiveCommandOutcome::ReopenFailed(reopen_error)),
-                    Err(error) => Err(error),
-                }
-            }
-        }
+        )
     }
 
     fn clear_replace_progress(&mut self) {
@@ -3761,23 +1873,15 @@ impl Doc {
                 "アーカイブ内パスが不正です",
             ));
         }
-        let password = Zeroizing::new(self.sevenz_password(archive).to_string());
-        // ヘッダ暗号化 (-mhe=on) は更新時に指定し直さないと失われるため事前に検出する
-        let is_7z = self.archive_is_7z(archive);
-        let header_encrypted = self
-            .archive_port
-            .preserves_header_encryption(archive, &password, is_7z)?;
         let encoded = Zeroizing::new(fileio::encode_buffer_to_bytes(&self.buf, enc, eol)?);
-        let archive_port = Arc::clone(&self.archive_port);
-        let archive_result = self.run_archive_command(archive, move || {
-            archive_port.update_bytes(
-                archive,
-                entry,
-                &encoded,
-                &password,
-                header_encrypted,
-            )
-        })?;
+        let archive_open_as = self.open_as_for_path(archive);
+        let archive_result = self.archives.update_entry(
+            &mut self.source.target,
+            archive,
+            entry,
+            &encoded,
+            archive_open_as,
+        )?;
         self.enc = enc;
         self.eol = eol;
         self.undo.break_coalescing();
@@ -3886,20 +1990,22 @@ fn markdown_fence_at_start(line: &str) -> Option<(MarkdownFenceChar, usize, &str
     Some((fence_char, marker_len, &line[index..]))
 }
 
-impl Drop for Doc {
-    fn drop(&mut self) {
-        for entry in &self.deleted_entries {
-            remove_delete_backup(&entry.backup);
-        }
-    }
-}
-
 // ---- 検索 ----
 // 単一行に収まるパターンの1行内マッチ判定
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive_ops::read_archive_file_with_limit;
+    use crate::document_assets::FILE_ASSET_MAX_BYTES;
+    use crate::preview_cache::{
+        archive_key as preview_cache_archive_key, file_key as preview_cache_file_key,
+    };
+    use crate::workspace_ops::{
+        create_delete_backup_with_limit, create_empty_file, is_delete_target_affected,
+        remove_delete_backup, restore_target_and_mapping,
+    };
     use std::fs::File;
+    use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
@@ -4004,7 +2110,6 @@ mod tests {
         let doc = Doc {
             buf: TextBuffer::new(),
             undo: UndoStack::new(),
-            diagram_pending_assets: HashSet::new(),
             enc: Encoding::Utf8 { bom: false },
             eol: Eol::Lf,
             source: DocumentSource {
@@ -4023,10 +2128,9 @@ mod tests {
             is_binary: false,
             merge_base: None,
             pending_merge: None,
-            archive_asset: None,
-            sevenz_passwords: HashMap::new(),
-            deleted_entries: Vec::new(),
-            archive_port: Arc::new(FakeArchivePort::default()),
+            archives: ArchiveSession::new(Arc::new(FakeArchivePort::default())),
+            delete_backups: DeleteBackupHistory::default(),
+            diagram_assets: DiagramAssets::default(),
         };
 
         assert_eq!(
@@ -4783,7 +2887,6 @@ mod tests {
         Doc {
             buf: TextBuffer::from_text(t),
             undo: UndoStack::new(),
-            diagram_pending_assets: HashSet::new(),
             enc: Encoding::Utf8 { bom: false },
             eol: Eol::Lf,
             source: DocumentSource::untitled(),
@@ -4794,10 +2897,9 @@ mod tests {
             is_binary: false,
             merge_base: None,
             pending_merge: None,
-            archive_asset: None,
-            sevenz_passwords: HashMap::new(),
-            deleted_entries: Vec::new(),
-            archive_port: archive_port::system(),
+            archives: ArchiveSession::new(archive_port::system()),
+            delete_backups: DeleteBackupHistory::default(),
+            diagram_assets: DiagramAssets::default(),
         }
     }
     fn p(line: usize, col: usize) -> PosC {
@@ -7217,13 +5319,13 @@ mod tests {
 
         let mut d = Doc::open(&archive).unwrap();
         d.set_archive_password("", "wrongpw").unwrap();
-        assert_eq!(d.sevenz_password(&archive), "wrongpw");
+        assert_eq!(d.archives.password(&archive), "wrongpw");
         let err = match d.select_entry("a.txt") {
             Err(err) => err,
             Ok(_) => panic!("誤パスワードは失敗するはず"),
         };
         assert!(err.to_string().contains(":wrong"));
-        assert!(d.sevenz_password(&archive).is_empty());
+        assert!(d.archives.password(&archive).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -7467,7 +5569,8 @@ mod tests {
         let mut d = Doc::empty_with_archive_port(Arc::new(TooLargeZipPort));
         // 存在しないパスを渡すことで、レガシーフォールバックのファイル読み込みが走らないことも同時に保証する
         let (text, editable, is_binary, _) = d
-            .decode_archive_entry_with_open_as(
+            .archives
+            .decode_entry_with_open_as(
                 Path::new("nonexistent.zip"),
                 "huge.txt",
                 None,
@@ -7494,13 +5597,12 @@ mod tests {
         std::fs::write(&archive, b"placeholder").unwrap();
 
         let mut d = Doc::open(&root).unwrap();
-        d.sevenz_passwords
-            .insert(archive.clone(), Zeroizing::new("top-secret".to_string()));
-        assert_eq!(d.sevenz_password(&archive), "top-secret");
+        d.archives.set_password(archive.clone(), "top-secret");
+        assert_eq!(d.archives.password(&archive), "top-secret");
 
         d.create_note(None, "new_note.md", Encoding::Utf8 { bom: false }, Eol::Lf)
             .unwrap();
-        assert_eq!(d.sevenz_password(&archive), "top-secret");
+        assert_eq!(d.archives.password(&archive), "top-secret");
 
         drop(d);
         let _ = std::fs::remove_dir_all(&root);

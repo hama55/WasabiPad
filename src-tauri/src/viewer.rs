@@ -5,13 +5,98 @@ use std::sync::{
 };
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use wasabipad_core::{PosC, EVENT_VIEWER_UPDATE};
 
 use crate::state::{with_doc, State};
-use crate::{
-    CommandOutputPreviewState, ViewerFormat, ViewerPayload, ViewerSelection, EVENT_VIEWER_UPDATE,
-};
+
+fn viewer_label(id: u64) -> String {
+    format!("viewer-{}", id)
+}
+
+// 受理する形式はこの enum が単一の定義。表示名はフロント (ui/format.ts) だけが持つ。
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub enum ViewerFormat {
+    #[serde(rename = "csv")]
+    Csv,
+    #[serde(rename = "markdown")]
+    Markdown,
+    #[serde(rename = "image")]
+    Image,
+    #[serde(rename = "pdf")]
+    Pdf,
+    #[serde(rename = "html")]
+    Html,
+    #[serde(rename = "sqlite")]
+    Sqlite,
+    #[serde(rename = "video")]
+    Video,
+    #[serde(rename = "office")]
+    Office,
+    #[serde(rename = "git")]
+    Git,
+    #[serde(rename = "binary")]
+    Binary,
+    #[serde(rename = "diff")]
+    Diff,
+}
+
+#[derive(Clone, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ViewerPayload {
+    pub format: ViewerFormat,
+    pub text: String,
+    pub selection: Option<ViewerSelection>,
+    // Markdown 内の相対パス画像は元ファイルの位置からしか解決できない (未保存なら None)
+    pub source_path: Option<String>,
+    // 形式指定で開いた場合も、実パスは資産読込用にそのまま保持する。
+    pub effective_extension: Option<String>,
+    // アーカイブ内メモの画像は、アーカイブエントリを IPC 経由で読む。
+    pub archive_path: Option<String>,
+    pub archive_entry: Option<String>,
+    // 外部プレビューが生成した、WasabiPad所有の一時生成物。
+    pub external_output_path: Option<String>,
+    // コマンド出力プレビュー等での明示ウィンドウタイトル。
+    pub window_title: Option<String>,
+    // 登録コマンド（コマンド出力プレビュー）の実行状態。
+    pub command_output: Option<CommandOutputPreviewState>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(tag = "status", rename_all = "camelCase")]
+#[ts(export)]
+pub enum CommandOutputPreviewState {
+    Loading {
+        command_label: String,
+    },
+    Ready {
+        command_label: String,
+        output_format: crate::external_preview_runner::ExternalPreviewFormat,
+    },
+    Error {
+        command_label: String,
+        message: String,
+        stderr: Option<String>,
+        stdout: Option<String>,
+    },
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ViewerSelection {
+    pub start: PosC,
+    pub end: PosC,
+}
 
 pub(crate) struct ViewerStore(pub(crate) Mutex<HashMap<String, ViewerPayload>>);
+
+impl ViewerStore {
+    pub(crate) fn remove_for_owner(&self, owner_label: &str) {
+        if let Ok(mut payloads) = self.0.lock() {
+            payloads.remove(owner_label);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct CommandOutputWindowEntry {
@@ -21,6 +106,39 @@ pub(crate) struct CommandOutputWindowEntry {
 
 #[derive(Default)]
 pub(crate) struct CommandOutputViewerRegistry(pub(crate) Mutex<HashMap<String, CommandOutputWindowEntry>>);
+
+impl CommandOutputViewerRegistry {
+    pub(crate) fn take_for_owner(&self, owner_label: &str) -> Option<CommandOutputWindowEntry> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|mut entries| entries.remove(owner_label))
+    }
+}
+
+pub(crate) fn cleanup_viewer_stores(
+    viewer_store: &ViewerStore,
+    registry: &CommandOutputViewerRegistry,
+    operations: &crate::external_preview_runner::ExternalPreviewOperations,
+    label: &str,
+) {
+    viewer_store.remove_for_owner(label);
+    if let Some(entry) = registry.take_for_owner(label) {
+        let _ = operations.cancel(&entry.request_id);
+        if let Some(output_path) = entry.output_path {
+            operations.discard_command_output(std::path::Path::new(&output_path));
+        }
+    }
+}
+
+pub(crate) fn cleanup_for_owner(app: &AppHandle, label: &str) {
+    cleanup_viewer_stores(
+        &app.state::<ViewerStore>(),
+        &app.state::<CommandOutputViewerRegistry>(),
+        &app.state::<crate::external_preview_runner::ExternalPreviewOperations>(),
+        label,
+    );
+}
 
 #[derive(Default)]
 pub(crate) struct FindShortcutGuard(pub(crate) Arc<std::sync::atomic::AtomicBool>);
@@ -127,7 +245,7 @@ pub(crate) async fn open_viewer(
 ) -> Result<String, String> {
     // 形式名入りのタイトルは payload 受信後にフロントが設定する。ここは生成時の暫定表示。
     let title = app.package_info().name.clone();
-    let label = crate::viewer_label(VIEWER_ID.fetch_add(1, Ordering::Relaxed));
+    let label = viewer_label(VIEWER_ID.fetch_add(1, Ordering::Relaxed));
     if let Some(path) = source_path.as_deref() {
         crate::access::allow_asset_scope_for_path(&app, std::path::Path::new(path));
     }
@@ -164,22 +282,11 @@ pub(crate) async fn open_viewer(
         {
             Ok(window) => window,
             Err(error) => {
-                if let Ok(mut payloads) = state.0.lock() {
-                    payloads.remove(&label);
-                }
+                state.remove_for_owner(&label);
                 return Err(error.to_string());
             }
         };
     install_find_shortcut_guard(&window, Arc::new(std::sync::atomic::AtomicBool::new(true)));
-    let cleanup_app = app.clone();
-    let cleanup_label = label.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Destroyed) {
-            if let Ok(mut payloads) = cleanup_app.state::<ViewerStore>().0.lock() {
-                payloads.remove(&cleanup_label);
-            }
-        }
-    });
     Ok(label)
 }
 
@@ -189,7 +296,7 @@ pub(crate) fn open_command_output_viewer(
     request_id: String,
     app: &AppHandle,
 ) -> Result<String, String> {
-    let label = crate::viewer_label(VIEWER_ID.fetch_add(1, Ordering::Relaxed));
+    let label = viewer_label(VIEWER_ID.fetch_add(1, Ordering::Relaxed));
     let payload = ViewerPayload {
         format: ViewerFormat::Html,
         text: String::new(),
@@ -229,38 +336,12 @@ pub(crate) fn open_command_output_viewer(
         {
             Ok(window) => window,
             Err(error) => {
-                if let Ok(mut payloads) = app.state::<ViewerStore>().0.lock() {
-                    payloads.remove(&label);
-                }
-                if let Ok(mut entries) = app.state::<CommandOutputViewerRegistry>().0.lock() {
-                    entries.remove(&label);
-                }
+                app.state::<ViewerStore>().remove_for_owner(&label);
+                let _ = app.state::<CommandOutputViewerRegistry>().take_for_owner(&label);
                 return Err(error.to_string());
             }
         };
     install_find_shortcut_guard(&window, Arc::new(std::sync::atomic::AtomicBool::new(true)));
-    let cleanup_app = app.clone();
-    let cleanup_label = label.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Destroyed) {
-            if let Ok(mut payloads) = cleanup_app.state::<ViewerStore>().0.lock() {
-                payloads.remove(&cleanup_label);
-            }
-            let entry = cleanup_app
-                .state::<CommandOutputViewerRegistry>()
-                .0
-                .lock()
-                .ok()
-                .and_then(|mut entries| entries.remove(&cleanup_label));
-            if let Some(entry) = entry {
-                let operations = cleanup_app.state::<crate::external_preview_runner::ExternalPreviewOperations>();
-                let _ = operations.cancel(&entry.request_id);
-                if let Some(output_path) = entry.output_path {
-                    operations.discard_command_output(std::path::Path::new(&output_path));
-                }
-            }
-        }
-    });
     Ok(label)
 }
 
@@ -397,5 +478,99 @@ mod tests {
         assert_eq!(next.text, "new");
         assert_eq!(next.source_path, current.source_path);
         assert!(matches!(next.format, ViewerFormat::Html));
+    }
+
+    // Feature: ビューアウィンドウ破棄時のストア一括解放
+    // Scenario: コマンド出力ビューア破棄時に自身のペイロード・登録情報のみを解放し他ビューアを維持する
+    // Given: ViewerStore と CommandOutputViewerRegistry に viewer-1 と viewer-2 が登録されている
+    // When: cleanup_viewer_stores を viewer-1 で呼び出す
+    // Then: viewer-1 のペイロードと登録エントリのみが削除され viewer-2 は維持される
+    #[test]
+    fn cleanup_viewer_stores_releases_only_target_window_entries() {
+        use super::{
+            cleanup_viewer_stores, CommandOutputViewerRegistry, CommandOutputWindowEntry,
+            ViewerStore,
+        };
+        use crate::external_preview_runner::ExternalPreviewOperations;
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        let sample = ViewerPayload {
+            format: ViewerFormat::Html,
+            text: "body".to_string(),
+            selection: None,
+            source_path: None,
+            effective_extension: None,
+            archive_path: None,
+            archive_entry: None,
+            external_output_path: None,
+            window_title: None,
+            command_output: None,
+        };
+        let viewer_store = ViewerStore(Mutex::new(HashMap::from([
+            ("viewer-1".to_string(), sample.clone()),
+            ("viewer-2".to_string(), sample),
+        ])));
+        let registry = CommandOutputViewerRegistry(Mutex::new(HashMap::from([
+            (
+                "viewer-1".to_string(),
+                CommandOutputWindowEntry {
+                    request_id: "cmd-output-1".to_string(),
+                    output_path: None,
+                },
+            ),
+            (
+                "viewer-2".to_string(),
+                CommandOutputWindowEntry {
+                    request_id: "cmd-output-2".to_string(),
+                    output_path: None,
+                },
+            ),
+        ])));
+        let operations = ExternalPreviewOperations::default();
+
+        cleanup_viewer_stores(&viewer_store, &registry, &operations, "viewer-1");
+
+        let payloads = viewer_store.0.lock().unwrap();
+        assert!(!payloads.contains_key("viewer-1"));
+        assert!(payloads.contains_key("viewer-2"));
+        let entries = registry.0.lock().unwrap();
+        assert!(!entries.contains_key("viewer-1"));
+        assert!(entries.contains_key("viewer-2"));
+    }
+
+    // Feature: 通常ビューアウィンドウ破棄時のストア一括解放
+    // Scenario: CommandOutputViewerRegistry に未登録の通常ビューアでもペイロードのみ安全に解放される
+    // Given: ViewerStore にのみ viewer-1 が登録されている
+    // When: cleanup_viewer_stores を viewer-1 で呼び出す
+    // Then: パニックせず viewer-1 のペイロードが除去される
+    #[test]
+    fn cleanup_viewer_stores_handles_plain_viewer_without_command_entry() {
+        use super::{cleanup_viewer_stores, CommandOutputViewerRegistry, ViewerStore};
+        use crate::external_preview_runner::ExternalPreviewOperations;
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        let viewer_store = ViewerStore(Mutex::new(HashMap::from([(
+            "viewer-1".to_string(),
+            ViewerPayload {
+                format: ViewerFormat::Markdown,
+                text: "# title".to_string(),
+                selection: None,
+                source_path: None,
+                effective_extension: None,
+                archive_path: None,
+                archive_entry: None,
+                external_output_path: None,
+                window_title: None,
+                command_output: None,
+            },
+        )])));
+        let registry = CommandOutputViewerRegistry::default();
+        let operations = ExternalPreviewOperations::default();
+
+        cleanup_viewer_stores(&viewer_store, &registry, &operations, "viewer-1");
+
+        assert!(viewer_store.0.lock().unwrap().is_empty());
     }
 }

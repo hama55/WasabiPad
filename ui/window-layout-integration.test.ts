@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { WindowLayoutCoordinator } from "./window-layout";
 
 const mainSource = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+const previewControllerSource = readFileSync(new URL("./preview-controller.ts", import.meta.url), "utf8");
 const viewerSource = readFileSync(new URL("./viewer.ts", import.meta.url), "utf8");
 const viewerRustSource = readFileSync(new URL("../src-tauri/src/viewer.rs", import.meta.url), "utf8");
 
@@ -12,33 +13,33 @@ describe("Feature: window layout integration", () => {
   // When: 開始経路と更新経路を検査する
   // Then: 通常開始だけ旧本文と生成物を消し、明示更新だけ旧結果を維持する
   it("Scenario: 新しく開くときだけ前の表示を消す", () => {
-    const open = mainSource.slice(mainSource.indexOf("function openPreviewFormat("), mainSource.indexOf("function sqlitePreviewSourcePath("));
+    const open = previewControllerSource.slice(previewControllerSource.indexOf("function openPreviewFormat("), previewControllerSource.indexOf("async function openGitPreview("));
     expect(open).toContain("const pendingContentClear = keepCurrentUntilOpened ? Promise.resolve() : inlinePreview.clear();");
     expect(open).toMatch(/await pendingContentClear;\s*if \(!isCurrentRequest\(\)\) return;\s*if \(!keepCurrentUntilOpened\) clearDisplayedExternalPreviewOutput\(\);/);
     expect(open).toContain("const previousPreviewDocument = keepCurrentUntilOpened ? previewDocument : null;");
-    const refresh = mainSource.slice(mainSource.indexOf("async function refreshExternalPreview()"));
+    const refresh = previewControllerSource.slice(previewControllerSource.indexOf("async function refreshExternalPreview()"), previewControllerSource.indexOf("const inlinePreviewPorts"));
     expect(refresh).toContain("keepCurrentUntilOpened: true,");
-    expect(mainSource).toContain("if (shouldResendPreviewOnRestore(previewDocument?.format ?? null)) inlinePreview.resend(true);");
+    expect(previewControllerSource).toContain("if (shouldResendPreviewOnRestore(previewDocument?.format ?? null)) host.getInlinePreview().resend(true);");
   });
   // Feature: 外部プレビュー生成物の保存場所
   // Given: 表示済みの生成物と別の生成待ちパスがある
   // When: 本体のフォルダ操作経路を検査する
   // Then: 表示済み生成物のパスだけを既存Explorer APIへ渡す
   it("Scenario: 生成フォルダ操作は表示済みの結果を使う", () => {
-    const reveal = mainSource.slice(mainSource.indexOf("  onRevealExternalOutput:"), mainSource.indexOf("  onRefresh:"));
+    const reveal = previewControllerSource.slice(previewControllerSource.indexOf("onRevealExternalOutput:"), previewControllerSource.indexOf("onRefresh:"));
     expect(reveal).toContain("externalPreviewOutputLifecycle.displayedOutputPath()");
     expect(reveal).toContain("if (!previewDocument?.externalAdapter || !path) return;");
-    expect(reveal).toContain("await revealInExplorer(path, false);");
+    expect(reveal).toContain("await host.revealInExplorer(path, false);");
   });
   // Feature: プレビュー枠の先行表示
   // Given: 標準・外部のプレビューで本文準備や取消完了が遅れる
   // When: プレビュー開始経路を検査する
   // Then: 非同期処理を待つ前に共通の待機表示を開き、待機中の閉鎖も取り消す
   it("Scenario: 標準と外部の待機枠を準備処理より先に開く", () => {
-    const open = mainSource.slice(mainSource.indexOf("function openPreviewFormat("), mainSource.indexOf("function sqlitePreviewSourcePath("));
+    const open = previewControllerSource.slice(previewControllerSource.indexOf("function openPreviewFormat("), previewControllerSource.indexOf("async function openGitPreview("));
     expect(open).toMatch(/openingPreviewRequestGeneration = requestGeneration;[\s\S]*?inlinePreview\.setPreviewStatus\([\s\S]*?await pendingViewerOpenCancellation/);
     expect(open).toContain('kind: externalAdapter ? "external" : "standard"');
-    const close = mainSource.slice(mainSource.indexOf("function closePreview("), mainSource.indexOf("function selectPreviewPlacement("));
+    const close = previewControllerSource.slice(previewControllerSource.indexOf("function closePreview("), previewControllerSource.indexOf("function openPreview("));
     expect(close).toContain("if (previewReplacementLifecycle.isReplacing() || externalPreviewRefreshPending)");
   });
   // Feature: 標準プレビューの読み込み失敗
@@ -46,19 +47,19 @@ describe("Feature: window layout integration", () => {
   // When: 本体のエラー処理経路を検査する
   // Then: 現在の要求だけ待機を解除して理由を表示し、既存エラー通知を維持する
   it("Scenario: 標準の準備失敗を待機中のまま残さない", () => {
-    const open = mainSource.slice(mainSource.indexOf("function openPreviewFormat("), mainSource.indexOf("function sqlitePreviewSourcePath("));
-    const onError = open.slice(open.indexOf("  }, async (error) => {"));
+    const open = previewControllerSource.slice(previewControllerSource.indexOf("function openPreviewFormat("), previewControllerSource.indexOf("async function openGitPreview("));
+    const onError = open.slice(open.indexOf("}, async (error) => {"));
     expect(onError).toMatch(/if \(!isCurrentRequest\(\)\) return;[\s\S]*?if \(!externalAdapter\)/);
     expect(onError).toContain('message: "読み込み失敗: " + detail, busy: false');
-    expect(onError).toContain("await reportBackgroundError(errorTitle, error);");
+    expect(onError).toContain("await host.reportBackgroundError(errorTitle, error);");
   });
   // Feature: 読み込み失敗時の文書情報
   // Given: 通常の開始では前の本文を消し、明示更新では旧結果を保持する
   // When: 標準の本文準備が失敗する経路を検査する
   // Then: 保持を指定した要求だけ旧文書を参照し、通常開始は現在の文書を使う
   it("Scenario: 通常開始で消した旧文書の情報を失敗時に復元しない", () => {
-    const open = mainSource.slice(mainSource.indexOf("function openPreviewFormat("), mainSource.indexOf("function sqlitePreviewSourcePath("));
-    const onError = open.slice(open.indexOf("  }, async (error) => {"));
+    const open = previewControllerSource.slice(previewControllerSource.indexOf("function openPreviewFormat("), previewControllerSource.indexOf("async function openGitPreview("));
+    const onError = open.slice(open.indexOf("}, async (error) => {"));
     expect(open).toContain("const previousPreviewDocument = keepCurrentUntilOpened ? previewDocument : null;");
     expect(onError).toContain("previewDocument = previousPreviewDocument ?? document;");
     expect(onError).toMatch(/kind: previousPreviewDocument\?\.externalAdapter && externalPreviewOutputLifecycle\.displayedOutputPath\(\)\s*\? "external" : "standard"/);
@@ -68,7 +69,7 @@ describe("Feature: window layout integration", () => {
   // When: エディタが画像貼り付けから直接プレビューを開く
   // Then: 本文を送る前に現在の文書の画像参照元を設定する
   it("Scenario: 直接開くMarkdownにも現在の文書の画像参照元を渡す", () => {
-    const openViewer = mainSource.slice(mainSource.indexOf("  openViewer: async"), mainSource.indexOf("  updateViewer:"));
+    const openViewer = previewControllerSource.slice(previewControllerSource.indexOf("const openViewer:"), previewControllerSource.lastIndexOf("return {"));
     expect(openViewer).toMatch(/if \(format === "markdown" && openingPreviewRequestGeneration === null\) \{\s*inlinePreview\.setSourcePath\(\s*sourcePathForViewer\(format, session\.savePath, session\.displayPath\),\s*session\.archivePath,\s*session\.archiveEntry,\s*session\.effectiveExtension,\s*\);\s*\}[\s\S]*?await inlinePreview\.open\(/);
   });
   // Given: 更新操作がプレビューの共通ツールバーにある
@@ -77,9 +78,9 @@ describe("Feature: window layout integration", () => {
   it("Scenario: 外部生成物と動画をツールバーから更新できる", () => {
     expect(viewerSource).toContain('previewRefreshButton.hidden = !isInlineViewer || (!external && currentFormat !== "video" && currentFormat !== "git");');
     expect(viewerSource).toMatch(/INLINE_PREVIEW_MESSAGES\.CLEAR_MESSAGE[\s\S]*?previewRefreshButton\.hidden = true;/);
-    expect(mainSource).toContain('onRefresh: () => runBackground("プレビューを更新できませんでした"');
-    expect(mainSource).toContain('if (previewDocument?.format === "video") inlinePreview.resend();');
-    expect(mainSource).toContain('else return refreshExternalPreview();');
+    expect(previewControllerSource).toContain('onRefresh: () => host.runBackground("プレビューを更新できませんでした"');
+    expect(previewControllerSource).toContain('if (previewDocument?.format === "video") host.getInlinePreview().resend();');
+    expect(previewControllerSource).toContain('else return refreshExternalPreview();');
     expect(mainSource).not.toContain("updateExternalPreviewRefreshVisibility");
   });
   // Given: メイン画面にnative windowとDOMの寸法変更通知がある
@@ -133,8 +134,9 @@ describe("Feature: window layout integration", () => {
   // When: プレビューを閉じるボタンを押す
   // Then: 全画面状態を解除し、寸法を保ったまま閉じ、同じ方向の開くボタンへフォーカスする
   it("Scenario: 専用ボタンでプレビューを閉じキーボードフォーカスを戻す", () => {
-    expect(mainSource).toContain("onClose: closePreview");
-    expect(mainSource).toMatch(/function closePreview\(returnFocusToOpenButton = false\)[\s\S]*?previewCollapsed = true;[\s\S]*?previewFullscreen = false;[\s\S]*?updatePreviewVisibility\(\);[\s\S]*?if \(returnFocusToOpenButton\)\s*\{\s*previewOpenButtons\.find\(\(button\) => button\.dataset\.previewPlacement === previewPlacement\)\?\.focus\(\);/s);
+    expect(previewControllerSource).toContain("onClose: closePreview");
+    expect(previewControllerSource).toMatch(/function closePreview\(returnFocusToOpenButton = false\)[\s\S]*?previewCollapsed = true;[\s\S]*?previewFullscreen = false;[\s\S]*?host\.updatePreviewVisibility\(\);[\s\S]*?if \(returnFocusToOpenButton\)\s*\{\s*host\.focusPreviewOpenButton\(previewPlacement\);/s);
+    expect(mainSource).toContain("previewOpenButtons.find((button) => button.dataset.previewPlacement === placement)?.focus();");
     expect(mainSource).not.toContain('previewEl.style.removeProperty("width")');
   });
 
@@ -153,10 +155,10 @@ describe("Feature: window layout integration", () => {
   // Then: 表示中の配置だけ更新し、payloadを再送しない
   it("Scenario: エディタ右端のボタンで閲覧中プレビューの配置だけ切り替える", () => {
     expect(mainSource).toMatch(/const boundary = editorHost\.getBoundingClientRect\(\)\.right;/);
-    expect(mainSource).toContain("button.hidden = !isPreviewOpenButtonShown(previewState, previewPlacement, placement);");
-    const shownBranch = mainSource.match(/function openPreview\(placement\?: PreviewPlacement\)\s*\{\s*if \(paneVisibilityAt\(measuredMainWidth\(\)\)\.previewShown\)\s*\{([\s\S]*?)\n  \}/)?.[1];
+    expect(mainSource).toContain("button.hidden = !isPreviewOpenButtonShown(previewState, ps.placement, placement);");
+    const shownBranch = previewControllerSource.match(/function openPreview\(placement\?: PreviewPlacement\)\s*\{\s*if \(host\.isPreviewShown\(\)\)\s*\{([\s\S]*?)\n    \}/)?.[1];
     expect(shownBranch).toContain("selectPreviewPlacement(placement)");
-    expect(shownBranch).toContain("updatePreviewVisibility()");
+    expect(shownBranch).toContain("host.updatePreviewVisibility()");
     expect(shownBranch).not.toMatch(/resend|openPreviewFormat/);
     expect(shownBranch).toMatch(/if \(!placement \|\| placement === previewPlacement\) \{\s*closePreview\(\);\s*return;/);
   });
@@ -166,8 +168,8 @@ describe("Feature: window layout integration", () => {
   // When: ×または同じ配置の切替ボタンで閉じる。幅不足では自動退避する
   // Then: 明示的な閉操作だけ以前のプレビュー範囲を解除する
   it("Scenario: 明示閉では範囲を解除し自動退避では保持する", () => {
-    const close = mainSource.slice(mainSource.indexOf("function closePreview("), mainSource.indexOf("function selectPreviewPlacement("));
-    expect(mainSource).toContain("onClose: closePreview");
+    const close = previewControllerSource.slice(previewControllerSource.indexOf("function closePreview("), previewControllerSource.indexOf("function openPreview("));
+    expect(previewControllerSource).toContain("onClose: closePreview");
     expect(close).toContain("editor.resetPreviewRange()");
     expect(close).toContain("previewDocument.rangeReset = true");
     const visibility = mainSource.slice(mainSource.indexOf("function applyPaneVisibility("), mainSource.indexOf("function updateSidebarVisibility("));
@@ -179,8 +181,8 @@ describe("Feature: window layout integration", () => {
   // When: ツリーで同じ.gitを再選択する
   // Then: 閉操作へ渡さず、非表示のときだけ再表示する
   it("Scenario: 同じGit対象の再選択はプレビューを閉じない", () => {
-    const openGit = mainSource.slice(mainSource.indexOf("async function openGitPreview("), mainSource.indexOf("async function navigateTreeEntry("));
-    expect(openGit).toMatch(/if \(gitPreviewTarget\?\.path === path\) \{\s*gitPreviewTarget\.collapsed = false;\s*if \(!paneVisibilityAt\(measuredMainWidth\(\)\)\.previewShown\) openPreview\(\);/);
+    const openGit = previewControllerSource.slice(previewControllerSource.indexOf("async function openGitPreview("), previewControllerSource.indexOf("async function navigateTreeEntry("));
+    expect(openGit).toMatch(/if \(gitPreviewTarget\?\.path === path\) \{\s*gitPreviewTarget\.collapsed = false;\s*if \(!host\.isPreviewShown\(\)\) openPreview\(\);/);
   });
 
   // Given: 独立viewerが最大化・最小化・復元と内容更新を受け取る
@@ -203,7 +205,7 @@ describe("Feature: window layout integration", () => {
     expect(viewerSource).toMatch(/function disposeViewer\(\)[\s\S]*?viewerDisposed = true/);
     expect(viewerSource).toMatch(/function beginRender\(\): number[\s\S]*?querySelectorAll<HTMLElement>\("\:scope > \.viewer-pending"\)/s);
     expect(viewerSource).toMatch(/const committed = await renderViewerState\(nextState, nextImageZoom(?:, requireLoadedOutput)?\);[\s\S]*?if \(viewerDisposed \|\| !committed\) (?:\{[\s\S]*?)?return(?: false)?;[\s\S]*?publishViewerRenderState\(nextState, nextImageZoom\)/s);
-    expect(viewerSource).toMatch(/previousDisposeImagePan\?\.\(\)/);
+    expect(viewerSource).toMatch(/sessions\.commit\(/);
     expect(viewerRustSource).toMatch(/\.inner_size\(960\.0, 700\.0\)\s*\.visible\(false\)/s);
     expect(viewerSource).toMatch(/if \(!isInlineViewer\) await win!\.show\(\);[\s\S]*?await renderPayload\(await takeViewerPayload\(win!\.label\)\);/);
   });

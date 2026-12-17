@@ -2,7 +2,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { syncGeneratedFiles } from "./sync-ipc.mjs";
+import { extractTauriCommands, syncCommandNames, syncGeneratedFiles } from "./sync-ipc.mjs";
+import {
+  findViewerLabelPrefix,
+  parseGenerateHandlerCommands,
+  rustCommandParameters,
+  rustStructFields,
+} from "./check-ipc-contract.mjs";
 
 const roots = [];
 const generated = (name) =>
@@ -39,5 +45,94 @@ describe("Feature: syncGeneratedFiles", () => {
 
     expect(statSync(join(target, "Current.ts")).mtimeMs).toBe(before);
     expect(() => readFileSync(join(target, "Stale.ts"))).toThrow();
+  });
+});
+
+describe("Feature: 複数RustファイルからのIPCコマンド同期", () => {
+  // Given: サブディレクトリ配下に #[tauri::command] の pub(crate) async fn・属性付き関数・非コマンド補助関数・コメント内偽定義がある
+  // When: syncCommandNames を実行する
+  // Then: #[tauri::command] 関数のみが昇順・camelCaseキーで IpcCommands.ts へ出力される
+  it("Scenario: サブディレクトリ配下の属性・可視性付きコマンドを抽出し非コマンドを無視する", () => {
+    const { source, target } = fixture();
+    mkdirSync(join(source, "commands"), { recursive: true });
+    writeFileSync(
+      join(source, "main.rs"),
+      `// #[tauri::command]\n// fn ignored_comment_cmd() {}\nfn main() {}\n`,
+    );
+    writeFileSync(
+      join(source, "commands", "document.rs"),
+      [
+        "pub(crate) fn open_path_inner(path: String) {}",
+        "#[tauri::command]",
+        "#[allow(clippy::too_many_arguments)]",
+        "pub(crate) async fn open_path(path: String) {}",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(source, "commands", "viewer.rs"),
+      "#[tauri::command]\npub fn close_viewer(label: String) {}\n",
+    );
+
+    syncCommandNames(target, source);
+    const out = readFileSync(join(target, "IpcCommands.ts"), "utf8");
+
+    expect(out).toBe(
+      [
+        "// This file was generated from src-tauri/src by scripts/sync-ipc.mjs.",
+        "export const IPC_COMMANDS = {",
+        '  closeViewer: "close_viewer",',
+        '  openPath: "open_path",',
+        "} as const;",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  // Given: 別ファイルに同名の #[tauri::command] が定義されている
+  // When: extractTauriCommands を実行する
+  // Then: 重複エラーを送出する
+  it("Scenario: 別ファイル間の同名コマンド重複を検知する", () => {
+    const files = [
+      { filePath: "commands/a.rs", source: "#[tauri::command]\npub(crate) fn dup_cmd() {}\n" },
+      { filePath: "commands/b.rs", source: "#[tauri::command]\npub(crate) fn dup_cmd() {}\n" },
+    ];
+
+    expect(() => extractTauriCommands(files)).toThrow(/Duplicate #\[tauri::command\] dup_cmd/);
+  });
+});
+
+describe("Feature: モジュール分割後のIPC契約検査パーサ", () => {
+  // Given: commands::*::* 形式の generate_handler!、同名非コマンド関数、pub(crate) フィールド、複数 format! を含むソース群
+  // When: 各契約検査パーサを実行する
+  // Then: コマンド名・引数・構造体フィールド・viewerラベル接頭辞を誤検出なく抽出する
+  it("Scenario: モジュール修飾ハンドラ・コマンド引数・pub(crate)フィールド・viewer_label接頭辞を正しく抽出する", () => {
+    const mainSource = `
+      .invoke_handler(tauri::generate_handler![
+        // comment
+        commands::document::open_path,
+        commands::viewer::close_viewer,
+      ])
+    `;
+    expect(parseGenerateHandlerCommands(mainSource)).toEqual(["open_path", "close_viewer"]);
+
+    const docSource = [
+      "fn open_path(wrong_arg: usize) {}",
+      "#[tauri::command]",
+      "pub(crate) async fn open_path(path: String, window: tauri::WebviewWindow) {}",
+    ].join("\n");
+    const [record] = extractTauriCommands([{ filePath: "commands/document.rs", source: docSource }]);
+    expect(rustCommandParameters(record)).toEqual([
+      { name: "path", type: "String" },
+      { name: "window", type: "tauri::WebviewWindow" },
+    ]);
+
+    const dtoSource = "pub struct SampleDto {\n  pub(crate) first_field: String,\n  pub second_field: u32,\n}\n";
+    expect(rustStructFields(dtoSource, "SampleDto")).toEqual(["first_field", "second_field"]);
+
+    const backendFiles = [
+      { filePath: "html_preview.rs", source: 'fn make_id(n: u64) -> String { format!("wasabipad-html-preview-{}", n) }' },
+      { filePath: "viewer.rs", source: 'fn viewer_label(id: u64) -> String { format!("viewer-{}", id) }' },
+    ];
+    expect(findViewerLabelPrefix(backendFiles)).toBe("viewer");
   });
 });

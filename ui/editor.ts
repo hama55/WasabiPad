@@ -1,23 +1,23 @@
 import { sourceTextHash, sourcePositionAtOffset, type ExternalSourceNavigator } from "./external-source-navigation";
 import * as api from "./api";
 import type { Pos } from "./api";
-import { readText as readClipboardText, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
-import { RectangularClipboard } from "./editor-clipboard";
+import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
+import {
+  handlePasteEvent,
+  insertPastedImage,
+  normalizeClipboardText,
+  pasteFromClipboard,
+  RectangularClipboard,
+  type EditorClipboardHost,
+} from "./editor-clipboard";
+import { showEditorContextMenu } from "./editor-context-menu";
+import { runEditorDiagramEdit } from "./editor-diagram";
 import { findForward } from "./editor-find-loop";
 import { FindBar } from "./findbar";
 import { EditorSearchResults } from "./editor-search-results";
 import { clampFontSize, DEFAULT_INDENT_SIZE } from "./font-controls";
 import { DEFAULT_EDITOR_CONFIG, EditorConfig } from "./editor-config";
-import { showMenu, type MenuItem } from "./menu";
-import {
-  createRegisteredCommandMenu,
-  type RegisteredCommandMenuPorts,
-} from "./registered-command-menu";
-import { commandsForKind } from "./registered-commands";
-import { MENU_ICON } from "./menu-icons";
-import { MENU_LABELS } from "./menu-labels";
-import { REGISTERED_COMMAND_LABELS } from "./registered-command-model";
-import { createOpenAsMenu } from "./open-as-menu";
+import type { RegisteredCommandMenuPorts } from "./registered-command-menu";
 import { isStandardPreviewAutoOpenEnabled, viewerFormatForPath } from "./viewer-formats";
 import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
 import { selectedMultiLineRange } from "./line-prefix";
@@ -27,13 +27,7 @@ import { LiveViewers } from "./live-viewers";
 import { lineNumberGroups, lineNumberWidth } from "./line-number";
 import { blockRangeForLine, Selection } from "./selection";
 import { MAX_SAFE_HEIGHT, ViewportMetrics } from "./viewport-metrics";
-import {
-  loadRegisteredStrings,
-  registeredStringLabel,
-  removeRegisteredString,
-} from "./registered-strings";
-import { promptAndSaveRegisteredString } from "./registered-string-dialog";
-import { flushSettings, getSetting } from "./settings";
+import { getSetting } from "./settings";
 import {
   charClass,
   charLen,
@@ -52,19 +46,9 @@ import { transformTrackedRange } from "./viewer-range";
 import type { PreviewEditCommand, PreviewScrollMode } from "./inline-preview-protocol";
 import type { ViewerSelectionWithCaret } from "./viewer-selection";
 import type { SearchHighlightQuery } from "./workspace-search-options";
-import { readDiagramSvg, writeDiagramSvg, validateStandaloneSvg, type Diagram } from "./diagram";
-import { imageDataUrl } from "./diagram-assets";
-import { openDiagramEditor, imageDimensions, type DiagramBackground } from "./diagram-dialog";
-import { diagramTargetAt, diagramInsertion, diagramImageTag, replaceDiagramTarget, offsetToDiagramPos } from "./diagram-target";
 import type { DiagramAssetSession } from "./diagram-editor-session";
-import { imageMimeType } from "./image-formats";
-import { basename } from "./path";
 
 const OVERSCAN = 8;
-
-function normalizeClipboardText(text: string): string {
-  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-}
 
 export type { EditorViewState } from "./editor-view-state";
 
@@ -2327,189 +2311,57 @@ export class VirtualEditor {
     return this.mutation.moveSelection(start, end, target, copy);
   }
 
-  private async paste() {
-    if (this.readOnly) return;
-    let text = "";
-    let textReadFailed = false;
-    let textReadError: unknown;
-    try {
-      text = normalizeClipboardText(await readClipboardText());
-    } catch (error) {
-      textReadFailed = true;
-      textReadError = error;
-    }
-
-    const rows = this.rectangularClipboard.rowsFor(text);
-    if (text && !rows) {
-      await this.insertText(text);
-      return;
-    }
-
-    if (!text) {
-      const image = await this.readClipboardImage();
-      if (image && this.onPasteImage) {
-        await this.insertImage(image.bytes, image.mimeType);
-        return;
-      }
-      if (textReadFailed) throw textReadError;
-    }
-    if (rows) await this.mutation.pasteBlock(rows);
+  private clipboardHost(): EditorClipboardHost {
+    return {
+      isReadOnly: () => this.readOnly,
+      getGeneration: () => this.documentGeneration,
+      hasImagePasteHandler: () => Boolean(this.onPasteImage),
+      savePastedImage: (bytes, mimeType) => this.onPasteImage!(bytes, mimeType),
+      insertText: (text) => this.insertText(text),
+      pasteBlock: (rows) => this.mutation.pasteBlock(rows),
+      maybeAutoOpenMarkdownPreview: () => this.maybeAutoOpenMarkdownPreview(),
+      dispatch: (message, operation) => this.dispatch(message, operation),
+    };
   }
 
-  private onPaste(event: ClipboardEvent) {
-    if (this.readOnly) return;
-    const text = normalizeClipboardText(event.clipboardData?.getData("text/plain") ?? "");
-    const rows = this.rectangularClipboard.rowsFor(text);
-    if (!text) {
-      const item = [...(event.clipboardData?.items ?? [])]
-        .find((candidate) => candidate.type.toLowerCase().startsWith("image/"));
-      const file = item?.getAsFile();
-      if (file) {
-        event.preventDefault();
-        this.dispatch("クリップボードから画像を貼り付けできませんでした", () => this.insertImageBlob(file));
-        return;
-      }
-    }
-    if (!rows) return;
-    event.preventDefault();
-    this.dispatch(
-      "矩形を貼り付けできませんでした",
-      () => this.mutation.pasteBlock(rows),
-    );
-  }
-
-  private async readClipboardImage(): Promise<{ bytes: number[]; mimeType: string } | null> {
-    if (!navigator.clipboard?.read) return null;
-    try {
-      for (const item of await navigator.clipboard.read()) {
-        const mimeType = item.types.find((type) => type.toLowerCase().startsWith("image/"));
-        if (!mimeType) continue;
-        const blob = await item.getType(mimeType);
-        return { bytes: Array.from(new Uint8Array(await blob.arrayBuffer())), mimeType };
-      }
-    } catch {
-      // 画像の読込権限が無い環境では、通常の文字貼り付けへフォールバックする。
-    }
-    return null;
-  }
-
-  private async insertImageBlob(blob: Blob) {
-    const generation = this.documentGeneration;
-    const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
-    if (generation !== this.documentGeneration || this.readOnly) return;
-    await this.insertImage(bytes, blob.type, generation);
-  }
-
-  private async insertImage(bytes: number[], mimeType: string, generation = this.documentGeneration) {
-    if (!this.onPasteImage || this.readOnly || generation !== this.documentGeneration) return;
-    let widthAttribute = "";
-    if (getSetting("pastedImageWidthEnabled")) {
-      const maximumWidth = getSetting("pastedImageWidth");
-      try {
-        const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: mimeType }));
-        try {
-          if (image.width > 0) widthAttribute = ` width="${Math.min(maximumWidth, image.width)}"`;
-        } finally {
-          image.close();
-        }
-      } catch {
-        // 寸法を取得できない画像は、拡大を避けるため幅を指定せず貼り付ける。
-      }
-    }
-    if (generation !== this.documentGeneration || this.readOnly) return;
-    const src = await this.onPasteImage(bytes, mimeType);
-    if (generation !== this.documentGeneration || this.readOnly) return;
-    await this.insertText(`<img src="${src}" alt="貼り付け画像"${widthAttribute}>\n`);
-    if (generation !== this.documentGeneration) return;
+  private async maybeAutoOpenMarkdownPreview(): Promise<void> {
     if (!this.liveViewers.has("markdown") && isStandardPreviewAutoOpenEnabled("markdown", getSetting("enabledStandardPreviews"), getSetting("autoOpenStandardPreviews"))) {
       await this.openTextViewer("markdown");
     }
+  }
+
+  private paste() {
+    return pasteFromClipboard(this.clipboardHost(), this.rectangularClipboard);
+  }
+
+  private onPaste(event: ClipboardEvent) {
+    handlePasteEvent(event, this.clipboardHost(), this.rectangularClipboard);
+  }
+
+  private insertImage(bytes: number[], mimeType: string, generation = this.documentGeneration) {
+    return insertPastedImage(this.clipboardHost(), bytes, mimeType, generation);
   }
 
   async editDiagramAt(pos: Pos): Promise<void> {
     if (this.readOnly || this.busy || this.diagramEditing || this.isHuge || !this.prepareDiagram) return;
     this.diagramEditing = true;
     try {
-      const session = await this.prepareDiagram();
-      if (!session || !session.isCurrent()) return;
-      const generation = this.documentGeneration, revision = this.contentRevision;
-      const last = this.lineCount - 1;
-      const text = await this.lineCache.textInRange({ line: 0, col: 0 }, { line: last, col: await this.lineCache.lineLength(last) });
-      const check = () => {
-        if (generation !== this.documentGeneration || revision !== this.contentRevision || !session.isCurrent() || this.readOnly) throw new Error("元の文書が変更されました。図の編集内容は保持しています。");
-      };
-      check();
-      const lines = text.split("\n");
-      const clickedOffset = lines.slice(0, pos.line).reduce((sum, line) => sum + line.length + 1, 0) + charToU16(lines[pos.line] ?? "", pos.col);
-      const target = diagramTargetAt(text, clickedOffset);
-      let initial: Diagram = { width: 800, height: 600, elements: [] };
-      const sources = new Map<string, string>(), initialBackgrounds = new Map<string, DiagramBackground>(), missing: string[] = [];
-      if (target) {
-        const bytes = await session.readImage(target.src);
-        check();
-        const mimeType = imageMimeType(target.src);
-        const svg = mimeType === "image/svg+xml" ? new TextDecoder().decode(bytes) : null;
-        const diagram = svg !== null ? readDiagramSvg(svg) : null;
-        if (diagram) {
-          initial = diagram;
-          for (const element of diagram.elements) {
-            if (element.kind !== "image" || !element.src || sources.has(element.src)) continue;
-            try {
-              const background = await session.readImage(element.src, target.src);
-              const backgroundMime = imageMimeType(element.src);
-              if (backgroundMime === "image/svg+xml") validateStandaloneSvg(new TextDecoder().decode(background));
-              const dataUrl = imageDataUrl(background, backgroundMime);
-              sources.set(element.src, dataUrl);
-              if (!target.src.replace(/\\/g, "/").startsWith(`${session.assetPrefix}/`)) initialBackgrounds.set(element.src, { bytes: background, mimeType: backgroundMime, dataUrl });
-            } catch { sources.set(element.src, ""); missing.push(element.src); }
-          }
-        } else {
-          if (svg !== null) validateStandaloneSvg(svg);
-          const dataUrl = imageDataUrl(bytes, mimeType), size = await imageDimensions(dataUrl);
-          const src = basename(target.src);
-          initial = { width: Math.min(10000, size.width), height: Math.min(10000, size.height), elements: [{ id: 1, kind: "image", src, x: 0, y: 0, width: size.width, height: size.height }] };
-          sources.set(src, dataUrl);
-          if (!target.src.replace(/\\/g, "/").startsWith(`${session.assetPrefix}/`)) initialBackgrounds.set(src, { bytes, mimeType, dataUrl });
-        }
-      }
-      check();
-      await openDiagramEditor({ initial, sources, initialBackgrounds, missing, save: async (diagram, backgrounds) => {
-        check();
-        let committed = false;
-        try {
-          const elements = [];
-          const imported = new Map<string, string>();
-          for (const element of diagram.elements) {
-            const background = element.src ? backgrounds.get(element.src) : null;
-            if (element.kind === "image" && element.src && background) {
-              let src = imported.get(element.src);
-              if (!src) { src = basename(await session.saveImage(background.bytes, background.mimeType, true)); imported.set(element.src, src); check(); }
-              elements.push({ ...element, src });
-            } else elements.push(element);
-          }
-          const svg = writeDiagramSvg({ ...diagram, elements });
-          const src = await session.saveImage(new TextEncoder().encode(svg).buffer, "image/svg+xml", false);
-          check();
-          const width = getSetting("pastedImageWidthEnabled") ? Math.min(getSetting("pastedImageWidth"), diagram.width) : undefined;
-          const edit = target ? { start: target.start, end: target.end, text: replaceDiagramTarget(target, src) }
-            : diagramInsertion(text, clickedOffset, diagramImageTag(src, width) + "\n");
-          const start = offsetToDiagramPos(text, edit.start), end = offsetToDiagramPos(text, edit.end);
-          const result = await session.applyEdit(start, end, this.sel.caret, edit.text, text.slice(edit.start, edit.end), lines[start.line] ?? "");
-          committed = true;
-          if (generation !== this.documentGeneration || !session.isCurrent()) return;
-          this.applyResult(result, start.line, [{ start, end, text: edit.text }]);
-          try {
-            await this.renderAfterEdit();
-            if (generation !== this.documentGeneration) return;
-            if (!this.liveViewers.has("markdown") && isStandardPreviewAutoOpenEnabled("markdown", getSetting("enabledStandardPreviews"), getSetting("autoOpenStandardPreviews"))) {
-              await this.openTextViewer("markdown");
-            }
-          } catch (error) { await this.reportActionError("図は反映しましたが、プレビューを更新できませんでした", error); }
-        } finally {
-          try { await session.finish(); }
-          catch (error) { if (!committed) throw error; await this.reportActionError("図は反映しましたが、不要画像を整理できませんでした", error); }
-        }
-      } });
+      await runEditorDiagramEdit(pos, {
+        prepareDiagram: () => this.prepareDiagram!(),
+        getVersion: () => ({ generation: this.documentGeneration, revision: this.contentRevision }),
+        isDocumentValid: (generation, revision) =>
+          generation === this.documentGeneration && revision === this.contentRevision && !this.readOnly,
+        isGenerationCurrent: (generation) => generation === this.documentGeneration,
+        getCaret: () => this.sel.caret,
+        readFullText: async () => {
+          const last = this.lineCount - 1;
+          return this.lineCache.textInRange({ line: 0, col: 0 }, { line: last, col: await this.lineCache.lineLength(last) });
+        },
+        applyDiagramEdit: (result, fromLine, edit) => this.applyResult(result, fromLine, [edit]),
+        renderAfterEdit: () => this.renderAfterEdit(),
+        maybeAutoOpenMarkdownPreview: () => this.maybeAutoOpenMarkdownPreview(),
+        reportActionError: (message, error) => this.reportActionError(message, error),
+      });
     } finally { this.diagramEditing = false; this.focus(); }
   }
 
@@ -2952,195 +2804,44 @@ export class VirtualEditor {
     e.preventDefault();
     if (pos && !this.sel.contains(pos)) this.moveTo(pos, false);
     this.focus();
-    const items: MenuItem[] = [];
-    const commandPath = this.externalFilePath;
-    const hasOpenItems = Boolean(commandPath && (
-      this.revealInExplorer || this.openInNewTab || this.openInNewWindow || this.openAs
-    ));
-    if (commandPath && this.revealInExplorer) {
-      items.push({
-        label: MENU_LABELS.explorer,
-        iconClass: MENU_ICON.explorer,
-        action: () => this.dispatch("エクスプローラで開けませんでした", () => this.revealInExplorer?.(commandPath, false)),
-      });
-    }
-    if (commandPath && this.openInNewTab) {
-      items.push({
-        label: MENU_LABELS.newTab,
-        iconClass: MENU_ICON.newTab,
-        sep: Boolean(this.revealInExplorer),
-        action: () => this.dispatch("新規タブで開けませんでした", () => this.openInNewTab?.()),
-      });
-    }
-    if (commandPath && this.openInNewWindow) {
-      items.push({
-        label: MENU_LABELS.newWindow,
-        iconClass: MENU_ICON.newWindow,
-        action: () => this.dispatch("新規ウィンドウで開けませんでした", () => this.openInNewWindow?.(commandPath)),
-      });
-    }
-    if (commandPath && this.openAs) {
-      items.push({
-        ...createOpenAsMenu((openAs) => this.dispatch(
-          "指定した形式で開けませんでした",
-          () => this.openAs?.(openAs),
-        )),
-      });
-    }
-    if (!this.readOnly) {
-      items.push({ label: "元に戻す", iconClass: MENU_ICON.undo, key: "Ctrl+Z", action: () =>
-        this.dispatch("編集を反映できませんでした", () => this.doUndo(false)), sep: hasOpenItems });
-      items.push({ label: "やり直し", iconClass: MENU_ICON.redo, key: "Ctrl+Y", action: () =>
-        this.dispatch("編集を反映できませんでした", () => this.doUndo(true)) });
-      items.push({ label: "切り取り", iconClass: MENU_ICON.cut, key: "Ctrl+X", action: () =>
-        this.dispatch("切り取りできませんでした", () => this.copy(true)), sep: true });
-    }
-    items.push({ label: "コピー", iconClass: MENU_ICON.copy, key: "Ctrl+C", action: () =>
-      this.dispatch("クリップボードへコピーできませんでした", () => this.copy(false)), sep: this.readOnly });
-    if (!this.readOnly) {
-      items.push({ label: "貼り付け", iconClass: MENU_ICON.paste, key: "Ctrl+V", action: () =>
-        this.dispatch("クリップボードから貼り付けできませんでした", () => this.paste()) });
-      items.push({ label: MENU_LABELS.delete, iconClass: MENU_ICON.delete, action: () => {
-        if (this.sel.hasSel()) this.dispatch("編集を反映できませんでした", () => this.deleteSel());
-      } });
-    }
-    items.push({
-      label: "すべて選択",
-      iconClass: MENU_ICON.selectAll,
-      key: "Ctrl+A",
-      action: () => this.dispatch("全選択できませんでした", () => this.selectAll()),
+    const [start, end] = this.sel.norm();
+    const generation = this.documentGeneration;
+    const revision = this.contentRevision;
+    showEditorContextMenu({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      pos,
+      readOnly: this.readOnly,
+      externalFilePath: this.externalFilePath,
+      registeredCommandPath: this.registeredCommandPath,
+      hasSelection: this.sel.hasSel(),
+      isMultiLineLinearSelection: !this.sel.blockBounds() && Boolean(selectedMultiLineRange(this.sel.anchor, this.sel.caret)),
+      hasDiagramSupport: Boolean(this.prepareDiagram),
+      registeredCommandPorts: this.registeredCommandPorts,
+      dispatch: (message, operation) => this.dispatch(message, operation),
+      revealInExplorer: this.revealInExplorer,
+      openInNewTab: this.openInNewTab,
+      openInNewWindow: this.openInNewWindow,
+      openAs: this.openAs,
+      openExternally: this.openExternally,
+      togglePreview: this.togglePreview,
+      undo: (redo) => this.doUndo(redo),
+      copy: (cut) => this.copy(cut),
+      paste: () => this.paste(),
+      deleteSelection: async () => { if (this.sel.hasSel()) await this.deleteSel(); },
+      selectAll: () => this.selectAll(),
+      insertText: (text) => this.insertText(text),
+      editLinePrefixes: (action) => this.mutation.editLinePrefixes(action),
+      editDiagramAt: (target) => this.editDiagramAt(target),
+      getSelectedText: async () => (this.sel.blockBounds()
+        ? (await this.blockText(generation, revision)) ?? ""
+        : this.lineCache.textInRange(start, end)),
+      getLinearSelectedText: () => this.lineCache.textInRange(start, end),
     });
-    let customStarted = false;
-    const addCustomItem = (item: MenuItem) => {
-      items.push(customStarted ? item : { ...item, sep: true });
-      customStarted = true;
-    };
-    if (!this.readOnly) {
-      if (!this.sel.blockBounds() && selectedMultiLineRange(this.sel.anchor, this.sel.caret)) {
-        addCustomItem({
-          label: "行頭の一括編集",
-          iconClass: MENU_ICON.more,
-          sub: [
-            {
-              label: "連番を追加 (1. )",
-              iconClass: MENU_ICON.more,
-              action: () => this.dispatch("行頭の連番を追加できませんでした", () => this.mutation.editLinePrefixes("number")),
-            },
-            {
-              label: "箇条書きを追加 (- )",
-              iconClass: MENU_ICON.more,
-              action: () => this.dispatch("行頭の箇条書きを追加できませんでした", () => this.mutation.editLinePrefixes("dash")),
-            },
-            {
-              label: "箇条書きを追加 (・)",
-              iconClass: MENU_ICON.more,
-              action: () => this.dispatch("行頭の箇条書きを追加できませんでした", () => this.mutation.editLinePrefixes("bullet")),
-            },
-            {
-              label: "先頭の連番・記号を削除",
-              iconClass: MENU_ICON.delete,
-              sep: true,
-              action: () => this.dispatch("行頭の連番・記号を削除できませんでした", () => this.mutation.editLinePrefixes("remove")),
-            },
-          ],
-        });
-      }
-      if (this.prepareDiagram && pos) addCustomItem({ label: "図を編集", iconClass: MENU_ICON.image, action: () => this.dispatch("図を編集できませんでした", () => this.editDiagramAt({ ...pos })) });
-      const addRegisteredString: MenuItem = {
-        label: "選択範囲を登録文字列に追加",
-        iconClass: MENU_ICON.registeredString,
-        action: () => this.dispatch("登録文字列に追加できませんでした", () => this.addSelectionAsRegisteredString()),
-      };
-      const registered = loadRegisteredStrings();
-      if (registered.length) {
-        addCustomItem({
-          label: "登録文字列",
-          iconClass: MENU_ICON.registeredString,
-          sub: [
-            ...registered.map((text) => ({
-              label: registeredStringLabel(text),
-              iconClass: MENU_ICON.registeredString,
-              action: () => this.dispatch("登録文字列を挿入できませんでした", () => this.insertText(text)),
-              trailing: [
-                {
-                  label: "⚙",
-                  title: "この登録文字列を編集",
-                  action: () => this.dispatch("登録文字列を編集できませんでした", () => this.editRegisteredString(text)),
-                },
-                {
-                  label: "×",
-                  title: "登録文字列を削除",
-                  action: () => this.dispatch("登録文字列を削除できませんでした", async () => {
-                    removeRegisteredString(text);
-                    await flushSettings();
-                  }),
-                },
-              ],
-            })),
-            ...(this.sel.hasSel() ? [{ ...addRegisteredString, sep: true }] : []),
-          ],
-        });
-      } else if (this.sel.hasSel()) {
-        addCustomItem(addRegisteredString);
-      }
-    }
-    if (this.registeredCommandPath || (this.sel.hasSel() && commandsForKind("string").some((c) => c.outputPreview))) {
-      const registeredCommandServices = {
-        ...this.registeredCommandPorts,
-        run: (title: string, operation: () => void | Promise<unknown>) => this.dispatch(title, operation),
-      };
-      if (this.registeredCommandPath) {
-        const hasFileCommands = commandsForKind("file").length > 0;
-        const fileMenu = createRegisteredCommandMenu({ path: this.registeredCommandPath, valueKind: "file" }, registeredCommandServices);
-        if (hasFileCommands) fileMenu.label = REGISTERED_COMMAND_LABELS.file;
-        if (!this.sel.hasSel() || hasFileCommands) addCustomItem(fileMenu);
-      }
-      if (this.sel.hasSel()) {
-        const [start, end] = this.sel.norm();
-        const stringMenu = createRegisteredCommandMenu({
-          path: this.registeredCommandPath ?? "",
-          value: async () => (this.sel.blockBounds()
-            ? (await this.blockText(this.documentGeneration, this.contentRevision)) ?? ""
-            : this.lineCache.textInRange(start, end)),
-          valueKind: "string",
-        }, registeredCommandServices);
-        if (commandsForKind("string").length) stringMenu.label = REGISTERED_COMMAND_LABELS.string;
-        addCustomItem(stringMenu);
-      }
-    }
-    items.push({
-      label: "プレビュー",
-      iconClass: MENU_ICON.text,
-      action: () => this.dispatch("プレビューを切り替えられませんでした", () => this.togglePreview()),
-      sep: true,
-    });
-    if (commandPath) {
-      items.push({
-        label: MENU_LABELS.external,
-        iconClass: MENU_ICON.external,
-        action: () => this.dispatch("Windowsアプリで開けませんでした", () => this.openExternally(commandPath)),
-        sep: true,
-      });
-    }
-    showMenu(e.clientX, e.clientY, items);
   }
 
   private onGutterContextMenu(e: MouseEvent) {
     this.onContextMenu(e, { line: this.lineFromGutterY(e.clientY), col: 0 });
-  }
-
-  private async addSelectionAsRegisteredString() {
-    const [start, end] = this.sel.norm();
-    const selected = await this.lineCache.textInRange(start, end);
-    await promptAndSaveRegisteredString(
-      this.registeredCommandPorts.promptFields,
-      undefined,
-      selected,
-    );
-  }
-
-  private async editRegisteredString(previous: string) {
-    await promptAndSaveRegisteredString(this.registeredCommandPorts.promptFields, previous);
   }
 
   // ---- ガター(行番号) ----

@@ -1,7 +1,14 @@
+use crate::archive_ops::{ArchiveCommandOutcome, ArchiveSession};
 use crate::buffer::TextBuffer;
+use crate::document_source::{is_pdf_classified_path, Target};
+use crate::document_types::OpenAs;
+use crate::filename::next_available_path;
+use crate::preview_cache::{self, PreviewCache};
 use std::collections::HashSet;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+
+pub(crate) const FILE_ASSET_MAX_BYTES: u64 = crate::ziptext::MAX_ENTRY as u64;
 
 const MARKDOWN_IMAGE_DIRECTORY: &str = "image_markdown";
 pub(crate) const PASTED_IMAGE_STEM: &str = "pasted-image";
@@ -386,7 +393,7 @@ fn valid_image_path_part(value: &str) -> bool {
     !value.is_empty() && value != "." && value != ".."
 }
 
-fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
     }
@@ -438,6 +445,725 @@ pub(crate) fn remove_empty_dir(dir: &Path) -> io::Result<()> {
         let _ = std::fs::remove_dir(dir);
     }
     Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct DiagramAssets {
+    pending: HashSet<String>,
+}
+
+pub(crate) struct AssetStorage<'a> {
+    pub(crate) target: &'a mut Target,
+    pub(crate) open_as: Option<OpenAs>,
+    pub(crate) archives: &'a mut ArchiveSession,
+}
+
+fn is_unc_path(path: &Path) -> bool {
+    if path
+        .to_str()
+        .is_some_and(|text| text.starts_with(r"\\") || text.starts_with("//"))
+    {
+        return true;
+    }
+    matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(
+                prefix.kind(),
+                std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
+            )
+    )
+}
+
+fn safe_relative_asset_path(src: &str) -> Option<PathBuf> {
+    if src.is_empty() {
+        return None;
+    }
+    let normalized = src.replace('/', std::path::MAIN_SEPARATOR_STR);
+    let candidate = Path::new(&normalized);
+    if candidate.is_absolute() || is_unc_path(candidate) {
+        return None;
+    }
+    let mut relative = PathBuf::new();
+    let mut has_normal = false;
+    for component in candidate.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                relative.push(part);
+                has_normal = true;
+            }
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::ParentDir => return None,
+        }
+    }
+    has_normal.then_some(relative)
+}
+
+fn read_file_bytes_limit(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "画像サイズが大きすぎます",
+        ));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::take(file, max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "画像サイズが大きすぎます",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn read_utf8_file_limit(path: &Path, max_bytes: u64) -> io::Result<String> {
+    let bytes = read_file_bytes_limit(path, max_bytes)?;
+    String::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "UTF-8ではありません"))
+}
+
+pub(crate) fn read_file_asset_with_cache(
+    target: &Target,
+    open_as: Option<OpenAs>,
+    path: &Path,
+    cache: Option<&PreviewCache>,
+) -> io::Result<Vec<u8>> {
+    let Target::File {
+        path: current,
+        source_file,
+        ..
+    } = target
+    else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "通常ファイルを開いていません",
+        ));
+    };
+    if current != path {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "表示中のファイルと一致しません",
+        ));
+    }
+    let path_open_as = (target.display_path() == Some(path))
+        .then_some(open_as)
+        .flatten();
+    let cache_allowed = cache.is_some() && !is_pdf_classified_path(path, path_open_as);
+    let cache_key = cache_allowed.then(|| preview_cache::file_key(path));
+    let fingerprint = cache_allowed
+        .then(|| preview_cache::fingerprint(path))
+        .flatten();
+    if let Some(bytes) =
+        preview_cache::load_cached(cache, cache_key.as_deref(), fingerprint.as_deref())
+    {
+        return Ok(bytes);
+    }
+    let mut file = match source_file {
+        Some(source_file) => source_file.try_clone()?,
+        None => std::fs::File::open(path)?,
+    };
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.take(FILE_ASSET_MAX_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > FILE_ASSET_MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "画像サイズが大きすぎます",
+        ));
+    }
+    preview_cache::save_cached(cache, cache_key.as_deref(), fingerprint.as_deref(), &bytes);
+    Ok(bytes)
+}
+
+pub(crate) fn check_diagram_source(
+    display_path: Option<&Path>,
+    viewer_source: Option<(PathBuf, String)>,
+    path: &Path,
+    archive_entry: Option<&str>,
+) -> io::Result<()> {
+    if display_path != Some(path)
+        || viewer_source.map(|(_, entry)| entry) != archive_entry.map(str::to_string)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "編集対象の文書が変わりました",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_diagram_asset(
+    memo_path: Option<&Path>,
+    buf: &TextBuffer,
+    requested: &Path,
+) -> io::Result<Vec<u8>> {
+    if is_unc_path(requested) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "文書の画像資産以外は読み込めません",
+        ));
+    }
+    if !requested
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(crate::protocol::is_image_extension)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "画像以外は読み込めません",
+        ));
+    }
+    let memo = memo_path
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書の保存先がありません"))?;
+    let parent = memo
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書の保存先が不正です"))?;
+    let asset_dir = markdown_asset_dir(memo)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "画像フォルダがありません"))?;
+    let canonical_parent = std::fs::canonicalize(parent)?;
+    let mut path = requested.to_path_buf();
+    if !path.exists() && requested.starts_with(parent.join("image_markdown")) {
+        if let Some(name) = requested.file_name() {
+            path = asset_dir.join(name);
+        }
+    }
+    let canonical = std::fs::canonicalize(&path)?;
+    let owns = std::fs::canonicalize(&asset_dir)
+        .ok()
+        .is_some_and(|dir| canonical.starts_with(dir));
+    let in_parent = canonical.starts_with(&canonical_parent);
+    if !owns && !in_parent {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "文書の画像資産以外は読み込めません",
+        ));
+    }
+    let referenced = !buf.is_huge()
+        && in_parent
+        && image_sources(buf).iter().any(|src| {
+            let Some(relative) = safe_relative_asset_path(src) else {
+                return false;
+            };
+            let candidate = parent.join(relative);
+            let Ok(canonical_candidate) = std::fs::canonicalize(&candidate) else {
+                return false;
+            };
+            if !canonical_candidate.starts_with(&canonical_parent) {
+                return false;
+            }
+            if canonical_candidate == canonical {
+                return true;
+            }
+            if canonical_candidate
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(generated_diagram_name)
+            {
+                if let Ok(svg) = read_utf8_file_limit(&canonical_candidate, FILE_ASSET_MAX_BYTES) {
+                    if let Ok(Some(backgrounds)) = diagram_backgrounds(&svg) {
+                        return backgrounds.iter().any(|name| {
+                            canonical_candidate
+                                .parent()
+                                .and_then(|dir| std::fs::canonicalize(dir.join(name)).ok())
+                                .is_some_and(|background| {
+                                    background.starts_with(&canonical_parent)
+                                        && background == canonical
+                                })
+                        });
+                    }
+                }
+            }
+            false
+        });
+    let current_svg_background = !buf.is_huge()
+        && in_parent
+        && memo
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(generated_diagram_name)
+        && diagram_backgrounds(
+            &(0..buf.line_count())
+                .map(|line| buf.line(line).into_owned())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .ok()
+        .flatten()
+        .is_some_and(|backgrounds| {
+            backgrounds.iter().any(|name| {
+                parent.join(name).canonicalize().is_ok_and(|background| {
+                    background.starts_with(&canonical_parent) && background == canonical
+                })
+            })
+        });
+    if !owns && !referenced && !current_svg_background {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "文書の画像資産以外は読み込めません",
+        ));
+    }
+    read_file_bytes_limit(&canonical, FILE_ASSET_MAX_BYTES)
+}
+
+fn save_archive_image_with_stem(
+    storage: &mut AssetStorage<'_>,
+    archive: &Path,
+    memo_entry: &str,
+    bytes: &[u8],
+    extension: &str,
+    stem: &str,
+) -> io::Result<String> {
+    let existing = storage.archives.list_entries_pruning(archive)?;
+    let memo_name = archive_entry_stem(memo_entry).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "メモの画像フォルダ名を作れません",
+        )
+    })?;
+    let parent = archive_entry_parent(memo_entry);
+    let relative_image_dir = markdown_image_relative_dir(memo_name);
+    let relative_dir = archive_join(parent, &relative_image_dir);
+    let image_name = if stem == PASTED_IMAGE_STEM {
+        next_archive_image_name(&existing, &relative_dir, extension)?
+    } else if stem == "diagram" {
+        let relative_dir = relative_dir.replace('\\', "/");
+        let prefix = format!("{relative_dir}/");
+        let names = existing.iter().filter_map(|entry| {
+            let entry = entry.replace('\\', "/");
+            if !entry.starts_with(&prefix) {
+                return None;
+            }
+            if entry.rsplit_once('/')?.0 != relative_dir {
+                return None;
+            }
+            let name = entry.rsplit('/').next()?;
+            let (stem, ext) = name.rsplit_once('.')?;
+            ext.eq_ignore_ascii_case(extension)
+                .then(|| stem.to_owned())
+        });
+        format!("{}.{}", next_diagram_image_name(names), extension)
+    } else {
+        format!("{stem}.{extension}")
+    };
+    let relative_src = markdown_image_relative_path(memo_name, &image_name);
+    let entry = archive_join(parent, &relative_src);
+    if !valid_archive_entry_path(&entry) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "アーカイブ内パスが不正です",
+        ));
+    }
+    let archive_open_as = (storage.target.display_path() == Some(archive))
+        .then_some(storage.open_as)
+        .flatten();
+    let archive_result =
+        storage
+            .archives
+            .update_entry(storage.target, archive, &entry, bytes, archive_open_as)?;
+    if let ArchiveCommandOutcome::ReopenFailed(error) = archive_result {
+        return Err(error);
+    }
+    Ok(relative_src)
+}
+
+pub(crate) fn save_pasted_image(
+    view_only: bool,
+    mut storage: AssetStorage<'_>,
+    bytes: &[u8],
+    mime_type: &str,
+) -> io::Result<String> {
+    if view_only {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "閲覧専用の文書には画像を貼り付けられません",
+        ));
+    }
+    if bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "画像データが空です",
+        ));
+    }
+    if bytes.len() as u64 > FILE_ASSET_MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "画像サイズが大きすぎます",
+        ));
+    }
+    let extension = crate::protocol::image_extension_for_mime(mime_type)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "対応していない画像形式です"))?;
+    if let Target::Archive {
+        path,
+        editable_entry: Some(entry),
+        ..
+    } = storage.target
+    {
+        let archive = path.clone();
+        let memo_entry = entry.clone();
+        let archive_open_as = (storage.target.display_path() == Some(archive.as_path()))
+            .then_some(storage.open_as)
+            .flatten();
+        if storage.archives.supports_path(&archive, archive_open_as) {
+            return save_archive_image_with_stem(
+                &mut storage,
+                &archive,
+                &memo_entry,
+                bytes,
+                extension,
+                PASTED_IMAGE_STEM,
+            );
+        }
+    }
+    let memo = match storage.target {
+        Target::File { path, .. } => path.as_path(),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "先にメモを保存してください",
+            ))
+        }
+    };
+    let memo_name = memo
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "メモの画像フォルダ名を作れません",
+            )
+        })?;
+    let image_dir = markdown_asset_dir(memo).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "メモの画像フォルダ名を作れません",
+        )
+    })?;
+    std::fs::create_dir_all(&image_dir)?;
+    let path = next_available_path(&image_dir, PASTED_IMAGE_STEM, extension)?;
+    std::fs::write(&path, bytes)?;
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "画像ファイル名を作れません",
+            )
+        })?;
+    Ok(markdown_image_relative_path(memo_name, name))
+}
+
+impl DiagramAssets {
+    pub(crate) fn save_diagram_image(
+        &mut self,
+        view_only: bool,
+        mut storage: AssetStorage<'_>,
+        bytes: &[u8],
+        mime_type: &str,
+        shared: bool,
+    ) -> io::Result<String> {
+        if view_only {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "閲覧専用の文書は編集できません",
+            ));
+        }
+        if bytes.is_empty() || bytes.len() as u64 > FILE_ASSET_MAX_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "画像サイズが不正です",
+            ));
+        }
+        let extension = crate::protocol::image_extension_for_mime(mime_type).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "対応していない画像形式です")
+        })?;
+        let src = if let Target::Archive {
+            path,
+            editable_entry: Some(entry),
+            ..
+        } = storage.target
+        {
+            let archive = path.clone();
+            let entry = entry.clone();
+            let password = storage.archives.password(&archive).to_string();
+            let memo_name = archive_entry_stem(&entry)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書名が不正です"))?;
+            let directory = archive_join(
+                archive_entry_parent(&entry),
+                &markdown_image_relative_dir(memo_name),
+            );
+            if shared {
+                let entries = storage.archives.port().list(&archive, &password)?;
+                for candidate in entries {
+                    if !candidate.starts_with(&(directory.clone() + "/"))
+                        || archive_entry_parent(&candidate) != directory
+                        || !candidate.ends_with(&format!(".{extension}"))
+                    {
+                        continue;
+                    }
+                    if storage
+                        .archives
+                        .port()
+                        .extract(&archive, &candidate, &password)?
+                        == bytes
+                    {
+                        let name = candidate.rsplit('/').next().unwrap_or_default();
+                        let src = markdown_image_relative_path(memo_name, name);
+                        self.pending.insert(src.clone());
+                        return Ok(src);
+                    }
+                }
+            }
+            save_archive_image_with_stem(
+                &mut storage,
+                &archive,
+                &entry,
+                bytes,
+                extension,
+                if shared { PASTED_IMAGE_STEM } else { "diagram" },
+            )?
+        } else {
+            let memo = match storage.target {
+                Target::File { path, .. } => path.as_path(),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "先に文書を保存してください",
+                    ))
+                }
+            };
+            let memo_name = memo
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書名が不正です"))?;
+            let directory = markdown_asset_dir(memo).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "画像フォルダが不正です")
+            })?;
+            std::fs::create_dir_all(&directory)?;
+            if shared {
+                for candidate in std::fs::read_dir(&directory)? {
+                    let candidate = candidate?;
+                    if candidate.file_type()?.is_file()
+                        && candidate.path().extension().and_then(|e| e.to_str()) == Some(extension)
+                        && candidate.metadata()?.len() == bytes.len() as u64
+                        && std::fs::read(candidate.path())? == bytes
+                    {
+                        let src = markdown_image_relative_path(
+                            memo_name,
+                            &candidate.file_name().to_string_lossy(),
+                        );
+                        self.pending.insert(src.clone());
+                        return Ok(src);
+                    }
+                }
+            }
+            let path = if shared {
+                next_available_path(&directory, PASTED_IMAGE_STEM, extension)?
+            } else {
+                loop {
+                    let names = std::fs::read_dir(&directory)?
+                        .map(|entry| {
+                            let path = entry?.path();
+                            Ok(path
+                                .extension()
+                                .and_then(|value| value.to_str())
+                                .filter(|value| value.eq_ignore_ascii_case(extension))
+                                .and_then(|_| {
+                                    path.file_stem()
+                                        .and_then(|value| value.to_str())
+                                        .map(str::to_owned)
+                                }))
+                        })
+                        .collect::<io::Result<Vec<_>>>()?
+                        .into_iter()
+                        .flatten();
+                    let path = directory
+                        .join(format!("{}.{}", next_diagram_image_name(names), extension));
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                    {
+                        Ok(mut file) => {
+                            if let Err(error) = file.write_all(bytes) {
+                                drop(file);
+                                let _ = std::fs::remove_file(&path);
+                                return Err(error);
+                            }
+                            break path;
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+            };
+            if shared {
+                std::fs::write(&path, bytes)?;
+            }
+            markdown_image_relative_path(memo_name, &path.file_name().unwrap().to_string_lossy())
+        };
+        self.pending.insert(src.clone());
+        Ok(src)
+    }
+
+    pub(crate) fn clear_pending(&mut self) {
+        self.pending.clear();
+    }
+
+    fn collect_referenced(
+        &self,
+        buf: &TextBuffer,
+        undo_refs: HashSet<String>,
+        replace_refs: Option<&HashSet<String>>,
+    ) -> HashSet<String> {
+        let mut referenced = referenced_image_files(buf);
+        referenced.extend(undo_refs);
+        if let Some(replace_refs) = replace_refs {
+            referenced.extend(replace_refs.iter().cloned());
+        }
+        referenced.extend(self.pending.iter().cloned());
+        referenced
+    }
+
+    pub(crate) fn cleanup_unused_images(
+        &self,
+        view_only: bool,
+        buf: &TextBuffer,
+        undo_refs: HashSet<String>,
+        replace_refs: Option<&HashSet<String>>,
+        mut storage: AssetStorage<'_>,
+    ) -> io::Result<()> {
+        if view_only {
+            return Ok(());
+        }
+        if let Target::Archive {
+            path,
+            editable_entry: Some(entry),
+            ..
+        } = storage.target
+        {
+            let archive = path.clone();
+            let memo_entry = entry.clone();
+            let archive_open_as = (storage.target.display_path() == Some(archive.as_path()))
+                .then_some(storage.open_as)
+                .flatten();
+            if storage.archives.supports_path(&archive, archive_open_as) {
+                return self.cleanup_archive_images(
+                    &mut storage,
+                    &archive,
+                    &memo_entry,
+                    buf,
+                    undo_refs,
+                    replace_refs,
+                );
+            }
+        }
+        if buf.is_huge() {
+            return Ok(());
+        }
+        let Target::File { path: memo, .. } = storage.target else {
+            return Ok(());
+        };
+        let Some(parent) = memo.parent() else {
+            return Ok(());
+        };
+        let Some(image_dir) = markdown_asset_dir(memo) else {
+            return Ok(());
+        };
+        let Ok(image_dir_meta) = std::fs::symlink_metadata(&image_dir) else {
+            return Ok(());
+        };
+        if !image_dir_meta.is_dir() || is_symlink_or_reparse_point(&image_dir_meta) {
+            return Ok(());
+        }
+        let Some(memo_name) = memo.file_stem().and_then(|value| value.to_str()) else {
+            return Ok(());
+        };
+        let mut referenced = self.collect_referenced(buf, undo_refs, replace_refs);
+        expand_diagram_references(
+            &mut referenced,
+            &markdown_image_relative_dir(memo_name),
+            |reference| {
+                let path = parent.join(reference.replace('/', std::path::MAIN_SEPARATOR_STR));
+                let file = std::fs::File::open(path)?;
+                if file.metadata()?.len() > FILE_ASSET_MAX_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::FileTooLarge,
+                        "図が大きすぎます",
+                    ));
+                }
+                let mut bytes = Vec::new();
+                file.take(FILE_ASSET_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+                Ok(bytes)
+            },
+        )?;
+        cleanup_image_dir(
+            &image_dir,
+            &markdown_image_relative_dir(memo_name),
+            &referenced,
+        )?;
+        if let Some(image_root) = image_dir.parent() {
+            remove_empty_dir(image_root)?;
+        }
+        Ok(())
+    }
+
+    fn cleanup_archive_images(
+        &self,
+        storage: &mut AssetStorage<'_>,
+        archive: &Path,
+        memo_entry: &str,
+        buf: &TextBuffer,
+        undo_refs: HashSet<String>,
+        replace_refs: Option<&HashSet<String>>,
+    ) -> io::Result<()> {
+        let entries = storage.archives.list_entries_pruning(archive)?;
+        let memo_name = archive_entry_stem(memo_entry).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "メモの画像フォルダ名を作れません",
+            )
+        })?;
+        let parent = archive_entry_parent(memo_entry);
+        let relative_image_dir = markdown_image_relative_dir(memo_name);
+        let relative_prefix = archive_join(parent, &relative_image_dir);
+        let mut referenced = self.collect_referenced(buf, undo_refs, replace_refs);
+        let password = storage.archives.password(archive).to_string();
+        expand_diagram_references(&mut referenced, &relative_image_dir, |reference| {
+            let entry = archive_join(parent, reference);
+            if !entries.contains(&entry) {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "画像がありません"));
+            }
+            storage.archives.port().extract(archive, &entry, &password)
+        })?;
+        let stale: Vec<String> = entries
+            .into_iter()
+            .filter(|entry| {
+                let normalized = entry.replace('\\', "/");
+                let Some(name) = normalized.strip_prefix(&(relative_prefix.clone() + "/")) else {
+                    return false;
+                };
+                !name.contains('/')
+                    && !referenced.contains(&markdown_image_relative_path(memo_name, name))
+            })
+            .collect();
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let archive_result = storage
+            .archives
+            .delete_entries(storage.target, archive, &stale)?;
+        if let ArchiveCommandOutcome::ReopenFailed(error) = archive_result {
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -574,5 +1300,33 @@ mod tests {
         let buf = TextBuffer::from_text("<img alt=\"a > b\nc\"\nsrc=\"image_markdown/memo/diagram-456.svg\">");
         assert!(image_references_in_lines(&buf, 0, 0).contains("image_markdown/memo/diagram-456.svg"));
         assert!(image_references_in_lines(&buf, 2, 2).contains("image_markdown/memo/diagram-456.svg"));
+    }
+
+    // Feature: check_diagram_source の編集対象検証
+    // Scenario: 文書パスまたはアーカイブ内エントリ名の不一致を拒否する
+    // Given: 現在の display_path と viewer_source
+    // When: 一致・パス不一致・エントリ名不一致で check_diagram_source を呼ぶ
+    // Then: 一致時のみ Ok(())、不一致時は PermissionDenied を返す
+    #[test]
+    fn check_diagram_source_rejects_mismatched_path_or_entry() {
+        let p = Path::new("C:\\work\\memo.md");
+        assert!(check_diagram_source(Some(p), None, p, None).is_ok());
+        assert_eq!(
+            check_diagram_source(Some(p), None, Path::new("C:\\work\\other.md"), None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            check_diagram_source(
+                Some(p),
+                Some((p.to_path_buf(), "a.md".to_string())),
+                p,
+                Some("b.md")
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 }

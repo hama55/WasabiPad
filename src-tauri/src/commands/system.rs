@@ -54,7 +54,14 @@ fn explorer_args(path: &str, is_dir: bool) -> Result<Vec<String>, String> {
     Ok(vec![format!("/select,{path}")])
 }
 
-pub(crate) fn reveal_in_explorer(path: String, is_dir: bool) -> Result<(), String> {
+// サイドバーの「エクスプローラで開く」用。状態を持たないので Doc へは委譲しない。
+#[tauri::command]
+pub(crate) fn reveal_in_explorer(
+    path: String,
+    is_dir: bool,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    crate::access::require_main_window(&window)?;
     let args = explorer_args(&path, is_dir)?;
     #[cfg(windows)]
     let program = crate::external_preview_runner::system_root_executable("explorer.exe");
@@ -67,7 +74,12 @@ pub(crate) fn reveal_in_explorer(path: String, is_dir: bool) -> Result<(), Strin
     Ok(())
 }
 
-pub(crate) fn open_in_other_app(path: String) -> Result<(), String> {
+#[tauri::command]
+pub(crate) fn open_in_other_app(
+    path: String,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    crate::access::require_main_window(&window)?;
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -136,10 +148,22 @@ fn prepare_browser_launch(
     }
 }
 
+#[tauri::command]
 pub(crate) fn open_in_default_browser(
     path: String,
     effective_extension: Option<String>,
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
+    crate::access::require_viewer_or_main(&window)?;
+    let authorized = crate::access::resolve_authorized_source_path(
+        &app,
+        window.label(),
+        &path,
+        false,
+        "既定のブラウザで開く権限がありません",
+    )?;
+    let path = crate::access::strip_windows_verbatim_prefix(&authorized);
     #[cfg(target_os = "windows")]
     {
         let target = PathBuf::from(path);
@@ -305,7 +329,12 @@ fn shell_execute_open(target: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn open_external_url(url: String) -> Result<(), String> {
+#[tauri::command]
+pub(crate) fn open_external_url(
+    url: String,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    crate::access::require_viewer_or_main(&window)?;
     open_external_url_with(url, |trimmed| {
         #[cfg(target_os = "windows")]
         {
@@ -734,7 +763,12 @@ fn prepare_external_command(request: &ExternalCommandRequest) -> Result<Prepared
     Ok(PreparedExternalCommand::ShellCommandLine(trimmed.to_string()))
 }
 
-pub(crate) fn run_external_command(request: ExternalCommandRequest) -> Result<(), String> {
+#[tauri::command]
+pub(crate) fn run_external_command(
+    request: ExternalCommandRequest,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    crate::access::require_main_window(&window)?;
     #[cfg(target_os = "windows")]
     {
         let settings = wasabipad_core::load_settings().map_err(|error| error.to_string())?;
@@ -852,7 +886,8 @@ mod tests {
     #[test]
     fn rejects_non_web_urls_before_opening_browser() {
         assert_eq!(
-            super::open_external_url("mailto:user@example.com".to_string()).unwrap_err(),
+            super::open_external_url_with("mailto:user@example.com".to_string(), |_| Ok(()))
+                .unwrap_err(),
             "HTTPまたはHTTPSのURLではありません",
         );
     }
@@ -1108,32 +1143,83 @@ mod tests {
     }
 }
 
-pub(crate) fn load_bookmarks() -> Result<Vec<BookmarkNode>, String> {
+#[tauri::command]
+pub(crate) fn load_bookmarks(window: tauri::WebviewWindow) -> Result<Vec<BookmarkNode>, String> {
+    crate::access::require_main_window(&window)?;
     wasabipad_core::load_bookmarks().map_err(|error| error.to_string())
 }
 
-pub(crate) fn save_bookmarks(nodes: Vec<BookmarkNode>) -> Result<(), String> {
+#[tauri::command]
+pub(crate) fn save_bookmarks(
+    nodes: Vec<BookmarkNode>,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    crate::access::require_main_window(&window)?;
     wasabipad_core::save_bookmarks(&nodes).map_err(|e| e.to_string())
 }
 
-pub(crate) fn load_settings() -> Result<String, String> {
+// 設定値はJSONとして扱い、キー単位で更新して別プロセスの変更を巻き戻さない。
+#[tauri::command]
+pub(crate) fn load_settings(window: tauri::WebviewWindow) -> Result<String, String> {
+    crate::access::require_viewer_or_main(&window)?;
     wasabipad_core::load_settings().map_err(|error| error.to_string())
 }
 
-pub(crate) fn update_setting(key: String, value_json: String) -> Result<(), String> {
+#[tauri::command]
+pub(crate) fn update_setting(
+    key: String,
+    value_json: String,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    crate::access::require_setting_update_allowed(&window, &key)?;
     wasabipad_core::update_setting(&key, &value_json).map_err(|e| e.to_string())
 }
 
-pub(crate) fn path_is_directory(path: String) -> bool {
+#[tauri::command]
+pub(crate) fn path_is_directory(path: String, window: tauri::WebviewWindow) -> bool {
+    if crate::access::require_main_window(&window).is_err() {
+        return false;
+    }
     PathBuf::from(path).is_dir()
 }
 
+#[tauri::command]
 pub(crate) fn next_memo_path(
     directory: String,
     stem: String,
     extension: String,
+    window: tauri::WebviewWindow,
 ) -> Result<String, String> {
+    crate::access::require_main_window(&window)?;
     wasabipad_core::next_available_path(&PathBuf::from(directory), &stem, &extension)
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn launch_new_instance(
+    request: crate::instance::WindowRequest,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    crate::access::require_main_window(&window)?;
+    crate::instance::launch_new_instance(request)
+}
+
+#[tauri::command]
+pub(crate) fn initial_window_request(
+    window: tauri::WebviewWindow,
+) -> Result<crate::instance::WindowRequest, String> {
+    crate::access::require_main_window(&window)?;
+    crate::instance::initial_window_request()
+}
+
+#[tauri::command]
+pub(crate) fn take_pending_window_requests(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::instance::InstanceServer>,
+) -> Vec<crate::instance::WindowRequest> {
+    if crate::access::require_main_window(&window).is_err() {
+        return Vec::new();
+    }
+    crate::instance::take_pending_window_requests(&state)
 }
