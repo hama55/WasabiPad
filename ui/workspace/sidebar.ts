@@ -18,7 +18,7 @@ import {
 } from "../shared/path";
 import { pathSegments, type BreadcrumbSegment } from "../shared/addressbar";
 import type { FileTreeDropRequest, FileTreeDropResult } from "./file-tree-drop";
-import { clampSearchOptions } from "../shared/workspace-search-options";
+import { clampSearchOptions, type SearchHighlightQuery } from "../shared/workspace-search-options";
 import {
   DEFAULT_TREE_SORT,
   nextTreeSort,
@@ -170,11 +170,18 @@ export class Sidebar {
       onCancel: ports.onCancel,
       onCancelError: ports.onCancelError,
       onError: ports.onError,
-      onOpen: ports.onOpen,
+      onOpen: (result, newTab, query) => {
+        if (newTab) return ports.onOpen(result, newTab, query);
+        return this.openSearchResult(result, query, ports.onOpen);
+      },
       onReplace: ports.onReplace,
       onClear: ports.onClear,
       onClose: (hadFocus) => {
         if (hadFocus) this.focusTree();
+      },
+      onFocusResults: () => {
+        this.focusTree();
+        this.tree.querySelector<HTMLElement>(".ws-match.sel")?.scrollIntoView?.({ block: "nearest" });
       },
       onOptionsChange: (options) => {
         this.defaultSearchOptions = clampSearchOptions(options);
@@ -1113,6 +1120,24 @@ export class Sidebar {
       });
   }
 
+  private async openSearchResult(
+    result: WorkspaceSearchResult,
+    query: SearchHighlightQuery,
+    openResult: WorkspaceSearchPorts["onOpen"],
+  ): Promise<void | boolean> {
+    const request = ++this.openRequest;
+    this.keyboardFocusRequests.add(request);
+    this.keyboardFocusLock = true;
+    this.focusTree();
+    try {
+      return await openResult(result, false, query);
+    } finally {
+      if (this.keyboardFocusLock) this.focusTree();
+      this.keyboardFocusRequests.delete(request);
+      if (!this.keyboardFocusRequests.size) this.keyboardFocusLock = false;
+    }
+  }
+
   private onTreeKeyDown(event: KeyboardEvent) {
     if (isUndoShortcut(event) && this.dragDrop.hasActiveOrUndoableDrop()) {
       event.preventDefault();
@@ -1141,7 +1166,13 @@ export class Sidebar {
       this.selectAllVisible();
       return;
     }
-    if (this.panel.showing || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    if (this.panel.showing) {
+      if (this.panel.moveSelection(event.key === "ArrowUp" ? -1 : 1)) {
+        event.preventDefault();
+      }
+      return;
+    }
     // folderTree() と同じ表示行を使う。折りたたみ済みフォルダの子行はここに入らない。
     const visible = this.visible();
     if (!visible.length) return;

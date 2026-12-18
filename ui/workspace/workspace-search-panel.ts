@@ -53,6 +53,7 @@ export interface WorkspaceSearchPorts {
   onOptionsChange: (options: WorkspaceSearchOptions) => void;
   onClear?: () => void;
   onClose?: (hadFocus: boolean) => void;
+  onFocusResults?: () => void;
   getModified?: (relPath: string) => number | null | undefined;
   // 出すべき中身が変わった → 器の描き替えを頼む
   onViewChange: () => void;
@@ -109,6 +110,7 @@ export class WorkspaceSearchPanel {
   private running: Promise<WorkspaceSearchOutcome> | null = null; // 走行中の検索
   private runningSearchId: number | null = null;
   private openRequest = 0;
+  private pendingOpenPrevious: string | null | undefined = undefined;
   private replacementInProgress = false;
   private replaceVisible = false;
   private ports: WorkspaceSearchPorts;
@@ -155,9 +157,15 @@ export class WorkspaceSearchPanel {
     addSearchInputActions(this.replaceInput, error => this.reportUiError(error));
     this.searchInput.addEventListener("input", () => this.queueSearch());
     this.searchInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.isComposing) {
+      if (event.isComposing) return;
+      if (event.key === "Enter") {
         event.preventDefault();
         this.queueSearch(0);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        if (this.moveSelection(event.key === "ArrowUp" ? -1 : 1)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       }
     });
     this.bar.addEventListener("keydown", (event) => {
@@ -189,6 +197,7 @@ export class WorkspaceSearchPanel {
       return;
     }
     this.openRequest++;
+    this.pendingOpenPrevious = undefined;
     const wasHidden = this.folderRoot === null;
     if (this.folderRoot && this.state.outcome === "searching") this.stop();
     else {
@@ -238,6 +247,7 @@ export class WorkspaceSearchPanel {
     const hadFocus = this.bar.contains(document.activeElement);
     const hadResults = this.state.outcome !== null;
     this.openRequest++;
+    this.pendingOpenPrevious = undefined;
     this.searchGen++;
     window.clearTimeout(this.searchTimer);
     if (this.running) this.cancelRunningSearch();
@@ -263,6 +273,7 @@ export class WorkspaceSearchPanel {
 
   resetViewState(options = this.options) {
     this.openRequest++;
+    this.pendingOpenPrevious = undefined;
     if (this.folderRoot && this.state.outcome === "searching") this.stop();
     else {
       this.searchGen++;
@@ -303,6 +314,7 @@ export class WorkspaceSearchPanel {
   restoreViewState(snapshot: WorkspaceSearchViewState) {
     if (!this.folderRoot) return;
     this.openRequest++;
+    this.pendingOpenPrevious = undefined;
     this.searchGen++;
     window.clearTimeout(this.searchTimer);
     if (this.running) this.cancelRunningSearch();
@@ -618,6 +630,55 @@ export class WorkspaceSearchPanel {
   }
 
   // ---- 結果ツリー (ファイル見出し + その下に一致行) ----
+  moveSelection(direction: -1 | 1): boolean {
+    if (!this.showing) return false;
+    const matches = this.visibleMatches();
+    if (!matches.length) return false;
+    const current = this.state.selected === null
+      ? -1
+      : matches.findIndex((match) => searchResultKey(match) === this.state.selected);
+    const nextIndex = current < 0
+      ? (direction > 0 ? 0 : matches.length - 1)
+      : Math.max(0, Math.min(matches.length - 1, current + direction));
+    const nextMatch = matches[nextIndex];
+    const nextKey = searchResultKey(nextMatch);
+    if (nextKey !== this.state.selected) {
+      const previous = this.pendingOpenPrevious !== undefined ? this.pendingOpenPrevious : this.state.selected;
+      this.pendingOpenPrevious = previous;
+      this.state.selected = nextKey;
+      this.ports.onViewChange();
+      this.invokeOpen(nextMatch, false, previous);
+    }
+    this.ports.onFocusResults?.();
+    return true;
+  }
+
+  private currentGroups(): ResultGroup[] {
+    if (this.state.outcome === "searching" || this.state.outcome === "stopped") {
+      return this.state.partial.length ? this.groupedResults("partial", this.state.partial) : [];
+    }
+    if (!this.state.outcome || this.state.outcome.pattern_error) return [];
+    return this.groupedResults("outcome", this.state.outcome.results);
+  }
+
+  private visibleMatches(): WorkspaceSearchResult[] {
+    const groups = this.currentGroups();
+    if (!groups.length) return [];
+    const matches: WorkspaceSearchResult[] = [];
+    let rendered = 0;
+    for (const group of groups) {
+      if (rendered >= MAX_RENDERED_ROWS) break;
+      rendered++;
+      if (this.isCollapsed(group.relPath)) continue;
+      for (const match of group.matches) {
+        if (rendered >= MAX_RENDERED_ROWS) return matches;
+        matches.push(match);
+        rendered++;
+      }
+    }
+    return matches;
+  }
+
   renderTree(): DocumentFragment {
     return this.state.outcome === "searching" || this.state.outcome === "stopped" ? this.searchingTree() : this.resultTree();
   }
@@ -816,6 +877,7 @@ export class WorkspaceSearchPanel {
       if (this.state.collapsed.has(group.relPath)) this.state.collapsed.delete(group.relPath);
       else this.state.collapsed.add(group.relPath);
       this.ports.onViewChange();
+      this.ports.onFocusResults?.();
     });
     this.bindOpen(div, () => entry.firstMatch);
     this.groupRowCache.set(group.relPath, entry);
@@ -877,24 +939,44 @@ export class WorkspaceSearchPanel {
     }
   }
 
-  private invokeOpen(match: WorkspaceSearchResult, newTab: boolean) {
+  private invokeOpen(match: WorkspaceSearchResult, newTab: boolean, optimisticPrevious?: string | null) {
     const request = ++this.openRequest;
     const key = searchResultKey(match);
+    const optimistic = optimisticPrevious !== undefined;
+    if (!optimistic) this.pendingOpenPrevious = undefined;
     const query: SearchHighlightQuery = {
       pat: this.state.pattern,
       matchCase: this.options.match_case,
       useRegex: this.options.use_regex,
       wholeWord: this.options.whole_word,
     };
+    const rollbackSelection = () => {
+      if (!optimistic || request !== this.openRequest) return;
+      this.pendingOpenPrevious = undefined;
+      if (this.state.selected !== key) return;
+      this.state.selected = optimisticPrevious;
+      this.ports.onViewChange();
+    };
     try {
       void Promise.resolve(this.ports.onOpen(match, newTab, query))
         .then((opened) => {
-          if (opened === false || request !== this.openRequest) return;
-          this.state.selected = key;
-          this.ports.onViewChange();
+          if (request === this.openRequest) this.pendingOpenPrevious = undefined;
+          if (opened === false) {
+            rollbackSelection();
+            return;
+          }
+          if (request !== this.openRequest) return;
+          if (this.state.selected !== key) {
+            this.state.selected = key;
+            this.ports.onViewChange();
+          }
         })
-        .catch((error) => this.reportUiError(error));
+        .catch((error) => {
+          rollbackSelection();
+          return this.reportUiError(error);
+        });
     } catch (error) {
+      rollbackSelection();
       void this.reportUiError(error);
     }
   }

@@ -38,7 +38,7 @@ export interface EditingSurfaceWiring {
 }
 
 export function createEditingSurfaceWiring(deps: EditingSurfaceWiringDeps): EditingSurfaceWiring {
-  let restoringEditorFont = true;
+  let restoringEditorFont = false;
   let previewingEditorFont = false;
 
   const confirmReloadDiscardingEdits = deps.confirmReloadDiscardingEdits ?? (() => confirmMessage(

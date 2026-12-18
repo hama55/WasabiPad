@@ -9,6 +9,7 @@ import type { FolderEntry, WorkspaceSearchResult } from "../api";
 interface MountOptions {
   onClearSelection?: () => boolean | Promise<boolean>;
   onSearch?: SidebarPorts["onSearch"];
+  onOpen?: SidebarPorts["onOpen"];
   onFileCommand?: SidebarPorts["onFileCommand"];
   onRenameEntry?: SidebarPorts["onRenameEntry"];
   onDropEntries?: SidebarPorts["onDropEntries"];
@@ -27,6 +28,7 @@ function mount({
     results: [], scanned_files: 0, skipped_files: 0, hit_file_limit: false, hit_result_limit: false,
     pattern_error: null, file_name_match_mode: "strict" as const,
   })),
+  onOpen = vi.fn(),
   onFileCommand,
   onRenameEntry,
   onDropEntries = vi.fn(async () => ({ undoable: true })),
@@ -60,7 +62,7 @@ function mount({
     onSearch,
     onCancel: vi.fn(),
     onError: vi.fn(async () => {}),
-    onOpen: vi.fn(),
+    onOpen,
     onReplace: vi.fn(),
     onDropEntries,
     onUndoLastDrop,
@@ -2575,6 +2577,132 @@ describe("Feature: Sidebar", () => {
       expect(matches[0].title).toBe("needle missing");
       expect(matches[1].title).toBe("needle here");
       expect(onFolderMetadata).toHaveBeenCalledWith(["missing.md", "sub/note.md"], false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Scenario: 検索結果一覧が表示された後にキーボード上下で結果一覧を移動でき、エディタへフォーカスを奪われない
+  // Given: 検索結果が3件表示されており、onOpen 内でエディタ入力要素へ focus() が呼ばれる
+  // When: 検索欄で ArrowDown を押し、続けてアクティブ要素（.fv-tree）上で ArrowDown・ArrowUp を押す
+  // Then: フォーカスは .fv-tree に維持され、検索結果一覧の選択が上下に移動して各結果が開かれる
+  it("Scenario: 検索結果表示後に上下キーで結果一覧を移動できエディタへフォーカスを奪われない", async () => {
+    vi.useFakeTimers();
+    try {
+      const hit1 = { rel_path: "a.md", line: 1, col: 0, preview: "needle 1", highlights: [[0, 6] as [number, number]], is_filename: false, score: 0 };
+      const hit2 = { rel_path: "a.md", line: 5, col: 0, preview: "needle 2", highlights: [[0, 6] as [number, number]], is_filename: false, score: 0 };
+      const hit3 = { rel_path: "b.md", line: 2, col: 0, preview: "needle 3", highlights: [[0, 6] as [number, number]], is_filename: false, score: 0 };
+      const onSearch = vi.fn(async () => ({
+        results: [hit1, hit2, hit3],
+        scanned_files: 2,
+        skipped_files: 0,
+        hit_file_limit: false,
+        hit_result_limit: false,
+        pattern_error: null,
+        file_name_match_mode: "fuzzy" as const,
+      }));
+      const editorInput = document.createElement("textarea");
+      const onOpen = vi.fn(async () => {
+        editorInput.focus();
+      });
+      const { host, sidebar } = mount({ onSearch, onOpen });
+      document.body.appendChild(editorInput);
+      sidebar.setWorkspaceSearch("C:\\workspace");
+      sidebar.setEntries([{ name: "a.md", is_dir: false, is_archive: false }]);
+
+      host.querySelector<HTMLButtonElement>(".fv-search-toggle")!.click();
+      const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+      input.value = "needle";
+      input.dispatchEvent(new Event("input"));
+      await vi.advanceTimersByTimeAsync(150);
+      await Promise.resolve();
+
+      const tree = host.querySelector<HTMLElement>(".fv-tree")!;
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(document.activeElement).toBe(tree);
+      expect(onOpen).toHaveBeenLastCalledWith(hit1, false, expect.objectContaining({ pat: "needle" }));
+      expect(host.querySelectorAll(".ws-match")[0].classList.contains("sel")).toBe(true);
+
+      // そのままツリー上で ArrowDown → 2件目へ移動し、フォーカスは .fv-tree のまま
+      const down2 = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+      tree.dispatchEvent(down2);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(down2.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(tree);
+      expect(onOpen).toHaveBeenLastCalledWith(hit2, false, expect.objectContaining({ pat: "needle" }));
+      expect(host.querySelectorAll(".ws-match")[1].classList.contains("sel")).toBe(true);
+
+      // ArrowUp → 1件目へ戻る
+      const up1 = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true });
+      tree.dispatchEvent(up1);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(up1.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(tree);
+      expect(onOpen).toHaveBeenLastCalledWith(hit1, false, expect.objectContaining({ pat: "needle" }));
+      expect(host.querySelectorAll(".ws-match")[0].classList.contains("sel")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Scenario: 検索結果行をクリックして開いた後もフォーカスが検索結果一覧に維持され、そのまま上下キーで移動できる
+  // Given: 検索結果が2件表示されており、onOpen 内でエディタ入力要素へ focus() が呼ばれる
+  // When: 1件目の .ws-match をクリックし、続いて .fv-tree 上で ArrowDown を押す
+  // Then: クリック後にフォーカスは .fv-tree へ復帰し、続く ArrowDown で2件目が選択・オープンされる
+  it("Scenario: 検索結果行クリック後もフォーカスが結果一覧に維持され上下キーで次行へ移れる", async () => {
+    vi.useFakeTimers();
+    try {
+      const hit1 = { rel_path: "a.md", line: 1, col: 0, preview: "needle 1", highlights: [[0, 6] as [number, number]], is_filename: false, score: 0 };
+      const hit2 = { rel_path: "b.md", line: 2, col: 0, preview: "needle 2", highlights: [[0, 6] as [number, number]], is_filename: false, score: 0 };
+      const onSearch = vi.fn(async () => ({
+        results: [hit1, hit2],
+        scanned_files: 2,
+        skipped_files: 0,
+        hit_file_limit: false,
+        hit_result_limit: false,
+        pattern_error: null,
+        file_name_match_mode: "fuzzy" as const,
+      }));
+      const editorInput = document.createElement("textarea");
+      const onOpen = vi.fn(async () => {
+        editorInput.focus();
+      });
+      const { host, sidebar } = mount({ onSearch, onOpen });
+      document.body.appendChild(editorInput);
+      sidebar.setWorkspaceSearch("C:\\workspace");
+      sidebar.setEntries([{ name: "a.md", is_dir: false, is_archive: false }]);
+
+      host.querySelector<HTMLButtonElement>(".fv-search-toggle")!.click();
+      const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+      input.value = "needle";
+      input.dispatchEvent(new Event("input"));
+      await vi.advanceTimersByTimeAsync(150);
+      await Promise.resolve();
+
+      const tree = host.querySelector<HTMLElement>(".fv-tree")!;
+      const matches = host.querySelectorAll<HTMLElement>(".ws-match");
+      matches[0].click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(document.activeElement).toBe(tree);
+      expect(matches[0].classList.contains("sel")).toBe(true);
+
+      tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(document.activeElement).toBe(tree);
+      expect(onOpen).toHaveBeenLastCalledWith(hit2, false, expect.objectContaining({ pat: "needle" }));
+      expect(host.querySelectorAll(".ws-match")[1].classList.contains("sel")).toBe(true);
     } finally {
       vi.useRealTimers();
     }

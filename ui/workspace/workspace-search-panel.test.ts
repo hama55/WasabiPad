@@ -54,7 +54,7 @@ describe("Feature: WorkspaceSearchPanel", () => {
     onCancelError: WorkspaceSearchPorts["onCancelError"] = undefined,
     onReplace: WorkspaceSearchPorts["onReplace"] = () => {},
     onClear: () => void = () => {},
-    options: { open?: boolean; onClose?: (hadFocus: boolean) => void } = {},
+    options: { open?: boolean; onClose?: (hadFocus: boolean) => void; onFocusResults?: () => void } = {},
   ) {
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -68,6 +68,7 @@ describe("Feature: WorkspaceSearchPanel", () => {
       onReplace,
       onClear,
       onClose: options.onClose,
+      onFocusResults: options.onFocusResults,
       onContextMenu: () => {},
       onOptionsChange: () => {},
       onViewChange: () => {
@@ -1104,5 +1105,60 @@ describe("Feature: WorkspaceSearchPanel", () => {
     });
     await Promise.resolve();
     expect(host.querySelector(".ws-summary")?.textContent).toContain("2 個のファイルに 3 件の結果");
+  });
+
+  // Scenario: 検索欄で ArrowDown / ArrowUp を押すと表示中の検索結果一覧を上下移動して開く
+  // Given: 2ファイル計3件の検索結果が表示されている
+  // When: 検索欄で ArrowDown を押し、moveSelection(1)・グループ折りたたみ・moveSelection(1)・moveSelection(-1) を行う
+  // Then: 表示中の .ws-match を順に選択して onOpen と onFocusResults が呼ばれ、折りたたみ配下はスキップされる
+  it("Scenario: 検索欄や一覧からの上下移動で表示中の検索結果を順に選択して開く", async () => {
+    vi.useFakeTimers();
+    const hitA1 = hit("a.txt", 1, "needle a1");
+    const hitA2 = hit("a.txt", 4, "needle a2");
+    const hitB1 = hit("b.txt", 2, "needle b1");
+    const onOpen = vi.fn();
+    const onFocusResults = vi.fn();
+    const host = mount(
+      async () => outcome([hitA1, hitA2, hitB1]),
+      onOpen,
+      () => {},
+      async () => {},
+      undefined,
+      () => {},
+      () => {},
+      { onFocusResults },
+    );
+    await search(host, "needle");
+
+    const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+    input.focus();
+    const downEvent = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+    input.dispatchEvent(downEvent);
+    await Promise.resolve();
+
+    expect(downEvent.defaultPrevented).toBe(true);
+    expect(onOpen).toHaveBeenLastCalledWith(hitA1, false, expect.objectContaining({ pat: "needle" }));
+    expect(onFocusResults).toHaveBeenCalledTimes(1);
+    expect(host.querySelectorAll(".ws-match")[0].classList.contains("sel")).toBe(true);
+
+    // 2件目へ移動
+    expect(mounted!.moveSelection(1)).toBe(true);
+    await Promise.resolve();
+    expect(onOpen).toHaveBeenLastCalledWith(hitA2, false, expect.objectContaining({ pat: "needle" }));
+    expect(host.querySelectorAll(".ws-match")[1].classList.contains("sel")).toBe(true);
+
+    // グループ a.txt を折りたたむと b.txt のみが移動対象になる
+    host.querySelectorAll<HTMLElement>(".ws-group")[0].click();
+    expect(onFocusResults).toHaveBeenCalledTimes(3);
+    expect(mounted!.moveSelection(1)).toBe(true);
+    await Promise.resolve();
+    expect(onOpen).toHaveBeenLastCalledWith(hitB1, false, expect.objectContaining({ pat: "needle" }));
+    expect(host.querySelectorAll(".ws-match")[0].classList.contains("sel")).toBe(true);
+
+    // 末尾からさらに下を押しても同じ選択のまま再オープンしない
+    const callsBeforeBoundary = onOpen.mock.calls.length;
+    expect(mounted!.moveSelection(1)).toBe(true);
+    await Promise.resolve();
+    expect(onOpen).toHaveBeenCalledTimes(callsBeforeBoundary);
   });
 });
