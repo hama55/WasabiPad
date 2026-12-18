@@ -1,5 +1,5 @@
 // 読込/保存 + エンコーディング判定 (BOM → UTF-8厳密 → Shift-JIS)。
-// MMAP_THRESHOLD 以上のプレーンテキストは seek_read ベース (hugebuf) で非ロック共有のまま開く。
+// HUGE_FILE_THRESHOLD 以上のプレーンテキストは seek_read ベース (hugebuf) で非ロック共有のまま開く。
 // それ未満は RAM に読み込んでハンドルを即解放し、他アプリからの編集を許す
 // (外部変更は FileStamp の比較で検知する)。保存はストリーム書き。
 use crate::buffer::{Store, TextBuffer};
@@ -23,7 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-pub const MMAP_THRESHOLD: u64 = 100 * 1024 * 1024;
+pub const HUGE_FILE_THRESHOLD: u64 = 100 * 1024 * 1024;
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub struct Opened {
@@ -34,7 +34,7 @@ pub struct Opened {
     pub entries: Option<Vec<Entry>>,
     pub byte_len: u64, // ステータスバー表示用。開いた実体のバイト数
     pub is_binary: bool,
-    pub source_file: Option<File>, // mmap/アーカイブのみ排他保持。小ファイルは None
+    pub source_file: Option<File>, // アーカイブのみ排他保持。通常ファイルは None
     pub stamp: Option<FileStamp>,  // ハンドル非保持 (=外部編集可) の場合のみ Some
 }
 
@@ -147,10 +147,10 @@ pub fn is_archive_handle(file: &File) -> bool {
 // 実ファイル1つを開く。フォルダの展開は doc.rs (Doc::open) の責務。
 #[cfg(test)]
 pub fn open_buffer(path: &Path) -> io::Result<Opened> {
-    open_buffer_impl(path, MMAP_THRESHOLD)
+    open_buffer_impl(path, HUGE_FILE_THRESHOLD)
 }
 
-// threshold はテスト用に注入可能 (0 で非空ファイルを強制 mmap)。
+// threshold はテスト用に注入可能 (0 で非空ファイルを強制 HugeBuf)。
 #[cfg(test)]
 pub(crate) fn open_buffer_impl(path: &Path, threshold: u64) -> io::Result<Opened> {
     open_buffer_impl_with_progress(path, path, threshold, None)
@@ -161,7 +161,7 @@ pub(crate) fn open_buffer_with_classification(
     classified_path: &Path,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
-    open_buffer_impl_with_progress(path, classified_path, MMAP_THRESHOLD, progress)
+    open_buffer_impl_with_progress(path, classified_path, HUGE_FILE_THRESHOLD, progress)
 }
 
 fn open_buffer_impl_with_progress(
@@ -287,7 +287,7 @@ pub fn open_buffer_as_with_progress(
     requested: Encoding,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
-    open_buffer_as_impl_with_progress(path, path, requested, MMAP_THRESHOLD, progress)
+    open_buffer_as_impl_with_progress(path, path, requested, HUGE_FILE_THRESHOLD, progress)
 }
 
 pub(crate) fn open_buffer_as_with_classification(
@@ -296,7 +296,7 @@ pub(crate) fn open_buffer_as_with_classification(
     requested: Encoding,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
-    open_buffer_as_impl_with_progress(path, classified_path, requested, MMAP_THRESHOLD, progress)
+    open_buffer_as_impl_with_progress(path, classified_path, requested, HUGE_FILE_THRESHOLD, progress)
 }
 
 fn is_sqlite_magic(classified_path: &Path, file: &File) -> bool {
@@ -618,7 +618,7 @@ fn estimate_save_total_bytes(buf: &TextBuffer, eol: Eol) -> u64 {
     }
 }
 
-// 排他ハンドルとmmapを呼び出し側で解放してからcommitできるよう、tempだけを先に作る。
+// ファイルハンドルを呼び出し側で解放してからcommitできるよう、tempだけを先に作る。
 #[cfg(test)]
 pub fn begin_save(
     path: &Path,
@@ -1017,7 +1017,7 @@ mod tests {
     // Then: HugeBuf で開かれ、開いている間も外部からの書き込み・リネームが成功する
     #[test]
     fn huge_file_uses_seek_read_and_allows_external_write() {
-        let path = std::env::temp_dir().join("wasabipad_test_mmap_forced.txt");
+        let path = std::env::temp_dir().join("wasabipad_test_huge_forced.txt");
         std::fs::write(&path, "line1\nline2\nあいう").unwrap();
         let o = open_buffer_impl(&path, 0).unwrap();
         assert!(o.buf.is_huge(), "閾値以上は HugeBuf 経路で開くはず");
@@ -1082,10 +1082,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // 空ファイルは mmap 不可 → 閾値0でも in-RAM (解放) へフォールバック
+    // 空ファイルは閾値0でも in-RAM (解放) へフォールバック
     #[test]
     fn empty_file_falls_back_to_ram() {
-        let path = std::env::temp_dir().join("wasabipad_test_mmap_empty.txt");
+        let path = std::env::temp_dir().join("wasabipad_test_huge_empty.txt");
         std::fs::write(&path, "").unwrap();
         let o = open_buffer_impl(&path, 0).unwrap();
         assert!(!o.buf.is_huge());
@@ -1095,13 +1095,13 @@ mod tests {
     }
 
     // Feature: 巨大バイナリの閲覧専用表示
-    // Scenario: mmap経路でもバイナリ制御文字を空白化する
-    // Given: 閾値0でmmap経路になる、NULを含むUTF-8バイト列
+    // Scenario: HugeBuf経路でもバイナリ制御文字を空白化する
+    // Given: 閾値0でHugeBuf経路になる、NULを含むUTF-8バイト列
     // When: ファイルを開く
     // Then: バイナリとして判定し、表示時に制御文字を空白へ変換する
     #[test]
-    fn mmap_binary_content_is_sanitized_and_view_only() {
-        let path = unique_temp_path("mmap_binary");
+    fn huge_buf_binary_content_is_sanitized_and_view_only() {
+        let path = unique_temp_path("huge_binary");
         std::fs::write(&path, b"A\0B\n").unwrap();
 
         let opened = open_buffer_impl(&path, 0).unwrap();
@@ -1114,8 +1114,8 @@ mod tests {
     }
 
     // Feature: 強制文字コード再読込時のバイナリ表示
-    // Scenario: mmap不可の強制指定でもバイナリを空白化する
-    // Given: 閾値0で大ファイル経路になり、UTF-16LE指定ではmmapできないNUL含有バイト列
+    // Scenario: UTF-16LE強制指定の大ファイル経路でもバイナリを空白化する
+    // Given: 閾値0で大ファイル経路になり、NULを含むUTF-16LEバイト列
     // When: UTF-16LEを指定して再読込する
     // Then: バイナリとして判定し、表示時に制御文字を空白へ変換する
     #[test]
@@ -1159,7 +1159,7 @@ mod tests {
     }
 
     #[test]
-    fn mmap_and_ram_buffers_apply_edits_identically() {
+    fn huge_buf_and_ram_buffers_apply_edits_identically() {
         let mut original = (0..4100)
             .map(|i| i.to_string())
             .collect::<Vec<_>>()

@@ -7,7 +7,7 @@ mod search;
 mod workspace;
 
 // 高レベル文書API: Tauri/GUI から叩く単一エントリポイント。
-// 文書本体 (TextBuffer: Small=RAM / Huge=mmap+overlay) と Undo を所有し、
+// 文書本体 (TextBuffer: Small=RAM / Huge=seek_read+overlay) と Undo を所有し、
 // 可視行取得・編集・検索・保存を提供する。通常は全文を外へ渡さず、
 // 外部変更マージ時だけ差分行を確認画面へ渡す。
 //

@@ -92,7 +92,7 @@ impl Doc {
         }
         let transaction = fileio::begin_save_with_progress(path, &self.buf, enc, eol, on_progress)?;
         let workspace_root = self.source.folder_root().map(Path::to_path_buf);
-        // 差し替え中だけ旧mmap/ハンドルを解放する。失敗時は編集中の内容と監視状態を戻す。
+        // 差し替え中だけ旧ハンドルを解放する。失敗時は編集中の内容と監視状態を戻す。
         let mut old_buf = std::mem::take(&mut self.buf);
         let old_source_file = if same_target {
             self.source.take_source_file()

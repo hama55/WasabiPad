@@ -3619,7 +3619,7 @@ fn open_huge_doc_for_test(root: Option<PathBuf>, path: &Path) -> Doc {
 
 // Feature: 巨大ファイルの上書き保存・名前変更・移動・削除でのハンドル解放 (C-1)
 // Scenario: HugeBuf で開いたファイルを Windows 上で上書き保存・リネーム・移動・削除する
-// Given: mmap と排他ハンドルを保持した HugeBuf バックエンドの Doc
+// Given: ファイルハンドルを保持した HugeBuf バックエンドの Doc
 // When: save, rename_entry, move_entry, delete_entry_without_backup を順に実行する
 // Then: 共有違反を起こさず全操作が成功し、未保存の overlay 編集もリネーム・移動後も保持される
 #[test]
@@ -4122,7 +4122,7 @@ fn save_treats_case_different_windows_path_as_same_target_for_conflict_and_huge_
         "external-change-longer"
     );
 
-    // 2) HugeBuf の同一ファイル上書き（mmap/排他ハンドル解放）
+    // 2) HugeBuf の同一ファイル上書き（ハンドル解放）
     let big = root.join("big.txt");
     std::fs::write(&big, "line1\nline2\n").unwrap();
     let mut d2 = open_huge_doc_for_test(Some(root.clone()), &big);

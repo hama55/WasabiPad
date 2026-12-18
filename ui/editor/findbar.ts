@@ -1,4 +1,4 @@
-// エディタ上部を一行占有する検索/置換バー。実際の検索は backend(mmap 全体走査)へ委譲。
+// エディタ上部を一行占有する検索/置換バー。実際の検索は backend 全体走査へ委譲。
 import { showMessage } from "../shared/prompt";
 import { addSearchInputActions } from "../shared/search-input-actions";
 import { optionTitle, type SearchHighlightQuery } from "../shared/workspace-search-options";

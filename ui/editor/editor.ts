@@ -87,7 +87,7 @@ export interface EditorPorts {
   prepareDiagram?: () => Promise<DiagramAssetSession | null>;
 }
 
-// 全ファイル共通の仮想スクロールエディタ。文書は backend(mmap/overlay)が所有し、
+// 全ファイル共通の仮想スクロールエディタ。文書は backend(HugeBuf/overlay)が所有し、
 // ここは可視スライスの描画と入力の中継のみを行う (全文を持たない)。
 export class VirtualEditor {
   private static readonly LARGE_PREVIEW_BYTES = 100_000;

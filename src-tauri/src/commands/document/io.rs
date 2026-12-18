@@ -70,7 +70,7 @@ pub(crate) fn close_doc(
     access::require_main_window(&window)?;
     cancel_active_doc_searches(window.app_handle());
     generation.advance();
-    with_doc(&state, |doc| *doc = Doc::empty()) // mmap解放 (ファイルロック解除)
+    with_doc(&state, |doc| *doc = Doc::empty()) // 保持ハンドル解放
 }
 
 #[tauri::command]
