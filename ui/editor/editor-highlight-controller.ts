@@ -1,5 +1,5 @@
 import type * as api from "../api";
-import type { SearchHighlightQuery } from "../workspace/workspace-search-options";
+import type { SearchHighlightQuery } from "../shared/workspace-search-options";
 
 const HUGE_HIGHLIGHT_DEBOUNCE_MS = 60;
 

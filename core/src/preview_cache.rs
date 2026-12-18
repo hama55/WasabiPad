@@ -152,7 +152,9 @@ fn decode_cache<'a>(encoded: &'a [u8], fingerprint: &str) -> Option<&'a [u8]> {
     let fingerprint_start = length_end;
     let payload_start = fingerprint_start.checked_add(fingerprint_len)?;
     let stored = encoded.get(fingerprint_start..payload_start)?;
-    (stored == fingerprint.as_bytes()).then(|| encoded.get(payload_start..)).flatten()
+    (stored == fingerprint.as_bytes())
+        .then(|| encoded.get(payload_start..))
+        .flatten()
 }
 
 pub(crate) fn fingerprint(path: &std::path::Path) -> Option<String> {
@@ -235,7 +237,9 @@ mod tests {
         let root = test_root("roundtrip");
         let cache = PreviewCache::new(root.clone());
 
-        cache.save("C:\\docs\\manual.pdf::page", "stamp-a", b"pdf-bytes").unwrap();
+        cache
+            .save("C:\\docs\\manual.pdf::page", "stamp-a", b"pdf-bytes")
+            .unwrap();
 
         assert_eq!(
             cache.load("C:\\docs\\manual.pdf::page", "stamp-a").unwrap(),
@@ -290,7 +294,9 @@ mod tests {
         let cache = PreviewCache::new(root.clone());
         let outside = root.parent().unwrap().join("outside");
 
-        cache.save(r"..\outside\secret", "stamp", b"secret").unwrap();
+        cache
+            .save(r"..\outside\secret", "stamp", b"secret")
+            .unwrap();
 
         assert!(!outside.exists());
         assert!(cache.total_bytes().unwrap() > 0);
@@ -309,7 +315,10 @@ mod tests {
         let oversized = vec![0u8; crate::ziptext::MAX_ENTRY + 1];
 
         assert_eq!(
-            cache.save("oversized", "stamp", &oversized).unwrap_err().kind(),
+            cache
+                .save("oversized", "stamp", &oversized)
+                .unwrap_err()
+                .kind(),
             std::io::ErrorKind::FileTooLarge
         );
 

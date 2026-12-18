@@ -1,7 +1,7 @@
 import * as api from "../api";
 import type { ContextTarget } from "./context-target";
 import type { SidebarFileCommand } from "./sidebar";
-import { fileNameOf } from "./memo-name";
+import { fileNameOf } from "../shared/memo-name";
 import type { DocumentSession } from "../document/session";
 import { showMenu, MenuItem } from "../shared/menu";
 import type { confirmMessage, promptFields } from "../shared/prompt";
@@ -25,15 +25,15 @@ export { nextDuplicateName };
 import { createRegisteredCommandMenu, type RegisteredCommandMenuPorts } from "../settings/registered-command-menu";
 import { MENU_ICON } from "../shared/menu-icons";
 import { MENU_LABELS } from "../shared/menu-labels";
-import { createOpenAsMenu } from "./open-as-menu";
+import { createOpenAsMenu } from "../shared/open-as-menu";
 import { runAsyncBoundary } from "../shared/async-boundary";
 import { reportErrorSafely } from "../shared/report-error";
 import type { MemoCreationSpec } from "../document/document-controller";
 import { FileOperationHistory, type FileOperation } from "../shared/file-operation-history";
 import type { FileTreeDropRequest, FileTreeDropResult } from "./file-tree-drop";
 import { getSetting } from "../settings/settings";
-import { isStandardPreviewEnabled } from "../viewer/viewer-formats";
-export { isImagePath } from "../viewer/image-formats";
+import { isStandardPreviewEnabled } from "../shared/viewer-formats";
+export { isImagePath } from "../shared/image-formats";
 
 function isRealFileTarget(item: ContextTarget): boolean {
   return !!item.relPath && !item.isDir && !isArchiveEntryPath(item.relPath);

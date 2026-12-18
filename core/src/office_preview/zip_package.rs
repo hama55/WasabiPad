@@ -3,9 +3,16 @@ use quick_xml::Reader;
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::xml_util::{attr_value, decode_xml_bytes, local_name, ParseDeadline, MAX_OFFICE_XML_DEPTH};
-use super::{OfficeError, MAX_OFFICE_FILE_BYTES, MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES, MAX_OFFICE_XML_ENTRY_BYTES};
-use crate::ziptext::{extract_raw_entry_with_limit, parse_central_dir, ZipEntryMeta, ZipExtractError};
+use super::xml_util::{
+    attr_value, decode_xml_bytes, local_name, ParseDeadline, MAX_OFFICE_XML_DEPTH,
+};
+use super::{
+    OfficeError, MAX_OFFICE_FILE_BYTES, MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES,
+    MAX_OFFICE_XML_ENTRY_BYTES,
+};
+use crate::ziptext::{
+    extract_raw_entry_with_limit, parse_central_dir, ZipEntryMeta, ZipExtractError,
+};
 
 const CFB_SIGNATURE: &[u8; 8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
@@ -68,14 +75,15 @@ impl OfficeZipPackage {
         if limit == 0 {
             return Err(OfficeError::TooLarge);
         }
-        let data = extract_raw_entry_with_limit(&self.bytes, meta, limit).map_err(|err| match err {
-            ZipExtractError::Encrypted => OfficeError::Encrypted,
-            ZipExtractError::TooLarge { .. } => OfficeError::TooLarge,
-            ZipExtractError::NotFound => OfficeError::EntryNotFound,
-            ZipExtractError::UnsupportedMethod(_) | ZipExtractError::Corrupt => {
-                OfficeError::InvalidPackage
-            }
-        })?;
+        let data =
+            extract_raw_entry_with_limit(&self.bytes, meta, limit).map_err(|err| match err {
+                ZipExtractError::Encrypted => OfficeError::Encrypted,
+                ZipExtractError::TooLarge { .. } => OfficeError::TooLarge,
+                ZipExtractError::NotFound => OfficeError::EntryNotFound,
+                ZipExtractError::UnsupportedMethod(_) | ZipExtractError::Corrupt => {
+                    OfficeError::InvalidPackage
+                }
+            })?;
         *budget = budget.saturating_add(data.len());
         Ok(data)
     }
@@ -347,7 +355,10 @@ mod tests {
     fn encrypted_ole2_and_zip_entries_are_rejected() {
         let mut cfb = CFB_SIGNATURE.to_vec();
         cfb.extend_from_slice(&[0u8; 64]);
-        assert!(matches!(OfficeZipPackage::open(&cfb), Err(OfficeError::Encrypted)));
+        assert!(matches!(
+            OfficeZipPackage::open(&cfb),
+            Err(OfficeError::Encrypted)
+        ));
 
         let mut zip = build_stored_zip(&[("word/document.xml", b"<w:document/>")]);
         // Central Directory の flags (offset + 8) に暗号化ビット (1) を立てる
@@ -356,7 +367,10 @@ mod tests {
             .position(|w| w == 0x0201_4B50u32.to_le_bytes())
             .unwrap();
         zip[cd_pos + 8] |= 0x01;
-        assert!(matches!(OfficeZipPackage::open(&zip), Err(OfficeError::Encrypted)));
+        assert!(matches!(
+            OfficeZipPackage::open(&zip),
+            Err(OfficeError::Encrypted)
+        ));
     }
 
     // Feature: Office ZIP パッケージのパストラバーサル・上限検証

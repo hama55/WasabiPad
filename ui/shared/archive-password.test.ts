@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { promptFields } from "../shared/prompt";
+import { promptFields } from "./prompt";
 import * as api from "../api";
 import {
   isPasswordCancelled,
@@ -7,7 +7,7 @@ import {
   withArchivePassword,
 } from "./archive-password";
 
-vi.mock("../shared/prompt", async (importOriginal) => ({
+vi.mock("./prompt", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../shared/prompt")>()),
   promptFields: vi.fn(),
 }));

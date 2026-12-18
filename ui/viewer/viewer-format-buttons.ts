@@ -6,7 +6,7 @@ import {
   VIEWER_FORMATS,
   viewerFormatSpec,
   type EnabledStandardPreviews,
-} from "./viewer-formats";
+} from "../shared/viewer-formats";
 
 export type ViewerFormatCallback = (format: ViewerFormat) => void;
 

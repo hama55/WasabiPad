@@ -6,7 +6,7 @@ import {
   splitExternalPreviewCommandLine,
   type ExternalPreviewAdapter,
   type ExternalPreviewOutputMode,
-} from "./external-preview-adapter-model";
+} from "../shared/external-preview-adapter-model";
 import { promptFields } from "../shared/prompt";
 
 export interface ExternalPreviewAdapterDialogPorts {

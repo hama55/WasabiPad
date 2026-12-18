@@ -39,11 +39,7 @@ impl SlideTransform {
         }
     }
 
-    fn compose_group(
-        self,
-        grp: RawXfrm,
-        ch: RawXfrm,
-    ) -> Option<Self> {
+    fn compose_group(self, grp: RawXfrm, ch: RawXfrm) -> Option<Self> {
         if grp.cx <= 0 || grp.cy <= 0 || ch.cx <= 0 || ch.cy <= 0 {
             return None;
         }
@@ -110,7 +106,11 @@ struct PptContext<'a> {
 }
 
 impl<'a> PptContext<'a> {
-    fn load_media_block(&mut self, target_path: &str, alt: String) -> Result<OfficeBlock, OfficeError> {
+    fn load_media_block(
+        &mut self,
+        target_path: &str,
+        alt: String,
+    ) -> Result<OfficeBlock, OfficeError> {
         load_media_block(
             self.pkg,
             &mut self.media,
@@ -178,7 +178,10 @@ pub(crate) fn parse_powerpoint(
     let mut slides = Vec::with_capacity(slide_paths.len());
     for (idx, slide_path) in slide_paths.iter().enumerate() {
         deadline.check()?;
-        let Some(slide_bytes) = ctx.pkg.read_entry_optional(slide_path, MAX_OFFICE_XML_ENTRY_BYTES)? else {
+        let Some(slide_bytes) = ctx
+            .pkg
+            .read_entry_optional(slide_path, MAX_OFFICE_XML_ENTRY_BYTES)?
+        else {
             continue;
         };
         let slide_rels = ctx.pkg.read_rels(slide_path, ctx.deadline)?;
@@ -428,14 +431,8 @@ fn parse_slide(
                         depth = depth.saturating_sub(1);
                     }
                     b"sp" => {
-                        let (bounds, blocks) = parse_shape(
-                            &mut reader,
-                            rels,
-                            ctx,
-                            depth,
-                            root_transform,
-                            &mut title,
-                        )?;
+                        let (bounds, blocks) =
+                            parse_shape(&mut reader, rels, ctx, depth, root_transform, &mut title)?;
                         push_slide_element(&mut elements, bounds, blocks);
                         depth = depth.saturating_sub(1);
                     }
@@ -612,12 +609,26 @@ fn parse_group_shape(
                 if name == b"xfrm" && in_grp_xfrm {
                     in_grp_xfrm = false;
                     child_transform = match (parent_transform, grp_off, grp_ext, ch_off, ch_ext) {
-                        (Some(pt), Some((gx, gy)), Some((gcx, gcy)), Some((cx, cy)), Some((ccx, ccy))) => {
-                            pt.compose_group(
-                                RawXfrm { x: gx, y: gy, cx: gcx, cy: gcy },
-                                RawXfrm { x: cx, y: cy, cx: ccx, cy: ccy },
-                            )
-                        }
+                        (
+                            Some(pt),
+                            Some((gx, gy)),
+                            Some((gcx, gcy)),
+                            Some((cx, cy)),
+                            Some((ccx, ccy)),
+                        ) => pt.compose_group(
+                            RawXfrm {
+                                x: gx,
+                                y: gy,
+                                cx: gcx,
+                                cy: gcy,
+                            },
+                            RawXfrm {
+                                x: cx,
+                                y: cy,
+                                cx: ccx,
+                                cy: ccy,
+                            },
+                        ),
                         _ => None,
                     };
                 } else if name == b"grpSpPr" && in_grp_sp_pr {
@@ -668,7 +679,9 @@ fn parse_shape(
                     ph_idx = attr_value(e, reader, b"idx");
                     match ph_type.as_deref() {
                         Some("title") | Some("ctrTitle") => is_title = true,
-                        Some("sldNum") | Some("ftr") | Some("dt") | Some("hdr") => is_slide_num = true,
+                        Some("sldNum") | Some("ftr") | Some("dt") | Some("hdr") => {
+                            is_slide_num = true
+                        }
                         _ => {}
                     }
                     depth += 1;
@@ -685,7 +698,13 @@ fn parse_shape(
                     ext = parse_cxcy(e, reader);
                     depth += 1;
                 } else if name == b"txBody" {
-                    let parsed = parse_text_body(reader, rels, ctx.deadline, base_depth + depth + 1, is_title)?;
+                    let parsed = parse_text_body(
+                        reader,
+                        rels,
+                        ctx.deadline,
+                        base_depth + depth + 1,
+                        is_title,
+                    )?;
                     if !is_slide_num {
                         if is_title && slide_title.is_empty() {
                             if let Some(first_text) = extract_plain_text(&parsed) {
@@ -706,7 +725,9 @@ fn parse_shape(
                     ph_idx = attr_value(e, reader, b"idx");
                     match ph_type.as_deref() {
                         Some("title") | Some("ctrTitle") => is_title = true,
-                        Some("sldNum") | Some("ftr") | Some("dt") | Some("hdr") => is_slide_num = true,
+                        Some("sldNum") | Some("ftr") | Some("dt") | Some("hdr") => {
+                            is_slide_num = true
+                        }
                         _ => {}
                     }
                 } else if name == b"off" && in_xfrm {
@@ -810,7 +831,8 @@ fn parse_picture(
                         .or_else(|| attr_value(e, reader, b"name"))
                         .unwrap_or_default();
                 } else if name == b"blip" {
-                    blip_rid = attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"link"));
+                    blip_rid =
+                        attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"link"));
                 }
                 depth += 1;
             }
@@ -826,7 +848,8 @@ fn parse_picture(
                         .or_else(|| attr_value(e, reader, b"name"))
                         .unwrap_or_default();
                 } else if name == b"blip" {
-                    blip_rid = attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"link"));
+                    blip_rid =
+                        attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"link"));
                 }
             }
             Ok(Event::End(ref e)) => {
@@ -905,7 +928,9 @@ fn parse_graphic_frame(
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 if name == b"tbl" {
-                    if let Some(tbl) = parse_drawing_table(reader, rels, ctx.deadline, base_depth + depth + 1)? {
+                    if let Some(tbl) =
+                        parse_drawing_table(reader, rels, ctx.deadline, base_depth + depth + 1)?
+                    {
                         out.push(tbl);
                     }
                 } else {
@@ -985,7 +1010,10 @@ fn parse_graphic_frame(
     Ok((bounds, out))
 }
 
-fn parse_smartart_texts(bytes: &[u8], deadline: &ParseDeadline) -> Result<Vec<OfficeBlock>, OfficeError> {
+fn parse_smartart_texts(
+    bytes: &[u8],
+    deadline: &ParseDeadline,
+) -> Result<Vec<OfficeBlock>, OfficeError> {
     let xml = decode_xml_bytes(bytes);
     let mut reader = Reader::from_str(xml.as_ref());
     let mut buf = Vec::new();
@@ -1071,7 +1099,8 @@ fn parse_drawing_table(
                 let qname = e.name();
                 if depth == 0 && local_name(qname.as_ref()) == b"tr" {
                     let is_header = rows.is_empty();
-                    let cells = parse_drawing_table_row(reader, rels, deadline, base_depth + 1, is_header)?;
+                    let cells =
+                        parse_drawing_table_row(reader, rels, deadline, base_depth + 1, is_header)?;
                     rows.push(OfficeTableRow { cells, is_header });
                 } else {
                     depth += 1;
@@ -1169,7 +1198,13 @@ fn parse_drawing_table_cell(
             Ok(Event::Start(ref e)) => {
                 let qname = e.name();
                 if depth == 0 && local_name(qname.as_ref()) == b"txBody" {
-                    blocks.extend(parse_text_body(reader, rels, deadline, base_depth + 1, false)?);
+                    blocks.extend(parse_text_body(
+                        reader,
+                        rels,
+                        deadline,
+                        base_depth + 1,
+                        false,
+                    )?);
                 } else {
                     depth += 1;
                 }
@@ -1210,7 +1245,9 @@ fn parse_text_body(
                 }
                 let qname = e.name();
                 if depth == 0 && local_name(qname.as_ref()) == b"p" {
-                    if let Some(block) = parse_drawing_paragraph(reader, rels, deadline, as_heading)? {
+                    if let Some(block) =
+                        parse_drawing_paragraph(reader, rels, deadline, as_heading)?
+                    {
                         blocks.push(block);
                     }
                 } else {
@@ -1271,7 +1308,9 @@ fn parse_drawing_paragraph(
                 match name {
                     b"pPr" if depth == 1 => {
                         in_ppr = true;
-                        if let Some(v) = attr_value(e, reader, b"lvl").and_then(|s| s.parse::<u8>().ok()) {
+                        if let Some(v) =
+                            attr_value(e, reader, b"lvl").and_then(|s| s.parse::<u8>().ok())
+                        {
                             level = v;
                         }
                     }
@@ -1304,7 +1343,9 @@ fn parse_drawing_paragraph(
                 let name = local_name(qname.as_ref());
                 match name {
                     b"pPr" if depth == 0 => {
-                        if let Some(v) = attr_value(e, reader, b"lvl").and_then(|s| s.parse::<u8>().ok()) {
+                        if let Some(v) =
+                            attr_value(e, reader, b"lvl").and_then(|s| s.parse::<u8>().ok())
+                        {
                             level = v;
                         }
                     }
@@ -1393,7 +1434,11 @@ fn parse_drawing_paragraph(
     if as_heading {
         Ok(Some(OfficeBlock::Heading { level: 2, runs }))
     } else if !bu_none && (has_bullet || level > 0) {
-        Ok(Some(OfficeBlock::ListItem { ordered, level, runs }))
+        Ok(Some(OfficeBlock::ListItem {
+            ordered,
+            level,
+            runs,
+        }))
     } else {
         Ok(Some(OfficeBlock::Paragraph { runs }))
     }
@@ -1595,12 +1640,23 @@ mod tests {
         assert_eq!(s1.title, "表紙タイトル");
         assert!(!s1.hidden);
         assert_eq!(s1.notes, vec!["発表メモ1".to_string()]);
-        let all_blocks: Vec<&OfficeBlock> = s1.elements.iter().flat_map(|e| e.blocks.iter()).collect();
-        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::Paragraph { runs } if runs[0].text == "グループ内テキスト")));
-        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::Image { mime_type, .. } if mime_type == "image/png")));
-        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::Table { rows } if rows.len() == 1)));
-        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::ListItem { runs, .. } if runs[0].text == "工程A")));
-        assert!(all_blocks.iter().any(|b| matches!(b, OfficeBlock::Unsupported { label } if label.contains("グラフ"))));
+        let all_blocks: Vec<&OfficeBlock> =
+            s1.elements.iter().flat_map(|e| e.blocks.iter()).collect();
+        assert!(all_blocks.iter().any(
+            |b| matches!(b, OfficeBlock::Paragraph { runs } if runs[0].text == "グループ内テキスト")
+        ));
+        assert!(all_blocks.iter().any(
+            |b| matches!(b, OfficeBlock::Image { mime_type, .. } if mime_type == "image/png")
+        ));
+        assert!(all_blocks
+            .iter()
+            .any(|b| matches!(b, OfficeBlock::Table { rows } if rows.len() == 1)));
+        assert!(all_blocks
+            .iter()
+            .any(|b| matches!(b, OfficeBlock::ListItem { runs, .. } if runs[0].text == "工程A")));
+        assert!(all_blocks
+            .iter()
+            .any(|b| matches!(b, OfficeBlock::Unsupported { label } if label.contains("グラフ"))));
 
         let s2 = &presentation.slides[1];
         assert!(s2.hidden);

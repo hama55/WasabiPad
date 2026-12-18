@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computeExternalPreviewSettingsUpdate } from "./external-preview-settings-sync";
-import type { ExternalPreviewAdapter } from "./external-preview-adapter-model";
+import type { ExternalPreviewAdapter } from "../shared/external-preview-adapter-model";
 
 describe("Feature: 外部プレビューアダプタ設定更新の整合性", () => {
   const baseAdapter: ExternalPreviewAdapter = {

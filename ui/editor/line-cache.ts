@@ -3,10 +3,17 @@
 import type { DocumentClient, Pos } from "../api";
 import { charLen } from "./editor-math";
 
+import {
+  MAX_TEXT_IN_RANGE_BYTES,
+  MAX_TEXT_IN_RANGE_CHARS,
+  MAX_TEXT_IN_RANGE_LINES,
+} from "../shared/text-limits";
 export const CHUNK = 512; // 行取得のバックエンド往復単位
-export const MAX_TEXT_IN_RANGE_BYTES = 32 * 1024 * 1024;
-export const MAX_TEXT_IN_RANGE_CHARS = MAX_TEXT_IN_RANGE_BYTES / 2;
-export const MAX_TEXT_IN_RANGE_LINES = 200_000;
+export {
+  MAX_TEXT_IN_RANGE_BYTES,
+  MAX_TEXT_IN_RANGE_CHARS,
+  MAX_TEXT_IN_RANGE_LINES,
+};
 const CACHE_MAX = 64;
 
 export class LineCache {

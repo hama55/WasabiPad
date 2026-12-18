@@ -1,6 +1,6 @@
 import type { Pos } from "../api";
-import { isEditorViewState, type EditorViewState } from "../editor/editor-view-state";
-import { isTreeSortState, type TreeSortState } from "../workspace/tree-sort";
+import { isEditorViewState, type EditorViewState } from "./editor-view-state";
+import { isTreeSortState, type TreeSortState } from "./tree-sort";
 
 export interface StoredTab {
   id: string;

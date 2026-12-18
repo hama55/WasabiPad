@@ -1,3 +1,10 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wasabipad_external_preview::{
     cleanup_job, cleanup_stale_jobs, existing_output, hash_input_file, is_memory_output_path,
     run_external_preview, run_external_preview_in_memory_with_limit,
@@ -6,13 +13,6 @@ use wasabipad_external_preview::{
     ExternalPreviewFormat, ExternalPreviewOperations, ExternalPreviewOutputMode,
     ExternalPreviewSaveOutcome, ExternalPreviewSourceKind,
 };
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static NEXT_DIRECTORY_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -57,7 +57,10 @@ fn finds_only_the_sibling_file_with_the_output_extension() {
     fs::write(&input, "X:1").unwrap();
     fs::write(&html, "<p>score</p>").unwrap();
     fs::create_dir(input.with_extension("svg")).unwrap();
-    assert_eq!(existing_output(&input, ExternalPreviewFormat::Html), Some(html.clone()));
+    assert_eq!(
+        existing_output(&input, ExternalPreviewFormat::Html),
+        Some(html.clone())
+    );
     assert_eq!(existing_output(&input, ExternalPreviewFormat::Svg), None);
     assert_eq!(existing_output(&html, ExternalPreviewFormat::Html), None);
 }
@@ -790,7 +793,11 @@ fn replaces_previous_session_output_when_input_or_config_changes() {
         .lookup_session_output(
             &input_path,
             &executable.to_string_lossy(),
-            &["--other".to_owned(), "{file}".to_owned(), "{output}".to_owned()],
+            &[
+                "--other".to_owned(),
+                "{file}".to_owned(),
+                "{output}".to_owned()
+            ],
             ExternalPreviewFormat::Html,
             ExternalPreviewOutputMode::File,
         )
@@ -894,7 +901,14 @@ fn preserves_session_output_on_retired_cleanup_and_removes_replaced_displayed_ou
         output_mode: ExternalPreviewOutputMode::File,
     };
     operations
-        .finish_session_success("disp-1", &c1, &first.output_path, &work_root, Some((sha1, config.clone())), None)
+        .finish_session_success(
+            "disp-1",
+            &c1,
+            &first.output_path,
+            &work_root,
+            Some((sha1, config.clone())),
+            None,
+        )
         .unwrap();
 
     // 更新中: first が画面表示中のため protected_displayed_output に渡す
@@ -924,11 +938,15 @@ fn preserves_session_output_on_retired_cleanup_and_removes_replaced_displayed_ou
     assert!(second.output_path.is_file());
 
     // 新出力への retired cleanup はセッション保持中のため消さない
-    operations.cleanup_retired_output(&second.output_path).unwrap();
+    operations
+        .cleanup_retired_output(&second.output_path)
+        .unwrap();
     assert!(second.output_path.is_file());
 
     // 旧出力への retired cleanup は削除する
-    operations.cleanup_retired_output(&first.output_path).unwrap();
+    operations
+        .cleanup_retired_output(&first.output_path)
+        .unwrap();
     assert!(!first.output_path.exists());
     assert!(second.output_path.is_file());
 }
@@ -959,16 +977,46 @@ fn cleans_all_session_outputs_across_work_roots() {
 
     let (ca, can_a) = operations.register("all-a", &input_a).unwrap();
     let sha_a = hash_input_file(&can_a).unwrap();
-    let out_a = run_external_preview(&executable, &args, &input_a, ExternalPreviewFormat::Html, &root_a, &ca).unwrap();
+    let out_a = run_external_preview(
+        &executable,
+        &args,
+        &input_a,
+        ExternalPreviewFormat::Html,
+        &root_a,
+        &ca,
+    )
+    .unwrap();
     operations
-        .finish_session_success("all-a", &ca, &out_a.output_path, &root_a, Some((sha_a, config.clone())), None)
+        .finish_session_success(
+            "all-a",
+            &ca,
+            &out_a.output_path,
+            &root_a,
+            Some((sha_a, config.clone())),
+            None,
+        )
         .unwrap();
 
     let (cb, can_b) = operations.register("all-b", &input_b).unwrap();
     let sha_b = hash_input_file(&can_b).unwrap();
-    let out_b = run_external_preview(&executable, &args, &input_b, ExternalPreviewFormat::Html, &root_b, &cb).unwrap();
+    let out_b = run_external_preview(
+        &executable,
+        &args,
+        &input_b,
+        ExternalPreviewFormat::Html,
+        &root_b,
+        &cb,
+    )
+    .unwrap();
     operations
-        .finish_session_success("all-b", &cb, &out_b.output_path, &root_b, Some((sha_b, config)), None)
+        .finish_session_success(
+            "all-b",
+            &cb,
+            &out_b.output_path,
+            &root_b,
+            Some((sha_b, config)),
+            None,
+        )
         .unwrap();
 
     assert!(out_a.output_path.is_file());
@@ -979,11 +1027,23 @@ fn cleans_all_session_outputs_across_work_roots() {
     assert!(!out_a.output_path.exists());
     assert!(!out_b.output_path.exists());
     assert!(operations
-        .lookup_session_output(&input_a, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
+        .lookup_session_output(
+            &input_a,
+            &executable.to_string_lossy(),
+            &args,
+            ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File
+        )
         .unwrap()
         .is_none());
     assert!(operations
-        .lookup_session_output(&input_b, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
+        .lookup_session_output(
+            &input_b,
+            &executable.to_string_lossy(),
+            &args,
+            ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File
+        )
         .unwrap()
         .is_none());
 }
@@ -1011,12 +1071,27 @@ fn saves_external_preview_safely_and_requires_overwrite_confirmation() {
 
     let (c1, can1) = operations.register("save-1", &input_path).unwrap();
     let sha1 = hash_input_file(&can1).unwrap();
-    let first = run_external_preview(&executable, &args, &input_path, ExternalPreviewFormat::Html, &work_root, &c1).unwrap();
+    let first = run_external_preview(
+        &executable,
+        &args,
+        &input_path,
+        ExternalPreviewFormat::Html,
+        &work_root,
+        &c1,
+    )
+    .unwrap();
     let first_dir = first.output_path.parent().unwrap();
     fs::create_dir_all(first_dir.join("assets")).unwrap();
     fs::write(first_dir.join("assets").join("audio.wav"), "wave-v1").unwrap();
     operations
-        .finish_session_success("save-1", &c1, &first.output_path, &work_root, Some((sha1, config.clone())), None)
+        .finish_session_success(
+            "save-1",
+            &c1,
+            &first.output_path,
+            &work_root,
+            Some((sha1, config.clone())),
+            None,
+        )
         .unwrap();
 
     let saved_dir = saved_preview_dir(&input_path).unwrap();
@@ -1024,7 +1099,12 @@ fn saves_external_preview_safely_and_requires_overwrite_confirmation() {
 
     // 初回保存
     let outcome = operations
-        .save_external_preview(&input_path, &first.output_path, ExternalPreviewFormat::Html, false)
+        .save_external_preview(
+            &input_path,
+            &first.output_path,
+            ExternalPreviewFormat::Html,
+            false,
+        )
         .unwrap();
     match outcome {
         ExternalPreviewSaveOutcome::Saved { output_path } => {
@@ -1042,16 +1122,36 @@ fn saves_external_preview_safely_and_requires_overwrite_confirmation() {
     fs::write(&input_path, "v2").unwrap();
     let (c2, can2) = operations.register("save-2", &input_path).unwrap();
     let sha2 = hash_input_file(&can2).unwrap();
-    let second = run_external_preview(&executable, &args, &input_path, ExternalPreviewFormat::Html, &work_root, &c2).unwrap();
+    let second = run_external_preview(
+        &executable,
+        &args,
+        &input_path,
+        ExternalPreviewFormat::Html,
+        &work_root,
+        &c2,
+    )
+    .unwrap();
     let second_dir = second.output_path.parent().unwrap();
     fs::create_dir_all(second_dir.join("assets")).unwrap();
     fs::write(second_dir.join("assets").join("audio.wav"), "wave-v2").unwrap();
     operations
-        .finish_session_success("save-2", &c2, &second.output_path, &work_root, Some((sha2, config)), None)
+        .finish_session_success(
+            "save-2",
+            &c2,
+            &second.output_path,
+            &work_root,
+            Some((sha2, config)),
+            None,
+        )
         .unwrap();
 
     let confirm_needed = operations
-        .save_external_preview(&input_path, &second.output_path, ExternalPreviewFormat::Html, false)
+        .save_external_preview(
+            &input_path,
+            &second.output_path,
+            ExternalPreviewFormat::Html,
+            false,
+        )
         .unwrap();
     assert!(matches!(
         confirm_needed,
@@ -1064,16 +1164,27 @@ fn saves_external_preview_safely_and_requires_overwrite_confirmation() {
 
     // 上書き許可で安全に置換され、ステージング/バックアップ残骸が残らない
     let overwritten = operations
-        .save_external_preview(&input_path, &second.output_path, ExternalPreviewFormat::Html, true)
+        .save_external_preview(
+            &input_path,
+            &second.output_path,
+            ExternalPreviewFormat::Html,
+            true,
+        )
         .unwrap();
-    assert!(matches!(overwritten, ExternalPreviewSaveOutcome::Saved { .. }));
+    assert!(matches!(
+        overwritten,
+        ExternalPreviewSaveOutcome::Saved { .. }
+    ));
     assert_eq!(
         fs::read_to_string(saved_dir.join("assets").join("audio.wav")).unwrap(),
         "wave-v2"
     );
     for entry in fs::read_dir(directory.path()).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-        assert!(!name.starts_with(".wasabipad-preview-"), "no leftover staging/backup dir: {name}");
+        assert!(
+            !name.starts_with(".wasabipad-preview-"),
+            "no leftover staging/backup dir: {name}"
+        );
     }
 }
 
@@ -1100,14 +1211,34 @@ fn resolves_reusable_output_in_priority_order_ignoring_saved_freshness() {
 
     let (c1, can1) = operations.register("prio-1", &input_path).unwrap();
     let sha1 = hash_input_file(&can1).unwrap();
-    let temp = run_external_preview(&executable, &args, &input_path, ExternalPreviewFormat::Html, &work_root, &c1).unwrap();
+    let temp = run_external_preview(
+        &executable,
+        &args,
+        &input_path,
+        ExternalPreviewFormat::Html,
+        &work_root,
+        &c1,
+    )
+    .unwrap();
     operations
-        .finish_session_success("prio-1", &c1, &temp.output_path, &work_root, Some((sha1, config)), None)
+        .finish_session_success(
+            "prio-1",
+            &c1,
+            &temp.output_path,
+            &work_root,
+            Some((sha1, config)),
+            None,
+        )
         .unwrap();
 
     // 1) 保存済み作成 + 同フォルダファイル作成
     operations
-        .save_external_preview(&input_path, &temp.output_path, ExternalPreviewFormat::Html, false)
+        .save_external_preview(
+            &input_path,
+            &temp.output_path,
+            ExternalPreviewFormat::Html,
+            false,
+        )
         .unwrap();
     let sibling_html = directory.path().join("song.html");
     fs::write(&sibling_html, "<html>sibling</html>").unwrap();
@@ -1115,21 +1246,39 @@ fn resolves_reusable_output_in_priority_order_ignoring_saved_freshness() {
     // 元ファイルを編集しても保存済みは鮮度確認なしで最優先
     fs::write(&input_path, "v2-edited").unwrap();
     let resolved = operations
-        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
+        .resolve_reusable_output(
+            &input_path,
+            &executable.to_string_lossy(),
+            &args,
+            ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File,
+        )
         .unwrap()
         .expect("saved must be resolved");
     assert_eq!(resolved.kind, ExternalPreviewSourceKind::Saved);
 
     // 出力形式不一致（Svg）なら保存済み(index.html)はスキップされる
     assert!(operations
-        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Svg, ExternalPreviewOutputMode::File)
+        .resolve_reusable_output(
+            &input_path,
+            &executable.to_string_lossy(),
+            &args,
+            ExternalPreviewFormat::Svg,
+            ExternalPreviewOutputMode::File
+        )
         .unwrap()
         .is_none());
 
     // 2) 保存済み削除 → 同フォルダファイルが選ばれる
     fs::remove_dir_all(saved_preview_dir(&input_path).unwrap()).unwrap();
     let resolved = operations
-        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
+        .resolve_reusable_output(
+            &input_path,
+            &executable.to_string_lossy(),
+            &args,
+            ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File,
+        )
         .unwrap()
         .expect("sibling must be resolved");
     assert_eq!(resolved.kind, ExternalPreviewSourceKind::Sibling);
@@ -1138,7 +1287,13 @@ fn resolves_reusable_output_in_priority_order_ignoring_saved_freshness() {
     fs::remove_file(&sibling_html).unwrap();
     fs::write(&input_path, "v1").unwrap();
     let resolved = operations
-        .resolve_reusable_output(&input_path, &executable.to_string_lossy(), &args, ExternalPreviewFormat::Html, ExternalPreviewOutputMode::File)
+        .resolve_reusable_output(
+            &input_path,
+            &executable.to_string_lossy(),
+            &args,
+            ExternalPreviewFormat::Html,
+            ExternalPreviewOutputMode::File,
+        )
         .unwrap()
         .expect("temporary session output must be resolved");
     assert_eq!(resolved.kind, ExternalPreviewSourceKind::Temporary);
@@ -1158,16 +1313,22 @@ fn validates_saved_preview_boundaries() {
 
     // 同名の通常ファイルがある場合は保存済みフォルダ扱いせず None
     fs::write(&saved_dir, "not a directory").unwrap();
-    assert!(saved_output(&input_path, ExternalPreviewFormat::Html).unwrap().is_none());
+    assert!(saved_output(&input_path, ExternalPreviewFormat::Html)
+        .unwrap()
+        .is_none());
     fs::remove_file(&saved_dir).unwrap();
 
     // 空ディレクトリ（index.html なし）も None
     fs::create_dir(&saved_dir).unwrap();
-    assert!(saved_output(&input_path, ExternalPreviewFormat::Html).unwrap().is_none());
+    assert!(saved_output(&input_path, ExternalPreviewFormat::Html)
+        .unwrap()
+        .is_none());
 
     // index.html があれば Ok(Some)
     fs::write(saved_dir.join("index.html"), "<html>ok</html>").unwrap();
-    assert!(saved_output(&input_path, ExternalPreviewFormat::Html).unwrap().is_some());
+    assert!(saved_output(&input_path, ExternalPreviewFormat::Html)
+        .unwrap()
+        .is_some());
 }
 
 // Feature: 同フォルダ外部プレビューのシンボリックリンク・リパースポイント拒否
@@ -1231,7 +1392,11 @@ fn existing_output_rejects_junction_and_symlink_outputs() {
     let link_dir = directory.path().join("link_dir");
     fs::create_dir_all(&link_dir).unwrap();
     let link_input = link_dir.join("score.abc");
-    fs::write(link_dir.join("score.html"), "<html>sibling-in-other-dir</html>").unwrap();
+    fs::write(
+        link_dir.join("score.html"),
+        "<html>sibling-in-other-dir</html>",
+    )
+    .unwrap();
     let input_symlink_created = {
         #[cfg(windows)]
         {
@@ -1355,7 +1520,10 @@ fn cleanup_all_terminates_active_child_and_removes_job_dir() {
             .unwrap()
             .filter_map(Result::ok)
             .collect();
-        assert!(remaining.is_empty(), "expected active job dir to be removed");
+        assert!(
+            remaining.is_empty(),
+            "expected active job dir to be removed"
+        );
     }
 }
 
@@ -1374,7 +1542,12 @@ fn runs_in_memory_external_preview_reuses_and_saves_without_temp_dir() {
     // {output} を含む引数はメモリ出力方式では拒否される
     let rejected = run_external_preview_in_memory_with_runtime(
         Path::new("cmd.exe"),
-        &["/C".into(), "echo".into(), "{file}".into(), "{output}".into()],
+        &[
+            "/C".into(),
+            "echo".into(),
+            "{file}".into(),
+            "{output}".into(),
+        ],
         &input_path,
         &AtomicBool::new(false),
         None,
@@ -1407,7 +1580,10 @@ fn runs_in_memory_external_preview_reuses_and_saves_without_temp_dir() {
         None,
     )
     .expect("in-memory external preview must succeed");
-    assert_eq!(String::from_utf8_lossy(&bytes), "<!doctype html><p>hello-memory</p>");
+    assert_eq!(
+        String::from_utf8_lossy(&bytes),
+        "<!doctype html><p>hello-memory</p>"
+    );
 
     let config = ExternalPreviewConfigKey::normalized(
         &executable.to_string_lossy(),
@@ -1483,7 +1659,11 @@ fn enforces_memory_output_size_limit_and_evicts_oldest_unprotected_entries() {
 
     // 1) 単一出力サイズ上限超過の拒否
     let script_path = directory.path().join("big-stdout.ps1");
-    fs::write(&script_path, "param([string]$InputPath)\n[Console]::Out.Write('x' * 2048)\n").unwrap();
+    fs::write(
+        &script_path,
+        "param([string]$InputPath)\n[Console]::Out.Write('x' * 2048)\n",
+    )
+    .unwrap();
     let exceeded = run_external_preview_in_memory_with_limit(
         Path::new("powershell.exe"),
         &[
@@ -1547,7 +1727,16 @@ fn enforces_memory_output_size_limit_and_evicts_oldest_unprotected_entries() {
         )
         .unwrap();
 
-    assert!(operations.get_memory_output(&path_a).is_some(), "protected output must remain");
-    assert!(operations.get_memory_output(&path_b).is_none(), "oldest unprotected output must be evicted");
-    assert!(operations.get_memory_output(&path_c).is_some(), "newest output must remain");
+    assert!(
+        operations.get_memory_output(&path_a).is_some(),
+        "protected output must remain"
+    );
+    assert!(
+        operations.get_memory_output(&path_b).is_none(),
+        "oldest unprotected output must be evicted"
+    );
+    assert!(
+        operations.get_memory_output(&path_c).is_some(),
+        "newest output must remain"
+    );
 }

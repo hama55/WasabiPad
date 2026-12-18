@@ -1,10 +1,11 @@
-import type { Pos, ViewerSelection } from "../api";
-import { comparePos } from "../editor/editor-math";
+import type { ViewerSelection } from "../api";
+import { comparePos } from "../shared/pos";
+import type { ViewerSelectionWithCaret } from "../shared/inline-preview-protocol";
 import {
   csvCellSourceOffsetAtDisplayOffset,
   csvSourcePositionAtOffset,
 } from "./csv-viewer";
-import { DEFAULT_CSV_DELIMITER } from "./viewer-delimiter";
+import { DEFAULT_CSV_DELIMITER } from "../shared/viewer-delimiter";
 import {
   MARKDOWN_SOURCE_OFFSET_END,
   MARKDOWN_SOURCE_OFFSET_START,
@@ -12,7 +13,7 @@ import {
   markdownSourcePositionAtOffset,
 } from "./viewer-markdown-source-map";
 
-export type ViewerSelectionWithCaret = ViewerSelection & { caret?: Pos };
+export type { ViewerSelectionWithCaret };
 
 function markdownBreakOffsetAtPoint(node: Node, offset: number): number | null {
   if (node.nodeType !== Node.ELEMENT_NODE) return null;

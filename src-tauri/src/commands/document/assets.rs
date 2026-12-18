@@ -10,7 +10,9 @@ pub(crate) async fn save_pasted_image(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        Ok(with_doc(&state, |doc| doc.save_pasted_image(&bytes, &mime_type))??)
+        Ok(with_doc(&state, |doc| {
+            doc.save_pasted_image(&bytes, &mime_type)
+        })??)
     })
     .await?
 }
@@ -128,7 +130,6 @@ pub(crate) async fn apply_diagram_edit(
     .await?
 }
 
-
 #[tauri::command]
 pub(crate) async fn read_archive_asset(
     archive_path: String,
@@ -151,7 +152,9 @@ pub(crate) async fn read_archive_asset(
         let state = app.state::<Mutex<DocState>>();
         let archive = PathBuf::from(archive_path);
         let cache = access::validated_preview_cache_optional(cache_directory.as_deref())?;
-        let plan = with_doc(&state, |doc| doc.prepare_archive_asset_read(&archive, &entry))??;
+        let plan = with_doc(&state, |doc| {
+            doc.prepare_archive_asset_read(&archive, &entry)
+        })??;
         Ok::<Vec<u8>, IpcError>(plan.read_with_cache(cache.as_ref())?)
     })
     .await??;
@@ -184,4 +187,3 @@ pub(crate) async fn read_file_asset(
     .await??;
     Ok(tauri::ipc::Response::new(bytes))
 }
-

@@ -67,8 +67,13 @@ impl Doc {
                 match fileio::stamp(path) {
                     Ok(current) if current != stored => {
                         let conflict = fileio::conflict_path(path);
-                        let transaction =
-                            fileio::begin_save_with_progress(&conflict, &self.buf, enc, eol, on_progress)?;
+                        let transaction = fileio::begin_save_with_progress(
+                            &conflict,
+                            &self.buf,
+                            enc,
+                            eol,
+                            on_progress,
+                        )?;
                         transaction
                             .commit(&conflict)
                             .map_err(fileio::SaveCommitError::into_error)?;
@@ -85,11 +90,10 @@ impl Doc {
         if !self.buf.is_index_complete() {
             self.buf.wait_for_index()?;
         }
-        let transaction =
-            fileio::begin_save_with_progress(path, &self.buf, enc, eol, on_progress)?;
+        let transaction = fileio::begin_save_with_progress(path, &self.buf, enc, eol, on_progress)?;
         let workspace_root = self.source.folder_root().map(Path::to_path_buf);
         // 差し替え中だけ旧mmap/ハンドルを解放する。失敗時は編集中の内容と監視状態を戻す。
-        let mut old_buf = std::mem::replace(&mut self.buf, TextBuffer::new());
+        let mut old_buf = std::mem::take(&mut self.buf);
         let old_source_file = if same_target {
             self.source.take_source_file()
         } else {
@@ -145,7 +149,7 @@ impl Doc {
                         path,
                         next_open_as.and_then(OpenAs::extension),
                     ))
-                    .then(|| buffer_lines(&self.buf));
+                .then(|| buffer_lines(&self.buf));
                 let stamp = match fileio::stamp(path) {
                     Ok(stamp) => Some(stamp),
                     Err(stamp_error) => {
@@ -241,5 +245,4 @@ impl Doc {
             }),
         }
     }
-
 }

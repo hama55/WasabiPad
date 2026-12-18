@@ -220,7 +220,10 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(full.status(), 200);
-        assert_eq!(full.headers().get("Content-Type").unwrap(), "application/pdf");
+        assert_eq!(
+            full.headers().get("Content-Type").unwrap(),
+            "application/pdf"
+        );
         assert_eq!(full.body(), b"%PDF-1.7\n0123456789");
 
         let head = previews.serve(
@@ -298,8 +301,12 @@ mod tests {
         let previews = PdfPreviews::default();
         let id1 = "935b41d8-d3a4-40af-979c-e9feb50e9ee1";
         let id2 = "935b41d8-d3a4-40af-979c-e9feb50e9ee2";
-        previews.register(id1.into(), pdf.clone(), "viewer-1".into()).unwrap();
-        previews.register(id2.into(), pdf, "viewer-2".into()).unwrap();
+        previews
+            .register(id1.into(), pdf.clone(), "viewer-1".into())
+            .unwrap();
+        previews
+            .register(id2.into(), pdf, "viewer-2".into())
+            .unwrap();
         let req = |id: &str| {
             Request::builder()
                 .uri(format!("/{id}/document.pdf"))

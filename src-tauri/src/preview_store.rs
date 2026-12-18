@@ -207,7 +207,10 @@ mod tests {
         ));
         std::fs::write(&path, b"0123456789").unwrap();
 
-        assert_eq!(read_bounded_asset(&path, 16, false), Some((10, b"0123456789".to_vec())));
+        assert_eq!(
+            read_bounded_asset(&path, 16, false),
+            Some((10, b"0123456789".to_vec()))
+        );
         assert_eq!(read_bounded_asset(&path, 16, true), Some((10, Vec::new())));
         assert_eq!(read_bounded_asset(&path, 4, false), None);
 

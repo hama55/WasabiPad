@@ -1,4 +1,4 @@
-import type { TextDiffResult, ViewerFormat, ViewerPayload } from "../api";
+import type { Pos, TextDiffResult, ViewerFormat, ViewerPayload, ViewerSelection } from "../api";
 import type { ExternalPreviewSourceKind } from "../generated/ExternalPreviewSourceKind";
 import {
   EXTERNAL_PREFERENCE_READY,
@@ -12,9 +12,10 @@ import {
   isExternalSourceNavigationRequest,
   type ExternalSourceNavigationRequest,
 } from "./external-source-navigation";
-import { isViewerFormat, type EnabledStandardPreviews } from "../viewer/viewer-formats";
-import { isViewerPayload, isViewerSelection } from "../viewer/viewer-payload";
-import type { ViewerSelectionWithCaret } from "../viewer/viewer-selection";
+import { isViewerFormat, type EnabledStandardPreviews } from "./viewer-formats";
+import { isViewerPayload, isViewerSelection } from "./viewer-payload";
+
+export type ViewerSelectionWithCaret = ViewerSelection & { caret?: Pos };
 
 export const INLINE_PREVIEW_MESSAGES = {
   READY_MESSAGE: "wasabipad-viewer-ready",

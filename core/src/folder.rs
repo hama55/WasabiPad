@@ -37,23 +37,43 @@ pub struct TreeMetadata {
 }
 
 pub fn tree_metadata(path: &Path, include_counts: bool) -> TreeMetadata {
-    let mut result = TreeMetadata { size: 0, modified: None, incomplete: false, is_link: false, child_count: None };
+    let mut result = TreeMetadata {
+        size: 0,
+        modified: None,
+        incomplete: false,
+        is_link: false,
+        child_count: None,
+    };
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(_) => { result.incomplete = true; return result; }
+        Err(_) => {
+            result.incomplete = true;
+            return result;
+        }
     };
     let is_link = crate::link::is_link_path(path, &metadata);
-    match metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()) {
+    match metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+    {
         Some(time) => result.modified = Some(time.as_millis().min(u64::MAX as u128) as u64),
         None => result.incomplete = true,
     }
-    if is_link { result.is_link = true; return result; }
-    if metadata.is_file() { result.size = metadata.len(); }
+    if is_link {
+        result.is_link = true;
+        return result;
+    }
+    if metadata.is_file() {
+        result.size = metadata.len();
+    }
     if include_counts && metadata.is_dir() {
         if let Ok(entries) = std::fs::read_dir(path) {
             let mut count = 0;
             for entry in entries.take(100) {
-                if entry.is_err() { return result; }
+                if entry.is_err() {
+                    return result;
+                }
                 count += 1;
             }
             result.child_count = Some(count);
@@ -108,7 +128,9 @@ pub fn list_children(root: &Path, rel_dir: &str) -> std::io::Result<Vec<FolderEn
         let link_info = crate::link::inspect_link_entry(&entry_path, &symlink_meta);
         items.push(FolderEntry {
             name,
-            is_archive: !link_info.is_dir && !link_info.is_link && is_lazy_archive_path(&entry_path),
+            is_archive: !link_info.is_dir
+                && !link_info.is_link
+                && is_lazy_archive_path(&entry_path),
             is_dir: link_info.is_dir,
             is_link: link_info.is_link.then_some(true),
             link_target: link_info.link_target,
@@ -145,7 +167,11 @@ pub fn natural_name_cmp(a: &str, b: &str) -> Ordering {
                 let bv = bn.trim_start_matches('0');
                 let av = if av.is_empty() { "0" } else { av };
                 let bv = if bv.is_empty() { "0" } else { bv };
-                let ord = av.len().cmp(&bv.len()).then_with(|| av.cmp(bv)).then_with(|| an.len().cmp(&bn.len()));
+                let ord = av
+                    .len()
+                    .cmp(&bv.len())
+                    .then_with(|| av.cmp(bv))
+                    .then_with(|| an.len().cmp(&bn.len()));
                 if ord != Ordering::Equal {
                     return ord;
                 }
@@ -173,7 +199,8 @@ mod tests {
     // Then: 直下が0〜99件なら実数、100件以上なら100を返す
     #[test]
     fn folder_metadata_counts_direct_children_up_to_one_hundred() {
-        let root = std::env::temp_dir().join(format!("wasabipad_metadata_count_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("wasabipad_metadata_count_{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         assert_eq!(super::tree_metadata(&root, true).child_count, Some(0));
         std::fs::create_dir(root.join("sub")).unwrap();
@@ -181,19 +208,26 @@ mod tests {
         std::fs::write(root.join(".hidden"), "hidden").unwrap();
         assert_eq!(super::tree_metadata(&root, true).child_count, Some(2));
         assert_eq!(super::tree_metadata(&root, false).child_count, None);
-        for index in 2..9 { std::fs::write(root.join(format!("file{index}")), "").unwrap(); }
+        for index in 2..9 {
+            std::fs::write(root.join(format!("file{index}")), "").unwrap();
+        }
         assert_eq!(super::tree_metadata(&root, true).child_count, Some(9));
         std::fs::write(root.join("file9"), "").unwrap();
         assert_eq!(super::tree_metadata(&root, true).child_count, Some(10));
         std::fs::write(root.join("file10"), "").unwrap();
         assert_eq!(super::tree_metadata(&root, true).child_count, Some(11));
-        for index in 11..99 { std::fs::write(root.join(format!("file{index}")), "").unwrap(); }
+        for index in 11..99 {
+            std::fs::write(root.join(format!("file{index}")), "").unwrap();
+        }
         assert_eq!(super::tree_metadata(&root, true).child_count, Some(99));
         std::fs::write(root.join("file99"), "").unwrap();
         assert_eq!(super::tree_metadata(&root, true).child_count, Some(100));
         std::fs::write(root.join("file100"), "").unwrap();
         assert_eq!(super::tree_metadata(&root, true).child_count, Some(100));
-        assert_eq!(super::tree_metadata(&root.join("file9"), true).child_count, None);
+        assert_eq!(
+            super::tree_metadata(&root.join("file9"), true).child_count,
+            None
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -221,7 +255,8 @@ mod tests {
     // Then: 完全な集計値として扱わない
     #[test]
     fn missing_metadata_is_incomplete() {
-        let path = std::env::temp_dir().join(format!("wasabipad_missing_metadata_{}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("wasabipad_missing_metadata_{}", std::process::id()));
         assert!(super::tree_metadata(&path, false).incomplete);
     }
 
@@ -231,12 +266,20 @@ mod tests {
     // Then: フォルダ自身の日時を返す
     #[test]
     fn folder_metadata_uses_own_time() {
-        let root = std::env::temp_dir().join(format!("wasabipad_metadata_time_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("wasabipad_metadata_time_{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let file = std::fs::File::create(root.join("file.txt")).unwrap();
         let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
-        file.set_times(std::fs::FileTimes::new().set_modified(time)).unwrap();
-        let own_time = std::fs::metadata(&root).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        file.set_times(std::fs::FileTimes::new().set_modified(time))
+            .unwrap();
+        let own_time = std::fs::metadata(&root)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
         assert_eq!(super::tree_metadata(&root, false).modified, Some(own_time));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -244,9 +287,20 @@ mod tests {
     #[test]
     fn numbers_compare_by_value_not_by_digit_count() {
         assert_eq!(natural_name_cmp("memo2.txt", "memo10.txt"), Ordering::Less);
-        assert_eq!(natural_name_cmp("memo10.txt", "memo2.txt"), Ordering::Greater);
-        assert_eq!(natural_name_cmp("Memo2", "memo2"), Ordering::Equal, "大小文字は無視する");
-        assert_eq!(natural_name_cmp("memo02", "memo2"), Ordering::Greater, "ゼロ埋めは後ろ");
+        assert_eq!(
+            natural_name_cmp("memo10.txt", "memo2.txt"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            natural_name_cmp("Memo2", "memo2"),
+            Ordering::Equal,
+            "大小文字は無視する"
+        );
+        assert_eq!(
+            natural_name_cmp("memo02", "memo2"),
+            Ordering::Greater,
+            "ゼロ埋めは後ろ"
+        );
     }
 
     #[test]
@@ -257,7 +311,11 @@ mod tests {
         std::fs::write(root.join("a10.txt"), "").unwrap();
         std::fs::write(root.join("a2.txt"), "").unwrap();
 
-        let names: Vec<String> = list_children(&root, "").unwrap().into_iter().map(|e| e.name).collect();
+        let names: Vec<String> = list_children(&root, "")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
         assert_eq!(names, vec!["sub2", "sub10", "a2.txt", "a10.txt"]);
         assert!(list_children(&root, "missing").is_err());
         std::fs::remove_dir_all(root).unwrap();
@@ -275,8 +333,14 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("wasabipad_folder_lnk_ws_{}_{unique}", std::process::id()));
-        let ext = std::env::temp_dir().join(format!("wasabipad_folder_lnk_ext_{}_{unique}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad_folder_lnk_ws_{}_{unique}",
+            std::process::id()
+        ));
+        let ext = std::env::temp_dir().join(format!(
+            "wasabipad_folder_lnk_ext_{}_{unique}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(ext.join("api")).unwrap();
         let design = ext.join("api/design.md");
@@ -323,7 +387,8 @@ mod tests {
     // Then: 返却件数は MAX_ENTRIES (2000) 件で、先頭に 2 個のサブフォルダが含まれる
     #[test]
     fn list_children_preserves_directories_and_truncates_to_max_entries() {
-        let root = std::env::temp_dir().join(format!("wasabipad_folder_cap_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("wasabipad_folder_cap_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("z_dir_1")).unwrap();
         std::fs::create_dir_all(root.join("z_dir_2")).unwrap();

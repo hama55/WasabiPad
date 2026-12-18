@@ -1,7 +1,7 @@
 import type { OpenAs, ViewerFormat } from "../api";
 import { IMAGE_MIME_TYPES } from "./image-formats";
 import { OFFICE_EXTENSIONS, VIDEO_EXTENSIONS } from "../generated/Protocol";
-import { MENU_ICON, type MenuIconClass } from "../shared/menu-icons";
+import { MENU_ICON, type MenuIconClass } from "./menu-icons";
 
 export interface ViewerFormatOpenAsEntry {
   readonly id: OpenAs;

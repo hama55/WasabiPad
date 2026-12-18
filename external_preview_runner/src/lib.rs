@@ -58,7 +58,10 @@ mod template_tests {
             PathBuf::from(r"D:\Windows\explorer.exe")
         );
         assert_eq!(
-            resolve_system_root_executable(Some(OsStr::new(r"D:\Windows")), r"System32\taskkill.exe"),
+            resolve_system_root_executable(
+                Some(OsStr::new(r"D:\Windows")),
+                r"System32\taskkill.exe"
+            ),
             PathBuf::from(r"D:\Windows\System32\taskkill.exe")
         );
         assert_eq!(
@@ -75,4 +78,3 @@ mod template_tests {
         );
     }
 }
-

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodeCsvDelimiters } from "./viewer-delimiter";
+import { encodeCsvDelimiters } from "../shared/viewer-delimiter";
 import {
   csvCellBounds,
   csvCellBoundsForColumns,

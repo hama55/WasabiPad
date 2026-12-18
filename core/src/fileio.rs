@@ -3,11 +3,13 @@
 // それ未満は RAM に読み込んでハンドルを即解放し、他アプリからの編集を許す
 // (外部変更は FileStamp の比較で検知する)。保存はストリーム書き。
 use crate::buffer::{Store, TextBuffer};
-use crate::document_types::{DocumentSaveProgress, SaveProgressPhase};
-pub use crate::encoding::{
-    modified_at, modified_at_from_stamp_or_path, stamp, Encoding, EncodingId, Eol, FileStamp,
-};
+use crate::document_types::{DocumentSaveProgress, Entry, SaveProgressPhase};
 use crate::encoding::stamp_of;
+pub(crate) use crate::encoding::{decode, detect_eol, sanitize_binary_text};
+pub use crate::encoding::{
+    is_load_cancelled, modified_at, modified_at_from_stamp_or_path, stamp, Encoding, EncodingId,
+    Eol, FileStamp, LoadProgress, LOAD_CANCELLED_ERROR,
+};
 use crate::hugebuf::HugeBuf;
 use encoding_rs::SHIFT_JIS;
 use std::borrow::Cow;
@@ -23,24 +25,14 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 pub const MMAP_THRESHOLD: u64 = 100 * 1024 * 1024;
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-pub const LOAD_CANCELLED_ERROR: &str = crate::protocol::ERR_DOCUMENT_OPEN_CANCELLED;
-pub type LoadProgress<'a> = dyn FnMut(u64, u64) -> bool + 'a;
-
-pub fn load_cancelled_error() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, LOAD_CANCELLED_ERROR)
-}
-
-pub fn is_load_cancelled(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::Interrupted && error.to_string() == LOAD_CANCELLED_ERROR
-}
 
 pub struct Opened {
     pub buf: TextBuffer,
     pub enc: Encoding,
     pub eol: Eol,
     // ZIP/.xls のエントリ一覧 (閲覧専用のフォルダビュー用)。buf は先頭エントリ
-    pub entries: Option<Vec<crate::ziptext::Entry>>,
-    pub byte_len: u64,             // ステータスバー表示用。開いた実体のバイト数
+    pub entries: Option<Vec<Entry>>,
+    pub byte_len: u64, // ステータスバー表示用。開いた実体のバイト数
     pub is_binary: bool,
     pub source_file: Option<File>, // mmap/アーカイブのみ排他保持。小ファイルは None
     pub stamp: Option<FileStamp>,  // ハンドル非保持 (=外部編集可) の場合のみ Some
@@ -87,7 +79,7 @@ pub(crate) fn is_binary_for_encoding(bytes: &[u8], enc: Encoding) -> bool {
     }
 }
 
-fn opened_from_entries(entries: Vec<crate::ziptext::Entry>, source_file: File) -> Opened {
+fn opened_from_entries(entries: Vec<Entry>, source_file: File) -> Opened {
     let byte_len = entries[0].text.len() as u64;
     Opened {
         buf: TextBuffer::from_text(&entries[0].text),
@@ -98,53 +90,6 @@ fn opened_from_entries(entries: Vec<crate::ziptext::Entry>, source_file: File) -
         is_binary: false,
         source_file: Some(source_file),
         stamp: None,
-    }
-}
-
-pub(crate) fn is_binary_sample(sample: &[u8], file_len: u64, enc: Encoding) -> bool {
-    let truncated = (sample.len() as u64) < file_len;
-    match enc {
-        Encoding::Utf8 { .. } => {
-            let body = sample.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(sample);
-            if body.contains(&0) {
-                return true;
-            }
-            match std::str::from_utf8(body) {
-                Ok(_) => false,
-                Err(error) => !(truncated && error.error_len().is_none()),
-            }
-        }
-        Encoding::ShiftJis => {
-            if sample.contains(&0) {
-                return true;
-            }
-            let check = if truncated && sample.len() > 2 {
-                &sample[..sample.len() - 1]
-            } else {
-                sample
-            };
-            let (_, had_errors) = SHIFT_JIS.decode_without_bom_handling(check);
-            had_errors
-        }
-        Encoding::Utf16Le => {
-            let body = sample.strip_prefix(&[0xFF, 0xFE]).unwrap_or(sample);
-            if !truncated && !body.len().is_multiple_of(2) {
-                return true;
-            }
-            let mut even_len = body.len() & !1;
-            if truncated && even_len >= 2 {
-                let last_unit = u16::from_le_bytes([body[even_len - 2], body[even_len - 1]]);
-                if (0xD800..=0xDBFF).contains(&last_unit) {
-                    even_len -= 2;
-                }
-            }
-            let check = &body[..even_len];
-            if check.as_chunks::<2>().0.contains(&[0x00, 0x00]) {
-                return true;
-            }
-            let (_, had_errors) = encoding_rs::UTF_16LE.decode_without_bom_handling(check);
-            had_errors
-        }
     }
 }
 
@@ -313,38 +258,6 @@ fn read_released(
     })
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> (String, Encoding) {
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return (
-            String::from_utf8_lossy(&bytes[3..]).into_owned(),
-            Encoding::Utf8 { bom: true },
-        );
-    }
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        let (cow, _, _) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
-        return (cow.into_owned(), Encoding::Utf16Le);
-    }
-    match std::str::from_utf8(bytes) {
-        Ok(s) => (s.to_string(), Encoding::Utf8 { bom: false }),
-        Err(_) => {
-            let (cow, _, _) = SHIFT_JIS.decode(bytes);
-            (cow.into_owned(), Encoding::ShiftJis)
-        }
-    }
-}
-
-pub(crate) fn sanitize_binary_text(text: String) -> String {
-    text.chars()
-        .map(|ch| {
-            if ch == '\u{FFFD}' || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .collect()
-}
-
 fn decode_with_binary_state(
     bytes: &[u8],
     forced_encoding: Option<Encoding>,
@@ -355,7 +268,11 @@ fn decode_with_binary_state(
         None => is_binary_bytes(bytes),
     };
     let (text, enc) = decode_fn(bytes)?;
-    let text = if is_binary { sanitize_binary_text(text) } else { text };
+    let text = if is_binary {
+        sanitize_binary_text(text)
+    } else {
+        text
+    };
     Ok((text, enc, is_binary))
 }
 
@@ -526,52 +443,6 @@ fn decode_as(bytes: &[u8], requested: Encoding) -> io::Result<(String, Encoding)
             Ok((text.into_owned(), Encoding::Utf16Le))
         }
     }
-}
-
-pub(crate) fn detect_huge_format(bytes: &[u8]) -> (Encoding, usize, Eol) {
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        return (Encoding::Utf16Le, 2, detect_eol_utf16le(&bytes[2..]));
-    }
-    let (enc, bom) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        (Encoding::Utf8 { bom: true }, 3)
-    } else if valid_utf8_prefix(bytes) {
-        (Encoding::Utf8 { bom: false }, 0)
-    } else {
-        (Encoding::ShiftJis, 0)
-    };
-    (enc, bom, detect_eol_bytes(&bytes[bom..]))
-}
-
-pub(crate) fn detect_eol_utf16le(bytes: &[u8]) -> Eol {
-    let even_len = bytes.len() & !1;
-    for p in memchr::memchr_iter(b'\n', &bytes[..even_len]) {
-        if (p & 1) == 0 && bytes[p + 1] == 0x00 {
-            if p >= 2 && bytes[p - 2] == b'\r' && bytes[p - 1] == 0x00 {
-                return Eol::Crlf;
-            }
-            return Eol::Lf;
-        }
-    }
-    Eol::Crlf
-}
-
-fn valid_utf8_prefix(bytes: &[u8]) -> bool {
-    match std::str::from_utf8(bytes) {
-        Ok(_) => true,
-        Err(error) => error.error_len().is_none() && bytes.len() - error.valid_up_to() < 4,
-    }
-}
-
-pub(crate) fn detect_eol_bytes(bytes: &[u8]) -> Eol {
-    match memchr::memchr(b'\n', bytes) {
-        Some(i) if i > 0 && bytes[i - 1] == b'\r' => Eol::Crlf,
-        Some(_) => Eol::Lf,
-        None => Eol::Crlf,
-    }
-}
-
-pub(crate) fn detect_eol(text: &str) -> Eol {
-    detect_eol_bytes(text.as_bytes())
 }
 
 fn encode_str<'a>(enc: Encoding, s: &'a str) -> io::Result<Cow<'a, [u8]>> {
@@ -795,11 +666,7 @@ pub fn begin_save_with_progress(
     Ok(SaveTransaction { temp: Some(tmp) })
 }
 
-pub fn encode_buffer_to_bytes(
-    buf: &TextBuffer,
-    enc: Encoding,
-    eol: Eol,
-) -> io::Result<Vec<u8>> {
+pub fn encode_buffer_to_bytes(buf: &TextBuffer, enc: Encoding, eol: Eol) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut noop = |_| {};
     let mut tracker = SaveProgressTracker::new(1, &mut noop);
@@ -978,7 +845,10 @@ mod tests {
         assert_eq!(crate::protocol::format_byte_size(1023), "1023 B");
         assert_eq!(crate::protocol::format_byte_size(1024), "1.0 kB");
         assert_eq!(crate::protocol::format_byte_size(1024 * 1024), "1.0 MB");
-        assert_eq!(crate::protocol::format_byte_size(1024 * 1024 * 1024), "1.0 GB");
+        assert_eq!(
+            crate::protocol::format_byte_size(1024 * 1024 * 1024),
+            "1.0 GB"
+        );
     }
 
     #[test]
@@ -1186,10 +1056,8 @@ mod tests {
     // Then: TextBuffer は空のまま is_binary=true で即座に返却される
     #[test]
     fn sqlite_and_pdf_bypass_text_scanning_via_binary_metadata() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_binary_meta_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_binary_meta_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("sample.db");
@@ -1253,22 +1121,19 @@ mod tests {
     #[test]
     fn forced_encoding_fallback_sanitizes_binary_content() {
         let path = unique_temp_path("forced_binary");
-        std::fs::write(&path, [
-            0x41, 0x00, // A
-            0x00, 0x00, // NUL
-            0x42, 0x00, // B
-            0x0A, 0x00, // LF
-        ])
-        .unwrap();
-
-        let opened = open_buffer_as_impl_with_progress(
+        std::fs::write(
             &path,
-            &path,
-            Encoding::Utf16Le,
-            0,
-            None,
+            [
+                0x41, 0x00, // A
+                0x00, 0x00, // NUL
+                0x42, 0x00, // B
+                0x0A, 0x00, // LF
+            ],
         )
         .unwrap();
+
+        let opened =
+            open_buffer_as_impl_with_progress(&path, &path, Encoding::Utf16Le, 0, None).unwrap();
 
         assert!(opened.buf.is_huge());
         assert!(opened.is_binary);
@@ -1408,7 +1273,13 @@ mod tests {
         expected[0].insert_str(0, "HEAD:");
         // チャンク2の先頭行を編集（チャンク1とチャンク3..末尾が未編集ラン）
         let mid_line = crate::hugebuf::CHUNK * 2;
-        buf.insert(crate::buffer::Pos { line: mid_line, col: 0 }, "MID:");
+        buf.insert(
+            crate::buffer::Pos {
+                line: mid_line,
+                col: 0,
+            },
+            "MID:",
+        );
         expected[mid_line].insert_str(0, "MID:");
 
         let mut events = Vec::new();

@@ -3,8 +3,8 @@
 // 配色モードだけは localStorage に残す (ウィンドウ間の即時同期を storage イベントに任せるため)。
 import type { WorkspaceSearchOptions } from "../api";
 import { loadSettings as loadSettingsJson, updateSetting } from "../api";
-import { clampSearchOptions, DEFAULT_SEARCH_OPTIONS } from "../workspace/workspace-search-options";
-import { DEFAULT_ENABLED_STANDARD_PREVIEWS } from "../viewer/viewer-formats";
+import { clampSearchOptions, DEFAULT_SEARCH_OPTIONS } from "../shared/workspace-search-options";
+import { DEFAULT_ENABLED_STANDARD_PREVIEWS } from "../shared/viewer-formats";
 import {
   DEFAULT_USER_SETTINGS,
   DEFAULTS,
@@ -14,9 +14,9 @@ import {
 } from "./settings-schema";
 
 export * from "./settings-schema";
-export { SIDEBAR_MAX_WIDTH, clampSidebarWidth } from "../preview/preview-layout";
+export { SIDEBAR_MAX_WIDTH, clampSidebarWidth } from "../shared/preview-layout";
 export type { RegisteredCommand } from "./registered-command-model";
-export type { ExternalPreviewAdapter } from "../preview/external-preview-adapter-model";
+export type { ExternalPreviewAdapter } from "../shared/external-preview-adapter-model";
 
 export type SettingListener<K extends keyof Settings> = (
   value: Settings[K],

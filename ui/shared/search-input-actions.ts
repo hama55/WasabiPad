@@ -1,7 +1,7 @@
 import { readClipboardText as readText, writeClipboardText as writeText } from "../platform";
-import { showMenu } from "../shared/menu";
-import { createMenuIcon, MENU_ICON } from "../shared/menu-icons";
-import { MENU_LABELS } from "../shared/menu-labels";
+import { showMenu } from "./menu";
+import { createMenuIcon, MENU_ICON } from "./menu-icons";
+import { MENU_LABELS } from "./menu-labels";
 
 export interface SearchInputActionsOptions {
   allowTauriClipboard?: boolean;

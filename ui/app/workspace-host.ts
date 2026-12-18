@@ -1,6 +1,6 @@
 import { AddressBar, type AddressBarPorts } from "../shared/addressbar";
-import { FavBar, type FavBarPorts } from "./favbar";
-import { Sidebar, type SidebarPorts } from "./sidebar";
+import { FavBar, type FavBarPorts } from "../workspace/favbar";
+import { Sidebar, type SidebarPorts } from "../workspace/sidebar";
 import type { WorkspaceSearchOptions } from "../api";
 import { FileStatusBar } from "../document/statusbar";
 

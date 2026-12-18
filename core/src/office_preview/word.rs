@@ -24,7 +24,11 @@ struct WordContext<'a> {
 }
 
 impl<'a> WordContext<'a> {
-    fn load_media_block(&mut self, target_path: &str, alt: String) -> Result<OfficeBlock, OfficeError> {
+    fn load_media_block(
+        &mut self,
+        target_path: &str,
+        alt: String,
+    ) -> Result<OfficeBlock, OfficeError> {
         load_media_block(
             self.pkg,
             &mut self.media,
@@ -192,8 +196,8 @@ fn apply_sect_pr_child(
     if name == b"pgSz" {
         let mut w = twips_to_px(attr_value(e, reader, b"w"), cur.width_px);
         let mut h = twips_to_px(attr_value(e, reader, b"h"), cur.height_px);
-        let orient_landscape = attr_value(e, reader, b"orient")
-            .is_some_and(|v| v.eq_ignore_ascii_case("landscape"));
+        let orient_landscape =
+            attr_value(e, reader, b"orient").is_some_and(|v| v.eq_ignore_ascii_case("landscape"));
         if orient_landscape && w < h {
             std::mem::swap(&mut w, &mut h);
         }
@@ -259,7 +263,7 @@ fn parse_styles(
             Ok(Event::Empty(ref e)) => {
                 if current_id.is_some() {
                     let qname = e.name();
-                let name = local_name(qname.as_ref());
+                    let name = local_name(qname.as_ref());
                     check_style_hint(e, &reader, name, &mut current_level);
                 }
             }
@@ -352,7 +356,9 @@ fn parse_numbering(
                         cur_ilvl = attr_value(e, &reader, b"ilvl").and_then(|v| v.parse().ok());
                     }
                     b"num" => cur_num = attr_value(e, &reader, b"numId"),
-                    b"numFmt" => record_num_fmt(e, &reader, &cur_abs, cur_ilvl, &mut abstract_level_ordered),
+                    b"numFmt" => {
+                        record_num_fmt(e, &reader, &cur_abs, cur_ilvl, &mut abstract_level_ordered)
+                    }
                     b"abstractNumId" => record_num_link(e, &reader, &cur_num, &mut num_to_abstract),
                     _ => {}
                 }
@@ -361,7 +367,9 @@ fn parse_numbering(
                 let qname = e.name();
                 let name = local_name(qname.as_ref());
                 match name {
-                    b"numFmt" => record_num_fmt(e, &reader, &cur_abs, cur_ilvl, &mut abstract_level_ordered),
+                    b"numFmt" => {
+                        record_num_fmt(e, &reader, &cur_abs, cur_ilvl, &mut abstract_level_ordered)
+                    }
                     b"abstractNumId" => record_num_link(e, &reader, &cur_num, &mut num_to_abstract),
                     _ => {}
                 }
@@ -420,7 +428,10 @@ fn parse_notes(
     ctx: &mut WordContext<'_>,
 ) -> Result<Vec<OfficeNoteItem>, OfficeError> {
     let path = find_rel_target(doc_rels, rel_suffix, fallback_path);
-    let Some(bytes) = ctx.pkg.read_entry_optional(&path, MAX_OFFICE_XML_ENTRY_BYTES)? else {
+    let Some(bytes) = ctx
+        .pkg
+        .read_entry_optional(&path, MAX_OFFICE_XML_ENTRY_BYTES)?
+    else {
         return Ok(Vec::new());
     };
     let note_rels = ctx.pkg.read_rels(&path, ctx.deadline)?;
@@ -443,9 +454,13 @@ fn parse_notes(
                     let id = attr_value(e, &reader, b"id").unwrap_or_default();
                     let is_separator = matches!(
                         note_type.as_deref(),
-                        Some("separator") | Some("continuationSeparator") | Some("continuationNotice")
-                    ) || id == "-1" || id == "0";
-                    let blocks = parse_container_blocks(&mut reader, item_tag, &note_rels, ctx, depth)?;
+                        Some("separator")
+                            | Some("continuationSeparator")
+                            | Some("continuationNotice")
+                    ) || id == "-1"
+                        || id == "0";
+                    let blocks =
+                        parse_container_blocks(&mut reader, item_tag, &note_rels, ctx, depth)?;
                     depth = depth.saturating_sub(1);
                     if !is_separator && !blocks.is_empty() {
                         notes.push(OfficeNoteItem {
@@ -651,7 +666,9 @@ fn parse_paragraph(
                         }
                     }
                     b"outlineLvl" if in_ppr && heading_level.is_none() => {
-                        if let Some(val) = attr_value(e, reader, b"val").and_then(|v| v.parse::<u8>().ok()) {
+                        if let Some(val) =
+                            attr_value(e, reader, b"val").and_then(|v| v.parse::<u8>().ok())
+                        {
                             if val < 9 {
                                 heading_level = Some((val + 1).min(6));
                             }
@@ -659,7 +676,9 @@ fn parse_paragraph(
                     }
                     b"numId" if in_numpr => list_num_id = attr_value(e, reader, b"val"),
                     b"ilvl" if in_numpr => {
-                        if let Some(v) = attr_value(e, reader, b"val").and_then(|v| v.parse::<u8>().ok()) {
+                        if let Some(v) =
+                            attr_value(e, reader, b"val").and_then(|v| v.parse::<u8>().ok())
+                        {
                             list_level = v;
                         }
                     }
@@ -689,11 +708,14 @@ fn parse_paragraph(
                     }
                     b"chart" if drawing_depth.is_some() => drawing_has_chart = true,
                     b"blip" | b"imagedata" if drawing_depth.is_some() => {
-                        if let Some(rid) = attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"id")) {
+                        if let Some(rid) =
+                            attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"id"))
+                        {
                             if let Some(rel) = rels.get(&rid) {
                                 if !rel.external {
                                     drawing_has_image = true;
-                                    let block = ctx.load_media_block(&rel.target, drawing_alt.clone())?;
+                                    let block =
+                                        ctx.load_media_block(&rel.target, drawing_alt.clone())?;
                                     extra_blocks.push(block);
                                 }
                             }
@@ -717,7 +739,9 @@ fn parse_paragraph(
                         }
                     }
                     b"outlineLvl" if in_ppr && heading_level.is_none() => {
-                        if let Some(val) = attr_value(e, reader, b"val").and_then(|v| v.parse::<u8>().ok()) {
+                        if let Some(val) =
+                            attr_value(e, reader, b"val").and_then(|v| v.parse::<u8>().ok())
+                        {
                             if val < 9 {
                                 heading_level = Some((val + 1).min(6));
                             }
@@ -725,7 +749,9 @@ fn parse_paragraph(
                     }
                     b"numId" if in_numpr => list_num_id = attr_value(e, reader, b"val"),
                     b"ilvl" if in_numpr => {
-                        if let Some(v) = attr_value(e, reader, b"val").and_then(|v| v.parse::<u8>().ok()) {
+                        if let Some(v) =
+                            attr_value(e, reader, b"val").and_then(|v| v.parse::<u8>().ok())
+                        {
                             list_level = v;
                         }
                     }
@@ -737,12 +763,24 @@ fn parse_paragraph(
                     }
                     b"footnoteReference" if in_r => {
                         if let Some(id) = attr_value(e, reader, b"id") {
-                            push_run(&mut runs, String::new(), &cur_style, &active_link, Some(format!("[{id}]")));
+                            push_run(
+                                &mut runs,
+                                String::new(),
+                                &cur_style,
+                                &active_link,
+                                Some(format!("[{id}]")),
+                            );
                         }
                     }
                     b"endnoteReference" if in_r => {
                         if let Some(id) = attr_value(e, reader, b"id") {
-                            push_run(&mut runs, String::new(), &cur_style, &active_link, Some(format!("[*{id}]")));
+                            push_run(
+                                &mut runs,
+                                String::new(),
+                                &cur_style,
+                                &active_link,
+                                Some(format!("[*{id}]")),
+                            );
                         }
                     }
                     b"docPr" if drawing_depth.is_some() => {
@@ -752,11 +790,14 @@ fn parse_paragraph(
                     }
                     b"chart" if drawing_depth.is_some() => drawing_has_chart = true,
                     b"blip" | b"imagedata" if drawing_depth.is_some() => {
-                        if let Some(rid) = attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"id")) {
+                        if let Some(rid) =
+                            attr_value(e, reader, b"embed").or_else(|| attr_value(e, reader, b"id"))
+                        {
                             if let Some(rel) = rels.get(&rid) {
                                 if !rel.external {
                                     drawing_has_image = true;
-                                    let block = ctx.load_media_block(&rel.target, drawing_alt.clone())?;
+                                    let block =
+                                        ctx.load_media_block(&rel.target, drawing_alt.clone())?;
                                     extra_blocks.push(block);
                                 }
                             }
@@ -825,7 +866,9 @@ fn parse_paragraph(
     }
 
     let mut out = Vec::new();
-    let has_text = runs.iter().any(|r| !r.text.is_empty() || r.note_ref.is_some());
+    let has_text = runs
+        .iter()
+        .any(|r| !r.text.is_empty() || r.note_ref.is_some());
     if has_text {
         if let Some(level) = heading_level {
             out.push(OfficeBlock::Heading { level, runs });
@@ -844,12 +887,7 @@ fn parse_paragraph(
     Ok(out)
 }
 
-fn apply_run_prop(
-    e: &BytesStart<'_>,
-    reader: &Reader<&[u8]>,
-    name: &[u8],
-    style: &mut RunStyle,
-) {
+fn apply_run_prop(e: &BytesStart<'_>, reader: &Reader<&[u8]>, name: &[u8], style: &mut RunStyle) {
     let enabled = || {
         !matches!(
             attr_value(e, reader, b"val").as_deref(),
@@ -1189,7 +1227,8 @@ mod tests {
 <w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>---</w:t></w:r></w:p></w:footnote>
   <w:footnote w:id="1"><w:p><w:r><w:t>脚注テキスト</w:t></w:r></w:p></w:footnote>
-</w:footnotes>"#.as_bytes();
+</w:footnotes>"#
+            .as_bytes();
         let document = r#"<?xml version="1.0" encoding="UTF-8"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -1234,16 +1273,29 @@ mod tests {
             panic!("expected Word content");
         };
 
-        assert!(matches!(&document.blocks[0], OfficeBlock::Heading { level: 1, runs } if runs[0].text == "概要" && runs[0].bold));
-        assert!(matches!(&document.blocks[1], OfficeBlock::ListItem { ordered: true, level: 0, runs } if runs[0].text == "項目1"));
-        let OfficeBlock::Paragraph { runs } = &document.blocks[2] else { panic!("expected paragraph"); };
+        assert!(
+            matches!(&document.blocks[0], OfficeBlock::Heading { level: 1, runs } if runs[0].text == "概要" && runs[0].bold)
+        );
+        assert!(
+            matches!(&document.blocks[1], OfficeBlock::ListItem { ordered: true, level: 0, runs } if runs[0].text == "項目1")
+        );
+        let OfficeBlock::Paragraph { runs } = &document.blocks[2] else {
+            panic!("expected paragraph");
+        };
         assert_eq!(runs[0].link_url.as_deref(), Some("https://example.com/ok"));
         assert_eq!(runs[1].link_url, None);
         assert_eq!(runs[2].note_ref.as_deref(), Some("[1]"));
-        assert!(matches!(&document.blocks[3], OfficeBlock::Image { media_id, mime_type, .. } if media_id == "img-1" && mime_type == "image/png"));
-        assert_eq!(parsed.media_bytes("img-1"), Some(b"\x89PNG\r\n\x1a\n".as_slice()));
+        assert!(
+            matches!(&document.blocks[3], OfficeBlock::Image { media_id, mime_type, .. } if media_id == "img-1" && mime_type == "image/png")
+        );
+        assert_eq!(
+            parsed.media_bytes("img-1"),
+            Some(b"\x89PNG\r\n\x1a\n".as_slice())
+        );
 
-        let OfficeBlock::Table { rows } = &document.blocks[4] else { panic!("expected table"); };
+        let OfficeBlock::Table { rows } = &document.blocks[4] else {
+            panic!("expected table");
+        };
         assert!(rows[0].is_header);
         assert_eq!(rows[0].cells[0].colspan, 2);
         assert_eq!(rows[1].cells[0].rowspan, 2);
@@ -1277,7 +1329,8 @@ mod tests {
     <w:p><w:r><w:drawing><a:blip r:embed="rEmf"/></w:drawing></w:r></w:p>
     <w:p><w:r><w:drawing><c:chart r:id="rChart1"/></w:drawing></w:r></w:p>
   </w:body>
-</w:document>"#.as_bytes();
+</w:document>"#
+            .as_bytes();
 
         let zip = build_stored_zip(&[
             ("word/_rels/document.xml.rels", doc_rels),
@@ -1288,11 +1341,17 @@ mod tests {
         let OfficeContent::Word { document } = &parsed.initial_content else {
             panic!("expected Word");
         };
-        let OfficeBlock::Paragraph { runs } = &document.blocks[0] else { panic!("expected p"); };
+        let OfficeBlock::Paragraph { runs } = &document.blocks[0] else {
+            panic!("expected p");
+        };
         let combined: String = runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(combined, "本文新文言");
-        assert!(matches!(&document.blocks[1], OfficeBlock::Unsupported { label } if label.contains("fig.emf")));
-        assert!(matches!(&document.blocks[2], OfficeBlock::Unsupported { label } if label.contains("グラフ")));
+        assert!(
+            matches!(&document.blocks[1], OfficeBlock::Unsupported { label } if label.contains("fig.emf"))
+        );
+        assert!(
+            matches!(&document.blocks[2], OfficeBlock::Unsupported { label } if label.contains("グラフ"))
+        );
     }
 
     // Feature: Word ネスト表の XML 深度上限防御

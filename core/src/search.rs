@@ -5,7 +5,7 @@
 // (workspace_search) も同じものを使う。両者が別々に当て方を持つと、同じ語を
 // 探したのに片方でしか出ない、という説明できない差になる。
 use crate::buffer::{Pos, TextBuffer};
-use crate::document_types::FindCursor;
+use crate::document_types::{DocSearchOptions, FindCursor};
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 
@@ -14,16 +14,11 @@ pub(crate) const MAX_FIND_HIGHLIGHTS: usize = 2_000;
 
 // use_regex=false でも grep-regex を通すのは、大小文字無視を ASCII だけに
 // 閉じないため。素の文字列比較だと Ａ と ａ のような全角/合成文字が当たらない。
-pub(crate) fn build_matcher(
-    pat: &str,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
-) -> Result<RegexMatcher, String> {
+pub(crate) fn build_matcher(pat: &str, options: DocSearchOptions) -> Result<RegexMatcher, String> {
     RegexMatcherBuilder::new()
-        .case_insensitive(!match_case)
-        .word(whole_word)
-        .fixed_strings(!use_regex)
+        .case_insensitive(!options.match_case)
+        .word(options.whole_word)
+        .fixed_strings(!options.use_regex)
         .line_terminator(Some(b'\n'))
         .build(pat)
         .map_err(|error| format!("検索パターンが不正: {error}"))
@@ -50,20 +45,22 @@ fn find_from(matcher: &RegexMatcher, line: &str, from: usize) -> Option<(usize, 
     result
 }
 
-fn line_match(buf: &TextBuffer, matcher: &RegexMatcher, line: usize, col_from: usize) -> Option<(Pos, Pos)> {
+fn line_match(
+    buf: &TextBuffer,
+    matcher: &RegexMatcher,
+    line: usize,
+    col_from: usize,
+) -> Option<(Pos, Pos)> {
     find_from(matcher, &buf.line(line), col_from)
         .map(|(s, e)| (Pos { line, col: s }, Pos { line, col: e }))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn find_all_in_range(
     buf: &TextBuffer,
     pat: &str,
     first_line: usize,
     last_line: usize,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     max_matches: usize,
 ) -> Result<Vec<(Pos, Pos)>, String> {
     if pat.is_empty() {
@@ -72,14 +69,14 @@ pub(crate) fn find_all_in_range(
     if pat.contains('\n') {
         // Editor search sends literal control characters after unescaping `\\n`.
         // Keep regex/whole-word multiline behavior unchanged; the find bar uses fixed text.
-        if use_regex || whole_word {
+        if options.use_regex || options.whole_word {
             return Ok(Vec::new());
         }
         let segments: Vec<_> = pat.split('\n').collect();
         let last = last_line.min(buf.line_count());
         let mut matches = Vec::new();
         for line in first_line.min(last)..last {
-            if let Some(found) = multiline_match_at(buf, &segments, line, match_case) {
+            if let Some(found) = multiline_match_at(buf, &segments, line, options.match_case) {
                 matches.push(found);
                 if max_matches > 0 && matches.len() >= max_matches {
                     break;
@@ -88,7 +85,7 @@ pub(crate) fn find_all_in_range(
         }
         return Ok(matches);
     }
-    let matcher = build_matcher(pat, match_case, use_regex, whole_word)?;
+    let matcher = build_matcher(pat, options)?;
     let last = last_line.min(buf.line_count());
     let mut matches = Vec::new();
     for line in first_line.min(last)..last {
@@ -98,8 +95,14 @@ pub(crate) fn find_all_in_range(
                 return true;
             }
             matches.push((
-                Pos { line, col: found.start() },
-                Pos { line, col: found.end() },
+                Pos {
+                    line,
+                    col: found.start(),
+                },
+                Pos {
+                    line,
+                    col: found.end(),
+                },
             ));
             max_matches == 0 || matches.len() < max_matches
         });
@@ -178,7 +181,9 @@ pub(crate) fn prefix_match_end(line: &str, seg: &str, match_case: bool) -> Optio
         if line.len() < seg.len() {
             return None;
         }
-        return line[..seg.len()].eq_ignore_ascii_case(seg).then_some(seg.len());
+        return line[..seg.len()]
+            .eq_ignore_ascii_case(seg)
+            .then_some(seg.len());
     }
     let seg_lower = seg.to_lowercase();
     let seg_chars = seg_lower.chars().count();
@@ -198,7 +203,12 @@ pub(crate) fn prefix_match_end(line: &str, seg: &str, match_case: bool) -> Optio
 
 // 改行を含むパターンについて、行 l を開始行とする一致があるかどうか (位置フィルタなし)。
 // segs[0] は行 l の末尾に一致する必要がある(\n の直前で終わるため)。
-fn multiline_match_at(buf: &TextBuffer, segs: &[&str], l: usize, match_case: bool) -> Option<(Pos, Pos)> {
+fn multiline_match_at(
+    buf: &TextBuffer,
+    segs: &[&str],
+    l: usize,
+    match_case: bool,
+) -> Option<(Pos, Pos)> {
     let n = buf.line_count();
     let m = segs.len();
     if l + m > n {
@@ -213,7 +223,13 @@ fn multiline_match_at(buf: &TextBuffer, segs: &[&str], l: usize, match_case: boo
     }
     let last = buf.line(l + m - 1);
     let col_end = prefix_match_end(&last, segs[m - 1], match_case)?;
-    Some((Pos { line: l, col: col0 }, Pos { line: l + m - 1, col: col_end }))
+    Some((
+        Pos { line: l, col: col0 },
+        Pos {
+            line: l + m - 1,
+            col: col_end,
+        },
+    ))
 }
 
 // ---- 後方検索 (前へ / Shift+Enter): 対話的な利用頻度が低いため従来通り単発フルスキャン ----
@@ -222,23 +238,25 @@ pub(crate) fn find_backward(
     buf: &TextBuffer,
     pat: &str,
     start: Pos,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     wrap_around: bool,
 ) -> Option<(Pos, Pos)> {
     if pat.contains('\n') {
-        if use_regex || whole_word { return None; }
+        if options.use_regex || options.whole_word {
+            return None;
+        }
         let segs: Vec<&str> = pat.split('\n').collect();
-        return multiline_backward(buf, &segs, start, match_case, wrap_around);
+        return multiline_backward(buf, &segs, start, options.match_case, wrap_around);
     }
     let n = buf.line_count();
-    let matcher = build_matcher(pat, match_case, use_regex, whole_word).ok()?;
+    let matcher = build_matcher(pat, options).ok()?;
     let scan = |line: usize, limit: usize| -> Option<(usize, usize)> {
         let text = buf.line(line);
         let mut last = None;
         let _ = matcher.find_iter(text.as_bytes(), |found| {
-            if found.end() > limit { return false; }
+            if found.end() > limit {
+                return false;
+            }
             if text.is_char_boundary(found.start()) && text.is_char_boundary(found.end()) {
                 last = Some((found.start(), found.end()));
             }
@@ -247,7 +265,11 @@ pub(crate) fn find_backward(
         last
     };
     for line in (0..=start.line).rev() {
-        let limit = if line == start.line { start.col } else { buf.line_len(line) };
+        let limit = if line == start.line {
+            start.col
+        } else {
+            buf.line_len(line)
+        };
         if let Some((s, e)) = scan(line, limit) {
             return Some((Pos { line, col: s }, Pos { line, col: e }));
         }
@@ -297,27 +319,24 @@ pub(crate) enum ChunkStep {
     NotFound,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn find_chunk(
     buf: &TextBuffer,
     pat: &str,
     start: Pos,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     cur: FindCursor,
     budget: usize,
     wrap_around: bool,
 ) -> ChunkStep {
     let multiline = pat.contains('\n');
-    if multiline && (use_regex || whole_word) {
+    if multiline && (options.use_regex || options.whole_word) {
         return ChunkStep::NotFound;
     }
     // 通常検索のエスケープされた改行は、行をまたぐ固定文字列として扱う。
     let matcher = if multiline {
         None
     } else {
-        match build_matcher(pat, match_case, use_regex, whole_word) {
+        match build_matcher(pat, options) {
             Ok(matcher) => Some(matcher),
             Err(_) => return ChunkStep::NotFound,
         }
@@ -326,9 +345,7 @@ pub(crate) fn find_chunk(
         buf,
         pat,
         start,
-        match_case,
-        use_regex,
-        whole_word,
+        options,
         cur,
         budget,
         wrap_around,
@@ -341,9 +358,7 @@ pub(crate) fn find_chunk_with_matcher(
     buf: &TextBuffer,
     pat: &str,
     start: Pos,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     cur: FindCursor,
     budget: usize,
     wrap_around: bool,
@@ -354,25 +369,34 @@ pub(crate) fn find_chunk_with_matcher(
         return ChunkStep::NotFound;
     }
     let multiline = pat.contains('\n');
-    if multiline && (use_regex || whole_word) {
+    if multiline && (options.use_regex || options.whole_word) {
         return ChunkStep::NotFound;
     }
     if !multiline && matcher.is_none() {
         return ChunkStep::NotFound;
     }
-    let segs: Vec<&str> = if multiline { pat.split('\n').collect() } else { Vec::new() };
+    let segs: Vec<&str> = if multiline {
+        pat.split('\n').collect()
+    } else {
+        Vec::new()
+    };
 
-    let hi = if !cur.wrapped { n } else { (start.line + 1).min(n) };
+    let hi = if !cur.wrapped {
+        n
+    } else {
+        (start.line + 1).min(n)
+    };
     if cur.line >= hi {
         return if !cur.wrapped && wrap_around {
             find_chunk_with_matcher(
                 buf,
                 pat,
                 start,
-                match_case,
-                use_regex,
-                whole_word,
-                FindCursor { wrapped: true, line: 0 },
+                options,
+                FindCursor {
+                    wrapped: true,
+                    line: 0,
+                },
                 budget,
                 wrap_around,
                 matcher,
@@ -386,10 +410,14 @@ pub(crate) fn find_chunk_with_matcher(
     for line in cur.line..end_line {
         let hit = match matcher {
             Some(matcher) => {
-                let col_from = if !cur.wrapped && line == start.line { start.col } else { 0 };
+                let col_from = if !cur.wrapped && line == start.line {
+                    start.col
+                } else {
+                    0
+                };
                 line_match(buf, matcher, line, col_from)
             }
-            None => multiline_match_at(buf, &segs, line, match_case),
+            None => multiline_match_at(buf, &segs, line, options.match_case),
         };
         let Some((s, e)) = hit else { continue };
         // 前方フェーズでは、カーソル位置より前で終わる一致(まだ primary で除外していないもの)は対象外
@@ -400,17 +428,21 @@ pub(crate) fn find_chunk_with_matcher(
     }
 
     if end_line < hi {
-        return ChunkStep::More(FindCursor { wrapped: cur.wrapped, line: end_line });
+        return ChunkStep::More(FindCursor {
+            wrapped: cur.wrapped,
+            line: end_line,
+        });
     }
     if !cur.wrapped && wrap_around {
         find_chunk_with_matcher(
             buf,
             pat,
             start,
-            match_case,
-            use_regex,
-            whole_word,
-            FindCursor { wrapped: true, line: 0 },
+            options,
+            FindCursor {
+                wrapped: true,
+                line: 0,
+            },
             budget,
             wrap_around,
             matcher,
@@ -432,23 +464,18 @@ mod tests {
     #[test]
     fn non_char_boundary_regex_matches_are_safely_skipped() {
         let buf = TextBuffer::from_text("あいう");
-        let matcher = build_matcher(r"(?-u)\x81", true, true, false).unwrap();
+        let opts = DocSearchOptions {
+            match_case: true,
+            use_regex: true,
+            whole_word: false,
+        };
+        let matcher = build_matcher(r"(?-u)\x81", opts).unwrap();
         assert_eq!(find_from(&matcher, "あいう", 0), None);
-        assert!(
-            find_all_in_range(&buf, r"(?-u)\x81", 0, 1, true, true, false, 10)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(find_all_in_range(&buf, r"(?-u)\x81", 0, 1, opts, 10)
+            .unwrap()
+            .is_empty());
         assert_eq!(
-            find_backward(
-                &buf,
-                r"(?-u)\x81",
-                Pos { line: 0, col: 9 },
-                true,
-                true,
-                false,
-                true
-            ),
+            find_backward(&buf, r"(?-u)\x81", Pos { line: 0, col: 9 }, opts, true),
             None
         );
     }
@@ -465,10 +492,17 @@ mod tests {
         let found = multiline_match_at(&buf, &segs, 0, false);
         assert_eq!(
             found,
-            Some((Pos { line: 0, col: "prefix ".len() }, Pos { line: 1, col: "Σigma".len() }))
+            Some((
+                Pos {
+                    line: 0,
+                    col: "prefix ".len()
+                },
+                Pos {
+                    line: 1,
+                    col: "Σigma".len()
+                }
+            ))
         );
         assert_eq!(multiline_match_at(&buf, &segs, 0, true), None);
     }
 }
-
-

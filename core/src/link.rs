@@ -138,7 +138,9 @@ fn validate_relative_components(relative: &str) -> io::Result<Vec<String>> {
 
 #[cfg(windows)]
 mod win_lnk {
-    use super::{is_unc_path, normalize_display_path, LinkStepTarget, FILE_ATTRIBUTE_DIRECTORY_FLAG};
+    use super::{
+        is_unc_path, normalize_display_path, LinkStepTarget, FILE_ATTRIBUTE_DIRECTORY_FLAG,
+    };
     use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
@@ -163,13 +165,16 @@ mod win_lnk {
 
     impl ComGuard {
         fn init() -> io::Result<Self> {
-            let hr: HRESULT = unsafe {
-                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
-            };
+            let hr: HRESULT =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
             if hr == S_OK || hr == S_FALSE {
-                Ok(Self { should_uninit: true })
+                Ok(Self {
+                    should_uninit: true,
+                })
             } else if hr == RPC_E_CHANGED_MODE {
-                Ok(Self { should_uninit: false })
+                Ok(Self {
+                    should_uninit: false,
+                })
             } else {
                 Err(io::Error::other(format!("COM初期化に失敗しました: {hr:?}")))
             }
@@ -245,18 +250,23 @@ mod win_lnk {
         normalize_display_path(&target)
     }
 
-    pub(super) fn read_lnk_target(lnk_path: &Path, allow_resolve_fallback: bool) -> io::Result<LinkStepTarget> {
+    pub(super) fn read_lnk_target(
+        lnk_path: &Path,
+        allow_resolve_fallback: bool,
+    ) -> io::Result<LinkStepTarget> {
         let _com = ComGuard::init()?;
-        let link: IShellLinkW = unsafe {
-            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
-        }
-        .map_err(|e| io::Error::other(format!("ショートカット解析に失敗しました: {e}")))?;
+        let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| io::Error::other(format!("ショートカット解析に失敗しました: {e}")))?;
         let persist: IPersistFile = link
             .cast()
             .map_err(|e| io::Error::other(format!("ショートカット読込準備に失敗しました: {e}")))?;
         let wide_lnk = to_wide_null(lnk_path.as_os_str());
-        unsafe { persist.Load(PCWSTR(wide_lnk.as_ptr()), STGM_READ) }
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("ショートカットを読み込めません: {e}")))?;
+        unsafe { persist.Load(PCWSTR(wide_lnk.as_ptr()), STGM_READ) }.map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("ショートカットを読み込めません: {e}"),
+            )
+        })?;
 
         let Some((raw_str, mut attrs)) = read_path_from_link(&link) else {
             return Err(io::Error::new(
@@ -284,17 +294,21 @@ mod win_lnk {
         }
 
         let is_dir_hint = (attrs & FILE_ATTRIBUTE_DIRECTORY_FLAG) != 0;
-        Ok(LinkStepTarget { target, is_dir_hint })
+        Ok(LinkStepTarget {
+            target,
+            is_dir_hint,
+        })
     }
 
     #[cfg(test)]
     pub(super) fn create_test_lnk(lnk_path: &Path, target_str: &str) -> io::Result<()> {
         let _com = ComGuard::init()?;
-        let link: IShellLinkW = unsafe {
-            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
-        }
-        .map_err(|e| io::Error::other(format!("ShellLink生成失敗: {e}")))?;
-        let wide_target: Vec<u16> = target_str.encode_utf16().chain(std::iter::once(0)).collect();
+        let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| io::Error::other(format!("ShellLink生成失敗: {e}")))?;
+        let wide_target: Vec<u16> = target_str
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         unsafe { link.SetPath(PCWSTR(wide_target.as_ptr())) }
             .map_err(|e| io::Error::other(format!("SetPath失敗: {e}")))?;
         let persist: IPersistFile = link
@@ -323,7 +337,10 @@ mod win_lnk {
     use std::io;
     use std::path::Path;
 
-    pub(super) fn read_lnk_target(_lnk_path: &Path, _allow_resolve_fallback: bool) -> io::Result<LinkStepTarget> {
+    pub(super) fn read_lnk_target(
+        _lnk_path: &Path,
+        _allow_resolve_fallback: bool,
+    ) -> io::Result<LinkStepTarget> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "このOSでは .lnk ショートカットに対応していません",
@@ -331,11 +348,16 @@ mod win_lnk {
     }
 }
 
-fn read_single_link_step(path: &Path, symlink_meta: &fs::Metadata, allow_resolve_fallback: bool) -> io::Result<Option<LinkStepTarget>> {
+fn read_single_link_step(
+    path: &Path,
+    symlink_meta: &fs::Metadata,
+    allow_resolve_fallback: bool,
+) -> io::Result<Option<LinkStepTarget>> {
     if is_reparse_link(path, symlink_meta) {
         let raw = fs::read_link(path)?;
         let target = if raw.is_relative() {
-            path.parent().map_or(raw.clone(), |parent| parent.join(&raw))
+            path.parent()
+                .map_or(raw.clone(), |parent| parent.join(&raw))
         } else {
             raw
         };
@@ -345,7 +367,10 @@ fn read_single_link_step(path: &Path, symlink_meta: &fs::Metadata, allow_resolve
         }));
     }
     if is_lnk_file(path, symlink_meta) {
-        return Ok(Some(win_lnk::read_lnk_target(path, allow_resolve_fallback)?));
+        return Ok(Some(win_lnk::read_lnk_target(
+            path,
+            allow_resolve_fallback,
+        )?));
     }
     Ok(None)
 }
@@ -511,7 +536,10 @@ pub(crate) fn resolve_workspace_entry_itself(
     }
     let entry_path = normalize_display_path(&parent_real_dir.join(&last[0]));
     let (is_reparse, is_lnk) = match fs::symlink_metadata(&entry_path) {
-        Ok(meta) => (is_reparse_link(&entry_path, &meta), is_lnk_file(&entry_path, &meta)),
+        Ok(meta) => (
+            is_reparse_link(&entry_path, &meta),
+            is_lnk_file(&entry_path, &meta),
+        ),
         Err(_) => (false, false),
     };
     Ok(ResolvedEntryLocation {
@@ -639,7 +667,8 @@ mod tests {
             fs::canonicalize(&ext_file).unwrap()
         );
 
-        let resolved_double = resolve_workspace_target(ws.path(), "docs.lnk/more.lnk/deep.txt").unwrap();
+        let resolved_double =
+            resolve_workspace_target(ws.path(), "docs.lnk/more.lnk/deep.txt").unwrap();
         assert_eq!(
             fs::canonicalize(resolved_double).unwrap(),
             fs::canonicalize(&nested_file).unwrap()
@@ -753,10 +782,16 @@ mod tests {
         create_test_lnk(&file_lnk, &target.to_string_lossy()).unwrap();
 
         let direct = resolve_direct_open_path(&file_lnk).unwrap();
-        assert_eq!(fs::canonicalize(direct).unwrap(), fs::canonicalize(&target).unwrap());
+        assert_eq!(
+            fs::canonicalize(direct).unwrap(),
+            fs::canonicalize(&target).unwrap()
+        );
 
         let ipc_path = resolve_workspace_path_string(ws.path(), "memo.lnk").unwrap();
-        assert_eq!(fs::canonicalize(ipc_path).unwrap(), fs::canonicalize(&target).unwrap());
+        assert_eq!(
+            fs::canonicalize(ipc_path).unwrap(),
+            fs::canonicalize(&target).unwrap()
+        );
     }
 
     // Feature: UNC パス検出

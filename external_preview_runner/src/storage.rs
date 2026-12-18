@@ -28,7 +28,9 @@ pub fn saved_output(
         }
     };
     if is_symlink_or_reparse_point(&meta) {
-        return Err("保存済み外部プレビューのフォルダにシンボリックリンクは使用できません".to_owned());
+        return Err(
+            "保存済み外部プレビューのフォルダにシンボリックリンクは使用できません".to_owned(),
+        );
     }
     if !meta.is_dir() {
         return Ok(None);
@@ -51,7 +53,9 @@ pub fn saved_output(
         }
     };
     if is_symlink_or_reparse_point(&entry_meta) {
-        return Err("保存済み外部プレビューの入口ファイルにシンボリックリンクは使用できません".to_owned());
+        return Err(
+            "保存済み外部プレビューの入口ファイルにシンボリックリンクは使用できません".to_owned(),
+        );
     }
     if !entry_meta.is_file() {
         return Ok(None);
@@ -347,7 +351,9 @@ pub(super) fn create_staging_directory(parent: &Path, prefix: &str) -> Result<Pa
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(format!("保存用の一時フォルダを作成できませんでした: {error}"));
+                return Err(format!(
+                    "保存用の一時フォルダを作成できませんでした: {error}"
+                ));
             }
         }
     }
@@ -360,8 +366,9 @@ pub(super) fn copy_output_tree(source_root: &Path, target_root: &Path) -> Result
         for entry in fs::read_dir(&src_dir)
             .map_err(|error| format!("保存元の外部プレビューを読み取れませんでした: {error}"))?
         {
-            let entry = entry
-                .map_err(|error| format!("保存元の外部プレビューを読み取れませんでした: {error}"))?;
+            let entry = entry.map_err(|error| {
+                format!("保存元の外部プレビューを読み取れませんでした: {error}")
+            })?;
             let name = entry.file_name();
             if is_root {
                 if let Some(name_str) = name.to_str() {
@@ -381,12 +388,14 @@ pub(super) fn copy_output_tree(source_root: &Path, target_root: &Path) -> Result
                 return Err("保存元にシンボリックリンクが含まれるため保存できません".to_owned());
             }
             if meta.is_dir() {
-                fs::create_dir(&dst_path)
-                    .map_err(|error| format!("保存先サブフォルダを作成できませんでした: {error}"))?;
+                fs::create_dir(&dst_path).map_err(|error| {
+                    format!("保存先サブフォルダを作成できませんでした: {error}")
+                })?;
                 stack.push((src_path, dst_path, false));
             } else if meta.is_file() {
-                fs::copy(&src_path, &dst_path)
-                    .map_err(|error| format!("保存先へファイルをコピーできませんでした: {error}"))?;
+                fs::copy(&src_path, &dst_path).map_err(|error| {
+                    format!("保存先へファイルをコピーできませんでした: {error}")
+                })?;
             } else {
                 return Err("保存元に通常ファイル以外の項目が含まれるため保存できません".to_owned());
             }
@@ -462,7 +471,11 @@ pub(super) fn cleanup_active_job_dir(dir: &Path) -> Result<(), String> {
     let meta = match fs::symlink_metadata(dir) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("Could not inspect active external preview job: {error}")),
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect active external preview job: {error}"
+            ))
+        }
     };
     if is_symlink_or_reparse_point(&meta)
         || job_owner_pid(dir).is_none()
@@ -473,4 +486,3 @@ pub(super) fn cleanup_active_job_dir(dir: &Path) -> Result<(), String> {
     remove_dir_all_with_retry(dir)
         .map_err(|error| format!("Could not clean active external preview job: {error}"))
 }
-

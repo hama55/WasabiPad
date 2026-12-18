@@ -3,13 +3,13 @@ import {
   INLINE_PREVIEW_MESSAGES,
   type HostToViewerMessage,
   type PreviewScrollMode,
-} from "../preview/inline-preview-protocol";
+} from "../shared/inline-preview-protocol";
 import {
   isExternalMarkdownLink,
   isLocalMarkdownLinkCandidate,
   isSameDocumentMarkdownLink,
   markdownFragmentOf,
-} from "./viewer-assets";
+} from "../shared/viewer-assets";
 import { scrollViewerCaret } from "./viewer-scroll";
 import {
   MARKDOWN_SOURCE_OFFSET_END,

@@ -1,8 +1,8 @@
 // 巨大ファイル用バッファ: seek_read (ReadFile) + 先頭即時インデックス + バックグラウンド行インデックス + 編集チャンクのみ実体化。
 // ファイル本体は RAM に載せず、表示行をオンデマンドでデコードする。
-use crate::primitives::Pos;
 use crate::document_types::DocumentIndexProgress;
 use crate::encoding::{Encoding, Eol};
+use crate::primitives::Pos;
 use encoding_rs::{SHIFT_JIS, UTF_16LE};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -14,13 +14,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub(crate) fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(crate) fn wait_unpoison<'a, T>(
-    cvar: &Condvar,
-    guard: MutexGuard<'a, T>,
-) -> MutexGuard<'a, T> {
+pub(crate) fn wait_unpoison<'a, T>(cvar: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
     cvar.wait(guard)
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -426,7 +425,7 @@ impl HugeBuf {
 
     pub fn open_with_progress(
         file: File,
-        progress: Option<&mut crate::fileio::LoadProgress<'_>>,
+        progress: Option<&mut crate::encoding::LoadProgress<'_>>,
     ) -> io::Result<(HugeBuf, Encoding, Eol)> {
         Self::open_with_encoding(file, None, progress)
     }
@@ -434,12 +433,12 @@ impl HugeBuf {
     pub fn open_with_encoding(
         file: File,
         forced: Option<Encoding>,
-        mut progress: Option<&mut crate::fileio::LoadProgress<'_>>,
+        mut progress: Option<&mut crate::encoding::LoadProgress<'_>>,
     ) -> io::Result<(HugeBuf, Encoding, Eol)> {
         let len = file.metadata()?.len();
         if let Some(report) = progress.as_deref_mut() {
             if !report(0, len) {
-                return Err(crate::fileio::load_cancelled_error());
+                return Err(crate::encoding::load_cancelled_error());
             }
         }
         // 先頭 1 MiB のみでエンコーディング / EOL / バイナリ判定
@@ -451,23 +450,25 @@ impl HugeBuf {
                 (
                     Encoding::Utf16Le,
                     bom,
-                    crate::fileio::detect_eol_utf16le(&head[bom..]),
+                    crate::encoding::detect_eol_utf16le(&head[bom..]),
                 )
             }
-            Some(Encoding::ShiftJis) => {
-                (Encoding::ShiftJis, 0, crate::fileio::detect_eol_bytes(&head))
-            }
+            Some(Encoding::ShiftJis) => (
+                Encoding::ShiftJis,
+                0,
+                crate::encoding::detect_eol_bytes(&head),
+            ),
             Some(Encoding::Utf8 { .. }) => {
                 let bom = usize::from(head.starts_with(&[0xEF, 0xBB, 0xBF])) * 3;
                 (
                     Encoding::Utf8 { bom: bom > 0 },
                     bom,
-                    crate::fileio::detect_eol_bytes(&head[bom..]),
+                    crate::encoding::detect_eol_bytes(&head[bom..]),
                 )
             }
-            None => crate::fileio::detect_huge_format(&head),
+            None => crate::encoding::detect_huge_format(&head),
         };
-        let binary = crate::fileio::is_binary_sample(&head, len, enc);
+        let binary = crate::encoding::is_binary_sample(&head, len, enc);
 
         // 先頭 INITIAL_INDEX_BYTES (4 MiB) のみ即座にインデックス化し、残りはバックグラウンドへ委譲する。
         // 4 MiB 以内に改行が1個もない超長1行のみ、最初の改行または EOF まで継続する。
@@ -484,7 +485,7 @@ impl HugeBuf {
         loop {
             if let Some(report) = progress.as_deref_mut() {
                 if !report(offset, len) {
-                    return Err(crate::fileio::load_cancelled_error());
+                    return Err(crate::encoding::load_cancelled_error());
                 }
             }
             let n = file.seek_read(&mut buf, offset)?;
@@ -572,7 +573,7 @@ impl HugeBuf {
 
         if let Some(report) = progress {
             if !report(final_file_len, final_file_len) {
-                return Err(crate::fileio::load_cancelled_error());
+                return Err(crate::encoding::load_cancelled_error());
             }
         }
         drop(buf);
@@ -667,7 +668,7 @@ impl HugeBuf {
         let result = match &guard.status {
             IndexStatus::Complete => Ok(()),
             IndexStatus::Failed(message) => Err(io::Error::other(message.clone())),
-            IndexStatus::Building => Err(crate::fileio::load_cancelled_error()),
+            IndexStatus::Building => Err(crate::encoding::load_cancelled_error()),
         };
         drop(guard);
         self.sync_index();
@@ -804,9 +805,7 @@ impl HugeBuf {
             }
             let mut trim = 0usize;
             if self.enc == Encoding::Utf16Le {
-                if tail.len() >= 2
-                    && tail[tail.len() - 2] == b'\n'
-                    && tail[tail.len() - 1] == 0x00
+                if tail.len() >= 2 && tail[tail.len() - 2] == b'\n' && tail[tail.len() - 1] == 0x00
                 {
                     trim += 2;
                     if tail.len() >= 4
@@ -929,7 +928,7 @@ impl HugeBuf {
         if self.binary {
             lines = lines
                 .into_iter()
-                .map(crate::fileio::sanitize_binary_text)
+                .map(crate::encoding::sanitize_binary_text)
                 .collect();
         }
         lines
@@ -1310,10 +1309,8 @@ mod tests {
     // Then: オープン直後は is_index_complete=false で推定総行数を返し、完了後は is_index_complete=true で正確な総行数と末尾行が一致する
     #[test]
     fn instant_open_returns_partial_index_then_background_completes_exact_count() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_hugebuf_bg_index_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_hugebuf_bg_index_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("large.txt");
@@ -1379,10 +1376,8 @@ mod tests {
     // Then: restore_backing_file は Err を返し、line(0)/line(2) はパニックせず、encode_buffer_to_bytes は Err で空上書きを防ぐ
     #[test]
     fn restore_backing_file_failure_does_not_panic_and_blocks_unsound_save() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_hugebuf_restore_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_hugebuf_restore_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let orig = dir.join("orig.txt");
@@ -1402,10 +1397,12 @@ mod tests {
         assert_eq!(huge.line(2), "");
 
         let buf = crate::buffer::TextBuffer::from_huge(huge);
-        assert!(
-            crate::fileio::encode_buffer_to_bytes(&buf, Encoding::Utf8 { bom: false }, Eol::Lf)
-                .is_err()
-        );
+        assert!(crate::fileio::encode_buffer_to_bytes(
+            &buf,
+            Encoding::Utf8 { bom: false },
+            Eol::Lf
+        )
+        .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1417,10 +1414,8 @@ mod tests {
     // Then: is_load_cancelled なエラーが返り、通知された最大読み込みバイト数はファイル全長より小さい
     #[test]
     fn cancels_hugebuf_scan_midway_when_progress_returns_false() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_hugebuf_cancel_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_hugebuf_cancel_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("huge.txt");
@@ -1436,7 +1431,7 @@ mod tests {
             .err()
             .expect("expected cancellation error");
         assert!(
-            crate::fileio::is_load_cancelled(&err),
+            crate::encoding::is_load_cancelled(&err),
             "unexpected error: {err}"
         );
         assert!(
@@ -1454,10 +1449,8 @@ mod tests {
     // Then: パニックせず安全にクランプまたは空文字列で処理される
     #[test]
     fn guards_against_non_boundary_cols_and_out_of_range_positions() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_hugebuf_guard_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_hugebuf_guard_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("utf8.txt");
@@ -1493,10 +1486,8 @@ mod tests {
     // Then: 改行分裂や文字化けがなく、保存後のバイト列が期待テキストの UTF-16LE エンコードと完全一致する
     #[test]
     fn utf16le_hugebuf_handles_4mib_boundary_surrogates_and_save_roundtrip() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_hugebuf_utf16le_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_hugebuf_utf16le_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("utf16le.txt");
@@ -1545,14 +1536,15 @@ mod tests {
     // Then: line() はパニックせず安全に返却し、encode_buffer_to_bytes() は UnexpectedEof エラーで中断する
     #[test]
     fn external_truncation_does_not_panic_on_read_and_blocks_corrupt_save() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_hugebuf_truncate_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_hugebuf_truncate_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shrink.txt");
-        let original = (0..50).map(|i| format!("line-{i:04}")).collect::<Vec<_>>().join("\n");
+        let original = (0..50)
+            .map(|i| format!("line-{i:04}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         std::fs::write(&path, &original).unwrap();
 
         let file = crate::fileio::open_shared(&path).unwrap();
@@ -1680,7 +1672,10 @@ mod tests {
         huge.wait_for_index().unwrap();
         assert!(huge.is_index_complete());
         assert_eq!(huge.line_count(), total_lines);
-        assert_eq!(huge.line(total_lines - 1), format!("{:06}:{line_payload}", total_lines - 1));
+        assert_eq!(
+            huge.line(total_lines - 1),
+            format!("{:06}:{line_payload}", total_lines - 1)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

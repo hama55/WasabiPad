@@ -1,4 +1,4 @@
-import { createMenuIcon, MENU_ICON } from "../shared/menu-icons";
+import { createMenuIcon, MENU_ICON } from "./menu-icons";
 
 export interface FloatingSearchResultsOptions {
   classPrefix: string;

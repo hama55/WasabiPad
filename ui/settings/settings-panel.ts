@@ -26,9 +26,9 @@ import {
 import {
   externalPreviewAdapterName,
   type ExternalPreviewAdapter,
-} from "../preview/external-preview-adapter-model";
+} from "../shared/external-preview-adapter-model";
 import { THEME_LABELS, THEMES, type Theme } from "./theme";
-import { isPreviewPlacement } from "../preview/preview-layout";
+import { isPreviewPlacement } from "../shared/preview-layout";
 import type { PreviewCacheInfo } from "../api";
 import {
   isStandardPreviewEnabled,
@@ -37,7 +37,7 @@ import {
   viewerFormatForAutomaticPreview,
   viewerFormatSpec,
   type EnabledStandardPreviews,
-} from "../viewer/viewer-formats";
+} from "../shared/viewer-formats";
 
 export interface SettingsPanelPorts {
   getTheme: () => Theme;

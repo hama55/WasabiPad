@@ -36,14 +36,15 @@ impl ExternalHtmlPreviews {
         if !entry_path.is_absolute() {
             return Err("External HTML preview entry path must be absolute".into());
         }
-        let entry_meta = std::fs::symlink_metadata(&entry_path)
-            .map_err(|error| format!("External HTML preview entry could not be resolved: {error}"))?;
+        let entry_meta = std::fs::symlink_metadata(&entry_path).map_err(|error| {
+            format!("External HTML preview entry could not be resolved: {error}")
+        })?;
         if crate::external_preview_runner::is_symlink_or_reparse_point(&entry_meta) {
             return Err("External HTML preview entry cannot be a symbolic link".into());
         }
-        let canonical_entry = entry_path
-            .canonicalize()
-            .map_err(|error| format!("External HTML preview entry could not be resolved: {error}"))?;
+        let canonical_entry = entry_path.canonicalize().map_err(|error| {
+            format!("External HTML preview entry could not be resolved: {error}")
+        })?;
         if !canonical_entry.is_file() {
             return Err("External HTML preview entry is not a regular file".into());
         }
@@ -58,7 +59,9 @@ impl ExternalHtmlPreviews {
             .parent()
             .ok_or_else(|| "External HTML preview entry has no parent directory".to_owned())?
             .canonicalize()
-            .map_err(|error| format!("External HTML preview root could not be resolved: {error}"))?;
+            .map_err(|error| {
+                format!("External HTML preview root could not be resolved: {error}")
+            })?;
         if !canonical_entry.starts_with(&root) {
             return Err("External HTML preview entry escaped its root directory".into());
         }
@@ -124,8 +127,11 @@ impl ExternalHtmlPreviews {
                 ExternalHtmlPreviewSource::Directory(root) => {
                     let path = scoped_asset(root, &decoded)?;
                     let mime = external_asset_type(&path)?;
-                    let (len, bytes) =
-                        read_bounded_asset(&path, MAX_HTML_PREVIEW_ASSET_BYTES, method == Method::HEAD)?;
+                    let (len, bytes) = read_bounded_asset(
+                        &path,
+                        MAX_HTML_PREVIEW_ASSET_BYTES,
+                        method == Method::HEAD,
+                    )?;
                     (mime, len, bytes)
                 }
                 ExternalHtmlPreviewSource::Memory {
@@ -322,7 +328,10 @@ mod tests {
         let opaque_js = previews.serve(opaque_req);
         assert_eq!(opaque_js.status(), 200);
         assert_eq!(
-            opaque_js.headers().get("Access-Control-Allow-Origin").unwrap(),
+            opaque_js
+                .headers()
+                .get("Access-Control-Allow-Origin")
+                .unwrap(),
             "null"
         );
         assert_eq!(opaque_js.headers().get("Vary").unwrap(), "Origin");
@@ -334,7 +343,10 @@ mod tests {
             .unwrap();
         let cross_origin_js = previews.serve(cross_origin_req);
         assert_eq!(cross_origin_js.status(), 200);
-        assert!(cross_origin_js.headers().get("Access-Control-Allow-Origin").is_none());
+        assert!(cross_origin_js
+            .headers()
+            .get("Access-Control-Allow-Origin")
+            .is_none());
 
         let js = previews.serve(req("assets/player.js"));
         assert_eq!(js.status(), 200);
@@ -367,9 +379,15 @@ mod tests {
         std::fs::write(&svg, "<svg></svg>").unwrap();
 
         let previews = ExternalHtmlPreviews::default();
-        assert!(previews.register("bad-id".into(), svg.clone(), "main".into()).is_err());
         assert!(previews
-            .register("835b41d8-d3a4-40af-979c-e9feb50e9ee2".into(), svg, "main".into())
+            .register("bad-id".into(), svg.clone(), "main".into())
+            .is_err());
+        assert!(previews
+            .register(
+                "835b41d8-d3a4-40af-979c-e9feb50e9ee2".into(),
+                svg,
+                "main".into()
+            )
             .is_err());
 
         std::fs::remove_dir_all(dir).unwrap();
@@ -390,8 +408,12 @@ mod tests {
         let previews = ExternalHtmlPreviews::default();
         let id1 = "835b41d8-d3a4-40af-979c-e9feb50e9ee1";
         let id2 = "835b41d8-d3a4-40af-979c-e9feb50e9ee2";
-        previews.register(id1.into(), entry.clone(), "viewer-1".into()).unwrap();
-        previews.register(id2.into(), entry, "viewer-2".into()).unwrap();
+        previews
+            .register(id1.into(), entry.clone(), "viewer-1".into())
+            .unwrap();
+        previews
+            .register(id2.into(), entry, "viewer-2".into())
+            .unwrap();
         let req = |id: &str| {
             Request::builder()
                 .uri(format!("/{id}/index.html"))
@@ -562,7 +584,10 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(html_res.status(), 200);
-        assert_eq!(html_res.headers().get("Content-Type").unwrap(), "text/html; charset=utf-8");
+        assert_eq!(
+            html_res.headers().get("Content-Type").unwrap(),
+            "text/html; charset=utf-8"
+        );
         assert_eq!(html_res.body(), b"<!doctype html><p>mem</p>");
         assert!(html_res.headers().contains_key("Content-Security-Policy"));
 
@@ -581,7 +606,13 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(svg_res.status(), 200);
-        assert_eq!(svg_res.headers().get("Content-Type").unwrap(), "image/svg+xml");
-        assert_eq!(svg_res.body(), b"<svg xmlns='http://www.w3.org/2000/svg'></svg>");
+        assert_eq!(
+            svg_res.headers().get("Content-Type").unwrap(),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            svg_res.body(),
+            b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"
+        );
     }
 }

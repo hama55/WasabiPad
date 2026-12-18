@@ -25,7 +25,9 @@ pub(crate) fn set_archive_password(
     state: State,
 ) -> Result<(), IpcError> {
     access::require_main_window(&window)?;
-    Ok(with_doc(&state, |doc| doc.set_archive_password(&rel_path, &password))??)
+    Ok(with_doc(&state, |doc| {
+        doc.set_archive_password(&rel_path, &password)
+    })??)
 }
 
 // フォルダの展開時に、その直下だけを取得する。
@@ -53,8 +55,8 @@ pub(crate) async fn folder_metadata(
     state: State<'_>,
 ) -> Result<Vec<wasabipad_core::TreeMetadata>, IpcError> {
     access::require_main_window(&window)?;
-    let root = with_doc(&state, |doc| doc.workspace_root())?
-        .ok_or_else(|| IpcError::from("no folder"))?;
+    let root =
+        with_doc(&state, |doc| doc.workspace_root())?.ok_or_else(|| IpcError::from("no folder"))?;
     tauri::async_runtime::spawn_blocking(move || {
         paths
             .into_iter()
@@ -92,10 +94,12 @@ pub(crate) async fn resolve_workspace_path(
     state: State<'_>,
 ) -> Result<String, IpcError> {
     access::require_main_window(&window)?;
-    let root = with_doc(&state, |doc| doc.workspace_root())?
-        .ok_or_else(|| IpcError::from("no folder"))?;
+    let root =
+        with_doc(&state, |doc| doc.workspace_root())?.ok_or_else(|| IpcError::from("no folder"))?;
     tauri::async_runtime::spawn_blocking(move || {
-        Ok(wasabipad_core::resolve_workspace_path_string(&root, &rel_path)?)
+        Ok(wasabipad_core::resolve_workspace_path_string(
+            &root, &rel_path,
+        )?)
     })
     .await?
 }
@@ -112,7 +116,9 @@ pub(crate) async fn create_note(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        Ok(with_doc(&state, |doc| doc.create_note(dir.as_deref(), &name, enc.into(), eol))??)
+        Ok(with_doc(&state, |doc| {
+            doc.create_note(dir.as_deref(), &name, enc.into(), eol)
+        })??)
     })
     .await?
 }
@@ -128,7 +134,9 @@ pub(crate) async fn create_folder(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
         let root = with_doc(&state, |doc| doc.prepare_create_folder_root())??;
-        Ok(wasabipad_core::create_folder_in_root(&root, &rel_dir, &name)?)
+        Ok(wasabipad_core::create_folder_in_root(
+            &root, &rel_dir, &name,
+        )?)
     })
     .await?
 }
@@ -143,7 +151,9 @@ pub(crate) async fn rename_entry(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        Ok(with_doc(&state, |doc| doc.rename_entry(&rel_path, &new_name))??)
+        Ok(with_doc(&state, |doc| {
+            doc.rename_entry(&rel_path, &new_name)
+        })??)
     })
     .await?
 }
@@ -158,7 +168,9 @@ pub(crate) async fn move_entry(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        Ok(with_doc(&state, |doc| doc.move_entry(&source_rel_path, &target_rel_dir))??)
+        Ok(with_doc(&state, |doc| {
+            doc.move_entry(&source_rel_path, &target_rel_dir)
+        })??)
     })
     .await?
 }
@@ -256,7 +268,9 @@ pub(crate) async fn delete_entry_without_backup(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        Ok(with_doc(&state, |doc| doc.delete_entry_without_backup(&rel_path))??)
+        Ok(with_doc(&state, |doc| {
+            doc.delete_entry_without_backup(&rel_path)
+        })??)
     })
     .await?
 }
@@ -270,13 +284,16 @@ pub(crate) async fn restore_deleted_entry(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
-        Ok(with_doc(&state, |doc| doc.restore_deleted_entry(&rel_path))??)
+        Ok(with_doc(&state, |doc| {
+            doc.restore_deleted_entry(&rel_path)
+        })??)
     })
     .await?
 }
 
-
-pub(super) fn preview_cache_info_for_cache(cache: &PreviewCache) -> Result<PreviewCacheInfo, IpcError> {
+pub(super) fn preview_cache_info_for_cache(
+    cache: &PreviewCache,
+) -> Result<PreviewCacheInfo, IpcError> {
     std::fs::create_dir_all(cache.directory())?;
     let bytes = cache.total_bytes()?;
     Ok(PreviewCacheInfo {
@@ -309,4 +326,3 @@ pub(crate) async fn clear_preview_cache(
     })
     .await?
 }
-

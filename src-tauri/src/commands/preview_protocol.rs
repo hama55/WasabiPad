@@ -102,14 +102,15 @@ fn authorize_external_html_entry(
             external_output_path,
         } => {
             let matches_viewer_output = external_output_path.is_some_and(|ext| {
-                std::fs::symlink_metadata(ext)
+                std::fs::symlink_metadata(ext).ok().is_some_and(|meta| {
+                    !external_preview_runner::is_symlink_or_reparse_point(&meta)
+                }) && ext
+                    .canonicalize()
                     .ok()
-                    .is_some_and(|meta| !external_preview_runner::is_symlink_or_reparse_point(&meta))
-                    && ext.canonicalize().ok().is_some_and(|resolved| resolved == canonical)
+                    .is_some_and(|resolved| resolved == canonical)
             });
             matches_viewer_output
-                || source_path
-                    .is_some_and(|doc_path| matches_doc_html_output(doc_path, &canonical))
+                || source_path.is_some_and(|doc_path| matches_doc_html_output(doc_path, &canonical))
         }
     };
     if !allowed {

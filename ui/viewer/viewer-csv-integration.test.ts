@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import viewerHtml from "../../viewer.html?raw";
-import { INLINE_PREVIEW_MESSAGES as messages } from "../preview/inline-preview-protocol";
+import { INLINE_PREVIEW_MESSAGES as messages } from "../shared/inline-preview-protocol";
 import { installDomStubs } from "../shared/test-doubles";
-import { encodeCsvDelimiters } from "./viewer-delimiter";
+import { encodeCsvDelimiters } from "../shared/viewer-delimiter";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => "{}"),

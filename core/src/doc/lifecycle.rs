@@ -71,17 +71,14 @@ impl Doc {
     // サブフォルダの中身は再帰しない (ツリーの展開ボタンで都度呼ばれる想定)。
     // ツリーの展開ボタン用の公開API。
 
-    pub fn folder_file_selection(
-        &self,
-        rel_path: &str,
-        open_as: Option<OpenAs>,
-    ) -> Option<Self> {
+    pub fn folder_file_selection(&self, rel_path: &str, open_as: Option<OpenAs>) -> Option<Self> {
         if let Some(root) = self.workspace_root() {
             if let Some((archive_rel, _)) = crate::folder::split_archive_entry_path(rel_path) {
                 let mut selection = Self::empty_with_archive_port(Arc::clone(self.archives.port()));
                 selection.source.root = Some(root.clone());
                 selection.archives = self.archives.clone_for_selection();
-                if let Ok(archive_real) = crate::link::resolve_workspace_target(&root, archive_rel) {
+                if let Ok(archive_real) = crate::link::resolve_workspace_target(&root, archive_rel)
+                {
                     if self.source.path() == Some(archive_real.as_path()) {
                         selection.open_as = self.open_as;
                         selection.source.target = Target::Archive {
@@ -326,7 +323,9 @@ impl Doc {
     ) -> io::Result<Option<DocInfo>> {
         self.archives.clear_cached_asset();
         if let Some(root) = self.source.folder_root().map(Path::to_path_buf) {
-            if let Some((archive_rel, entry_name)) = crate::folder::split_archive_entry_path(rel_path) {
+            if let Some((archive_rel, entry_name)) =
+                crate::folder::split_archive_entry_path(rel_path)
+            {
                 if !valid_archive_entry_path(entry_name) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -388,7 +387,9 @@ impl Doc {
                         editable_entry: meta.map(|_| entry_name.to_string()),
                     },
                 };
-                return Ok(Some(self.info(archive_real.to_string_lossy().into_owned())?));
+                return Ok(Some(
+                    self.info(archive_real.to_string_lossy().into_owned())?,
+                ));
             }
             let path = workspace_ops::resolve_workspace_entry(&root, rel_path)?;
             if self.source.path() == Some(path.as_path()) && self.open_as == open_as {
@@ -465,12 +466,13 @@ impl Doc {
                         fileio::MAX_ARCHIVE_BYTES,
                         "256MBを超えるアーカイブは直接展開できません",
                     )?;
-                    let entry = crate::archive::decode_one_entry(&bytes, rel_path).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "アーカイブのエントリが見つかりません",
-                        )
-                    })?;
+                    let entry =
+                        crate::archive::decode_one_entry(&bytes, rel_path).ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "アーカイブのエントリが見つかりません",
+                            )
+                        })?;
                     (entry.text, entry.is_binary)
                 };
                 (

@@ -36,7 +36,6 @@ impl Doc {
         self.replace_progress = None;
     }
 
-
     pub fn prepare_folder_entries(&self, rel_dir: &str) -> Option<FolderEntriesPlan> {
         let archive_open_as = self.open_as.filter(|open_as| open_as.is_archive());
         FolderEntriesPlan::prepare(
@@ -53,7 +52,6 @@ impl Doc {
         };
         plan.read().map(Some)
     }
-
 
     pub fn set_archive_password(&mut self, rel_path: &str, password: &str) -> io::Result<()> {
         let path = if rel_path.is_empty() {
@@ -76,7 +74,10 @@ impl Doc {
         Ok(())
     }
 
-    pub fn prepare_list_archive_entries(&self, rel_path: &str) -> io::Result<Option<ArchiveListPlan>> {
+    pub fn prepare_list_archive_entries(
+        &self,
+        rel_path: &str,
+    ) -> io::Result<Option<ArchiveListPlan>> {
         let resolved_rel = if rel_path.is_empty() {
             None
         } else {
@@ -193,7 +194,11 @@ impl Doc {
 
     // ファイルツリーからのコピー。コピー元・コピー先とも現在のフォルダ配下に限定し、
     // 既存項目の上書きとシンボリックリンクのコピーは拒否する。
-    pub fn copy_entry(&mut self, source_rel_path: &str, target_rel_dir: &str) -> io::Result<DocInfo> {
+    pub fn copy_entry(
+        &mut self,
+        source_rel_path: &str,
+        target_rel_dir: &str,
+    ) -> io::Result<DocInfo> {
         self.copy_entry_as(source_rel_path, target_rel_dir, "", false)
     }
 
@@ -236,7 +241,11 @@ impl Doc {
 
     // フォルダビューからのD&D移動。移動元・移動先とも現在のフォルダ配下に限定し、
     // 開いている文書のパスだけを追従させる (本文とdirty状態は保持する)。
-    pub fn move_entry(&mut self, source_rel_path: &str, target_rel_dir: &str) -> io::Result<DocInfo> {
+    pub fn move_entry(
+        &mut self,
+        source_rel_path: &str,
+        target_rel_dir: &str,
+    ) -> io::Result<DocInfo> {
         self.move_entry_as(source_rel_path, target_rel_dir, "", false)
     }
 
@@ -291,7 +300,11 @@ impl Doc {
         self.delete_entry_internal(rel_path, false)
     }
 
-    fn delete_entry_internal(&mut self, rel_path: &str, record_backup: bool) -> io::Result<DocInfo> {
+    fn delete_entry_internal(
+        &mut self,
+        rel_path: &str,
+        record_backup: bool,
+    ) -> io::Result<DocInfo> {
         let root = self.require_folder_root()?;
         let outcome = workspace_ops::delete_entry(
             WorkspaceTarget {
@@ -328,5 +341,4 @@ impl Doc {
             &mut previous.delete_backups,
         );
     }
-
 }

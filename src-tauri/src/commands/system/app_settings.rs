@@ -4,9 +4,7 @@ use wasabipad_core::BookmarkNode;
 use crate::ipc_error::IpcError;
 
 #[tauri::command]
-pub(crate) fn load_bookmarks(
-    window: tauri::WebviewWindow,
-) -> Result<Vec<BookmarkNode>, IpcError> {
+pub(crate) fn load_bookmarks(window: tauri::WebviewWindow) -> Result<Vec<BookmarkNode>, IpcError> {
     crate::access::require_main_window(&window)?;
     Ok(wasabipad_core::load_bookmarks()?)
 }
@@ -87,4 +85,3 @@ pub(crate) fn take_pending_window_requests(
     }
     crate::instance::take_pending_window_requests(&state)
 }
-

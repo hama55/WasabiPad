@@ -560,7 +560,10 @@ fn local_git_config_filters_and_fsmonitor_are_never_executed() {
     assert!(files.iter().any(|f| f.path == "note.txt"));
     let diff = read_git_worktree_diff(&repo.path(), "note.txt").unwrap();
     assert!(diff.text.contains("+changed"));
-    assert!(!marker.exists(), "ローカル .git/config のコマンドが実行されてはならない");
+    assert!(
+        !marker.exists(),
+        "ローカル .git/config のコマンドが実行されてはならない"
+    );
 }
 
 // Feature: Git履歴プレビューの構造化テキスト差分 (差分プレビュー共通エンジン)
@@ -571,10 +574,20 @@ fn local_git_config_filters_and_fsmonitor_are_never_executed() {
 #[test]
 fn structured_git_text_diff_supports_full_context_and_binary() {
     let repo = Repo::new();
-    let initial = (1..=12).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n") + "\n";
+    let initial = (1..=12)
+        .map(|i| format!("line{i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     repo.commit(&initial, "init");
     let modified = (1..=12)
-        .map(|i| if i == 10 { "line10-edited".to_string() } else { format!("line{i}") })
+        .map(|i| {
+            if i == 10 {
+                "line10-edited".to_string()
+            } else {
+                format!("line{i}")
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
@@ -591,13 +604,24 @@ fn structured_git_text_diff_supports_full_context_and_binary() {
     assert_eq!(full.status, DiffPreviewStatus::Ok);
     assert_eq!(full.hunks.len(), 1);
     assert_eq!(full.hunks[0].rows.len(), 13); // 11 context + 1 removed + 1 added
-    assert!(full.hunks[0].rows.iter().any(|r| r.kind == DiffLineKind::Added && r.text == "line10-edited"));
+    assert!(full.hunks[0]
+        .rows
+        .iter()
+        .any(|r| r.kind == DiffLineKind::Added && r.text == "line10-edited"));
 
     // 未コミット変更
-    fs::write(repo.0.join("note.txt"), modified.replace("line1", "line1-wt")).unwrap();
+    fs::write(
+        repo.0.join("note.txt"),
+        modified.replace("line1", "line1-wt"),
+    )
+    .unwrap();
     let wt = read_git_worktree_text_diff(&repo.path(), "note.txt", false).unwrap();
     assert_eq!(wt.status, DiffPreviewStatus::Ok);
-    assert!(wt.hunks.iter().flat_map(|h| &h.rows).any(|r| r.kind == DiffLineKind::Added && r.text == "line1-wt"));
+    assert!(wt
+        .hunks
+        .iter()
+        .flat_map(|h| &h.rows)
+        .any(|r| r.kind == DiffLineKind::Added && r.text == "line1-wt"));
 
     // バイナリファイル
     fs::write(repo.0.join("bin.dat"), b"\x00\x01\x02binary").unwrap();

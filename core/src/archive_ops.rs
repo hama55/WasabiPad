@@ -1,5 +1,4 @@
 use crate::archive_port::ArchivePort;
-use crate::primitives::valid_archive_entry_path;
 use crate::document_source::{
     classification_path, detect_image_open_as_bytes, is_binary_image_path,
     is_binary_image_with_extension, is_office_with_extension, is_pdf_classified_path,
@@ -8,6 +7,7 @@ use crate::document_source::{
 use crate::document_types::OpenAs;
 use crate::fileio::{self, Encoding, Eol};
 use crate::preview_cache::{self, PreviewCache};
+use crate::primitives::valid_archive_entry_path;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -83,10 +83,10 @@ impl ArchiveAssetReadPlan {
     }
 
     pub fn read_with_cache(self, cache: Option<&PreviewCache>) -> io::Result<Vec<u8>> {
-        let cache_allowed = cache.is_some()
-            && !self.asset_is_pdf
-            && !is_confidential_archive(&self.password);
-        let cache_key = cache_allowed.then(|| preview_cache::archive_key(&self.archive, &self.entry));
+        let cache_allowed =
+            cache.is_some() && !self.asset_is_pdf && !is_confidential_archive(&self.password);
+        let cache_key =
+            cache_allowed.then(|| preview_cache::archive_key(&self.archive, &self.entry));
         let fingerprint = cache_allowed
             .then(|| preview_cache::fingerprint(&self.archive))
             .flatten();
@@ -97,12 +97,7 @@ impl ArchiveAssetReadPlan {
                     self.size_error_label,
                 ));
             }
-            preview_cache::save_cached(
-                cache,
-                cache_key.as_deref(),
-                fingerprint.as_deref(),
-                &bytes,
-            );
+            preview_cache::save_cached(cache, cache_key.as_deref(), fingerprint.as_deref(), &bytes);
             return Ok(bytes);
         }
         if let Some(bytes) =
@@ -142,12 +137,7 @@ impl ArchiveAssetReadPlan {
                 self.size_error_label,
             ));
         }
-        preview_cache::save_cached(
-            cache,
-            cache_key.as_deref(),
-            fingerprint.as_deref(),
-            &bytes,
-        );
+        preview_cache::save_cached(cache, cache_key.as_deref(), fingerprint.as_deref(), &bytes);
         Ok(bytes)
     }
 }
@@ -184,8 +174,9 @@ impl ArchiveListPlan {
                     fileio::MAX_ARCHIVE_BYTES,
                     "256MBを超えるアーカイブは直接展開できません",
                 )?;
-                crate::archive::list(&bytes)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "アーカイブを読み取れません"))
+                crate::archive::list(&bytes).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "アーカイブを読み取れません")
+                })
             }
             ArchiveListKind::DirectFile(archive_path) => {
                 let file = std::fs::File::open(archive_path)?;
@@ -194,8 +185,9 @@ impl ArchiveListPlan {
                     fileio::MAX_ARCHIVE_BYTES,
                     "256MBを超えるアーカイブは直接展開できません",
                 )?;
-                crate::archive::list(&bytes)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "アーカイブを読み取れません"))
+                crate::archive::list(&bytes).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "アーカイブを読み取れません")
+                })
             }
         }
     }
@@ -243,7 +235,11 @@ impl ArchiveSession {
         self.port.supports_path(&classification_path(path, open_as))
     }
 
-    pub(crate) fn supports_legacy_zip_fallback(&self, path: &Path, open_as: Option<OpenAs>) -> bool {
+    pub(crate) fn supports_legacy_zip_fallback(
+        &self,
+        path: &Path,
+        open_as: Option<OpenAs>,
+    ) -> bool {
         self.port
             .supports_legacy_zip_fallback(&classification_path(path, open_as))
     }
@@ -273,12 +269,17 @@ impl ArchiveSession {
     }
 
     // 誤ったパスワードで失敗した場合はメモリ上に残さず即時削除 (Zeroizing によりゼロ化) する。
-    pub(crate) fn annotate_and_prune_error(&mut self, archive: &Path, error: io::Error) -> io::Error {
+    pub(crate) fn annotate_and_prune_error(
+        &mut self,
+        archive: &Path,
+        error: io::Error,
+    ) -> io::Error {
         let annotated = self.annotate_error(archive, error);
         if annotated.kind() == io::ErrorKind::PermissionDenied
-            && annotated
-                .to_string()
-                .contains(&format!("{}:wrong", crate::archive_port::PASSWORD_ERROR_MARKER))
+            && annotated.to_string().contains(&format!(
+                "{}:wrong",
+                crate::archive_port::PASSWORD_ERROR_MARKER
+            ))
         {
             self.passwords.remove(archive);
         }
@@ -348,8 +349,7 @@ impl ArchiveSession {
         entry_open_as: Option<OpenAs>,
         cache: Option<&PreviewCache>,
     ) -> io::Result<DecodedArchiveEntry> {
-        let cache_allowed =
-            cache.is_some() && !is_confidential_archive(self.password(archive));
+        let cache_allowed = cache.is_some() && !is_confidential_archive(self.password(archive));
         let cache_key = cache_allowed.then(|| preview_cache::archive_key(archive, entry));
         let fingerprint = cache_allowed
             .then(|| preview_cache::fingerprint(archive))
@@ -361,10 +361,8 @@ impl ArchiveSession {
                 entry_open_as.and_then(OpenAs::extension),
             ),
         };
-        let known_office = is_office_with_extension(
-            Path::new(entry),
-            entry_open_as.and_then(OpenAs::extension),
-        );
+        let known_office =
+            is_office_with_extension(Path::new(entry), entry_open_as.and_then(OpenAs::extension));
         if known_image || known_office {
             if let Some(bytes) =
                 preview_cache::load_cached(cache, cache_key.as_deref(), fingerprint.as_deref())
@@ -450,12 +448,7 @@ impl ArchiveSession {
             is_binary_image_path(Path::new(entry))
         };
         if image_path || known_office {
-            preview_cache::save_cached(
-                cache,
-                cache_key.as_deref(),
-                fingerprint.as_deref(),
-                &bytes,
-            );
+            preview_cache::save_cached(cache, cache_key.as_deref(), fingerprint.as_deref(), &bytes);
             self.asset = Some(CachedArchiveAsset {
                 archive: archive.to_path_buf(),
                 entry: entry.to_string(),
@@ -537,7 +530,6 @@ impl ArchiveSession {
             kind: ArchiveListKind::DirectFile(archive_path),
         }))
     }
-
 
     pub(crate) fn list_entries_pruning(&mut self, archive: &Path) -> io::Result<Vec<String>> {
         let port = Arc::clone(&self.port);
@@ -670,12 +662,7 @@ mod tests {
         ) -> io::Result<()> {
             Ok(())
         }
-        fn delete(
-            &self,
-            _archive: &Path,
-            _entries: &[String],
-            _password: &str,
-        ) -> io::Result<()> {
+        fn delete(&self, _archive: &Path, _entries: &[String], _password: &str) -> io::Result<()> {
             Ok(())
         }
         fn is_password_error(&self, error: &io::Error) -> bool {
@@ -712,7 +699,9 @@ mod tests {
             io::Error::new(io::ErrorKind::PermissionDenied, "wrong password"),
         );
 
-        assert!(err.to_string().contains(&format!("{PASSWORD_ERROR_MARKER}:wrong")));
+        assert!(err
+            .to_string()
+            .contains(&format!("{PASSWORD_ERROR_MARKER}:wrong")));
         assert_eq!(session.password(&a), "");
         assert_eq!(session.password(&b), "secret-b");
     }

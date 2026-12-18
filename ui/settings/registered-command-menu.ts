@@ -4,7 +4,7 @@ import { basename, parentDirectory } from "../shared/path";
 import {
   parseExternalPreviewArguments,
   splitExternalPreviewCommandLine,
-} from "../preview/external-preview-adapter-model";
+} from "../shared/external-preview-adapter-model";
 import type { MenuItem } from "../shared/menu";
 import { MENU_ICON } from "../shared/menu-icons";
 import type { confirmMessage, promptFields } from "../shared/prompt";

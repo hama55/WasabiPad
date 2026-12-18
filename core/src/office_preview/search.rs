@@ -29,9 +29,11 @@ pub(crate) fn search_parsed_document(
 
     let matcher = match build_matcher(
         &query.pattern,
-        query.match_case,
-        query.use_regex,
-        query.whole_word,
+        crate::document_types::DocSearchOptions {
+            match_case: query.match_case,
+            use_regex: query.use_regex,
+            whole_word: query.whole_word,
+        },
     ) {
         Ok(m) => m,
         Err(err) => {
@@ -53,7 +55,14 @@ pub(crate) fn search_parsed_document(
                 deadline.check()?;
                 let target_id = format!("word:body:b{idx}");
                 let location = format!("本文 ブロック {}", idx + 1);
-                search_block(&matcher, block, &target_id, &location, false, &mut collector);
+                search_block(
+                    &matcher,
+                    block,
+                    &target_id,
+                    &location,
+                    false,
+                    &mut collector,
+                );
                 if collector.truncated {
                     break;
                 }
@@ -64,7 +73,14 @@ pub(crate) fn search_parsed_document(
                     for (bi, block) in note.blocks.iter().enumerate() {
                         let target_id = format!("word:footnote:{i}:b{bi}");
                         let location = format!("{} {}", note.label, note.id);
-                        search_block(&matcher, block, &target_id, &location, false, &mut collector);
+                        search_block(
+                            &matcher,
+                            block,
+                            &target_id,
+                            &location,
+                            false,
+                            &mut collector,
+                        );
                         if collector.truncated {
                             break;
                         }
@@ -80,7 +96,14 @@ pub(crate) fn search_parsed_document(
                     for (bi, block) in note.blocks.iter().enumerate() {
                         let target_id = format!("word:endnote:{i}:b{bi}");
                         let location = format!("{} {}", note.label, note.id);
-                        search_block(&matcher, block, &target_id, &location, false, &mut collector);
+                        search_block(
+                            &matcher,
+                            block,
+                            &target_id,
+                            &location,
+                            false,
+                            &mut collector,
+                        );
                         if collector.truncated {
                             break;
                         }
@@ -160,25 +183,26 @@ pub(crate) fn search_parsed_document(
                         |row, col, cell| {
                             let cell_ref =
                                 format!("{}{}", col_index_to_letters(col), row.saturating_add(1));
-                        let location = format!("{}!{}", sheet.name, cell_ref);
-                        search_excel_cell_text(
-                            &matcher,
-                            &cell.text,
-                            sheet.index,
-                            &sheet.name,
-                            row as u32,
-                            col as u32,
-                            &cell_ref,
-                            &location,
-                            hidden,
-                            &mut collector,
-                        );
-                        if collector.truncated {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        }
-                    })?;
+                            let location = format!("{}!{}", sheet.name, cell_ref);
+                            search_excel_cell_text(
+                                &matcher,
+                                &cell.text,
+                                sheet.index,
+                                &sheet.name,
+                                row as u32,
+                                col as u32,
+                                &cell_ref,
+                                &location,
+                                hidden,
+                                &mut collector,
+                            );
+                            if collector.truncated {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            }
+                        },
+                    )?;
                     if collector.truncated {
                         break;
                     }
@@ -328,13 +352,18 @@ fn search_block_text(
     hidden: bool,
     collector: &mut MatchCollector,
 ) {
-    for_each_text_match(matcher, text, location, hidden, collector, |char_start, char_len| {
-        OfficeSearchTarget::Block {
+    for_each_text_match(
+        matcher,
+        text,
+        location,
+        hidden,
+        collector,
+        |char_start, char_len| OfficeSearchTarget::Block {
             target_id: target_id.to_string(),
             char_start,
             char_len,
-        }
-    });
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -350,8 +379,13 @@ fn search_excel_cell_text(
     hidden: bool,
     collector: &mut MatchCollector,
 ) {
-    for_each_text_match(matcher, text, location, hidden, collector, |char_start, char_len| {
-        OfficeSearchTarget::ExcelCell {
+    for_each_text_match(
+        matcher,
+        text,
+        location,
+        hidden,
+        collector,
+        |char_start, char_len| OfficeSearchTarget::ExcelCell {
             sheet_index,
             sheet_name: sheet_name.to_string(),
             row,
@@ -359,13 +393,16 @@ fn search_excel_cell_text(
             cell_ref: cell_ref.to_string(),
             char_start,
             char_len,
-        }
-    });
+        },
+    );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{parse_office_document, OfficeContent, OfficeKind, OfficeSearchQuery, OfficeSearchScope, OfficeSearchTarget};
+    use super::super::{
+        parse_office_document, OfficeContent, OfficeKind, OfficeSearchQuery, OfficeSearchScope,
+        OfficeSearchTarget,
+    };
     use crate::ziptext::build_stored_zip;
 
     fn query(pattern: &str) -> OfficeSearchQuery {
@@ -500,7 +537,10 @@ mod tests {
             panic!("expected Excel");
         };
         assert_eq!(workbook.initial_sheet.default_col_width, Some(108));
-        assert_eq!(workbook.initial_sheet.col_widths.first().copied().flatten(), Some(172));
+        assert_eq!(
+            workbook.initial_sheet.col_widths.first().copied().flatten(),
+            Some(172)
+        );
 
         let mut active_q = query("DeepTarget");
         active_q.scope = OfficeSearchScope::ActiveSheet;
@@ -521,7 +561,10 @@ mod tests {
         assert_eq!(parsed.search(&query("42")).unwrap().total_matches, 1);
         assert_eq!(parsed.search(&query("SUM")).unwrap().total_matches, 0);
         // 未キャッシュ数式は "=RAW_FORMULA(1)" でヒットする
-        assert_eq!(parsed.search(&query("RAW_FORMULA")).unwrap().total_matches, 1);
+        assert_eq!(
+            parsed.search(&query("RAW_FORMULA")).unwrap().total_matches,
+            1
+        );
     }
 
     // Feature: PowerPoint 本文・発表者ノート・非表示スライド検索

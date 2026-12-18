@@ -1,4 +1,4 @@
-import type { StoredTab } from "../document/stored-tabs";
+import type { StoredTab } from "../shared/stored-tabs";
 
 export interface NavigationState {
   canGoBack: boolean;

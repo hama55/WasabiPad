@@ -21,7 +21,10 @@ fn diff_changes(base: &[String], variant: &[String]) -> Vec<Change> {
     diff_changes_with_fallback(base, variant).0
 }
 
-pub(crate) fn diff_changes_with_fallback(base: &[String], variant: &[String]) -> (Vec<Change>, bool) {
+pub(crate) fn diff_changes_with_fallback(
+    base: &[String],
+    variant: &[String],
+) -> (Vec<Change>, bool) {
     let mut prefix = 0;
     let min_len = base.len().min(variant.len());
     while prefix < min_len && base[prefix] == variant[prefix] {
@@ -29,7 +32,10 @@ pub(crate) fn diff_changes_with_fallback(base: &[String], variant: &[String]) ->
     }
     let mut base_end = base.len();
     let mut variant_end = variant.len();
-    while base_end > prefix && variant_end > prefix && base[base_end - 1] == variant[variant_end - 1] {
+    while base_end > prefix
+        && variant_end > prefix
+        && base[base_end - 1] == variant[variant_end - 1]
+    {
         base_end -= 1;
         variant_end -= 1;
     }
@@ -102,9 +108,7 @@ pub(crate) fn diff_changes_with_fallback(base: &[String], variant: &[String]) ->
             }
             i += 1;
             j += 1;
-        } else if j == variant_mid.len()
-            || (i < base_mid.len() && lcs[i + 1][j] >= lcs[i][j + 1])
-        {
+        } else if j == variant_mid.len() || (i < base_mid.len() && lcs[i + 1][j] >= lcs[i][j + 1]) {
             let change = active.get_or_insert_with(|| Change {
                 start: prefix + i,
                 end: prefix + i,
@@ -148,12 +152,7 @@ fn touches_group(change: &Change, start: usize, end: usize) -> bool {
     change.start < end && start < change.end
 }
 
-fn value_for_range(
-    base: &[String],
-    changes: &[Change],
-    start: usize,
-    end: usize,
-) -> Vec<String> {
+fn value_for_range(base: &[String], changes: &[Change], start: usize, end: usize) -> Vec<String> {
     let mut value = Vec::new();
     let mut base_pos = start;
     for change in changes {
@@ -221,18 +220,14 @@ fn context_bounds(
     let previous_end = mine_changes
         .iter()
         .chain(theirs_changes.iter())
-        .filter(|change| {
-            change.end <= start && !(change.start == start && change.end == end)
-        })
+        .filter(|change| change.end <= start && !(change.start == start && change.end == end))
         .map(|change| change.end)
         .max()
         .unwrap_or(0);
     let next_start = mine_changes
         .iter()
         .chain(theirs_changes.iter())
-        .filter(|change| {
-            change.start >= end && !(change.start == start && change.end == end)
-        })
+        .filter(|change| change.start >= end && !(change.start == start && change.end == end))
         .map(|change| change.start)
         .min()
         .unwrap_or(usize::MAX);
@@ -278,9 +273,7 @@ fn after_context_lines(
         .filter(|change| !(change.start == start && change.end == end) && change.start >= end)
         .map(|change| change.start)
         .min();
-    if next_start.is_some_and(|next| {
-        next.saturating_sub(end) <= DIFF_CONTEXT_LINES * 2
-    }) {
+    if next_start.is_some_and(|next| next.saturating_sub(end) <= DIFF_CONTEXT_LINES * 2) {
         return Vec::new();
     }
     context_lines(
@@ -382,7 +375,8 @@ pub(crate) fn three_way(base: &[String], mine: &[String], theirs: &[String]) -> 
 
         if !changes_overlap(mine_change, theirs_change) {
             if mine_change.start < theirs_change.start
-                || (mine_change.start == theirs_change.start && mine_change.start == mine_change.end)
+                || (mine_change.start == theirs_change.start
+                    && mine_change.start == mine_change.end)
             {
                 append_base(&mut merged, base, base_pos, mine_change.start);
                 merged.extend(mine_change.replacement.iter().cloned());
@@ -522,11 +516,7 @@ mod tests {
     // Then: 外部変更としては表示しない
     #[test]
     fn hides_mine_only_changes_from_external_preview() {
-        let result = three_way(
-            &lines("a\nb"),
-            &lines("私のa\nb"),
-            &lines("a\nb"),
-        );
+        let result = three_way(&lines("a\nb"), &lines("私のa\nb"), &lines("a\nb"));
 
         assert_eq!(result.merged, lines("私のa\nb"));
         assert!(result.preview.changes.is_empty());
@@ -547,11 +537,19 @@ mod tests {
 
         let change = &result.preview.changes[0];
         assert_eq!(
-            change.before.iter().map(|line| line.text.clone()).collect::<Vec<_>>(),
+            change
+                .before
+                .iter()
+                .map(|line| line.text.clone())
+                .collect::<Vec<_>>(),
             lines("a\nb")
         );
         assert_eq!(
-            change.after.iter().map(|line| line.text.clone()).collect::<Vec<_>>(),
+            change
+                .after
+                .iter()
+                .map(|line| line.text.clone())
+                .collect::<Vec<_>>(),
             lines("d\ne\nf")
         );
     }
@@ -624,11 +622,7 @@ mod tests {
     // Then: 外部の削除と自分の変更を両方取り込む
     #[test]
     fn merges_external_deletion_with_mine_change() {
-        let result = three_way(
-            &lines("a\nb\nc"),
-            &lines("a\nb\n私のc"),
-            &lines("a\nc"),
-        );
+        let result = three_way(&lines("a\nb\nc"), &lines("a\nb\n私のc"), &lines("a\nc"));
 
         assert_eq!(result.merged, lines("a\n私のc"));
         assert_eq!(result.preview.conflict_count, 0);

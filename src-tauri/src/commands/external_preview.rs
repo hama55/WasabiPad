@@ -141,7 +141,9 @@ fn prepare_command_output_plan(
     })
 }
 
-fn viewer_format_for(output_format: external_preview_runner::ExternalPreviewFormat) -> ViewerFormat {
+fn viewer_format_for(
+    output_format: external_preview_runner::ExternalPreviewFormat,
+) -> ViewerFormat {
     match output_format {
         external_preview_runner::ExternalPreviewFormat::Html => ViewerFormat::Html,
         external_preview_runner::ExternalPreviewFormat::Svg => ViewerFormat::Image,
@@ -238,7 +240,10 @@ fn execute_command_output_job(
             if plan.output_format == external_preview_runner::ExternalPreviewFormat::Svg {
                 access::allow_asset_scope_for_file(app, &result.output_path);
             }
-            Ok((viewer_format, result.output_path.to_string_lossy().into_owned()))
+            Ok((
+                viewer_format,
+                result.output_path.to_string_lossy().into_owned(),
+            ))
         }
     }
 }
@@ -537,7 +542,9 @@ pub(crate) async fn external_preview_discard(
     tauri::async_runtime::spawn_blocking(move || {
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
         let output_path = PathBuf::from(output_path);
-        operations.discard_output(&output_path).map_err(IpcError::from)
+        operations
+            .discard_output(&output_path)
+            .map_err(IpcError::from)
     })
     .await?
 }
@@ -571,7 +578,9 @@ pub(crate) async fn external_preview_cleanup_stale(
         let operations = app.state::<external_preview_runner::ExternalPreviewOperations>();
         let mut roots = vec![external_preview_runner::default_work_root()];
         roots.extend(validated_roots);
-        operations.cleanup_stale_roots(&roots).map_err(IpcError::from)
+        operations
+            .cleanup_stale_roots(&roots)
+            .map_err(IpcError::from)
     })
     .await?
 }

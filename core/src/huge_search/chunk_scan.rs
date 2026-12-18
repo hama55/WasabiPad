@@ -1,5 +1,5 @@
-use super::*;
 use super::pattern::*;
+use super::*;
 
 pub(super) fn read_chunk_into(file: &File, start: u64, len: usize, buf: &mut Vec<u8>) -> bool {
     buf.resize(len, 0);
@@ -661,7 +661,8 @@ pub(super) fn scan_long_single_line_chunk(
             break;
         }
         // UTF-8 の場合、末尾がマルチバイト途中なら手前の文字境界まで縮める
-        if matches!(enc, Encoding::Utf8 { .. }) && pos + (scratch.raw.len() as u64) < effective_end {
+        if matches!(enc, Encoding::Utf8 { .. }) && pos + (scratch.raw.len() as u64) < effective_end
+        {
             let mut cut = scratch.raw.len();
             let back_limit = cut.saturating_sub(4);
             while cut > back_limit && (scratch.raw[cut - 1] & 0b1100_0000) == 0b1000_0000 {
@@ -806,7 +807,12 @@ pub(super) fn scan_huge_chunk(
         );
         return;
     }
-    if !read_chunk_into(file, desc.entry.start_byte, byte_len as usize, &mut scratch.raw) {
+    if !read_chunk_into(
+        file,
+        desc.entry.start_byte,
+        byte_len as usize,
+        &mut scratch.raw,
+    ) {
         return;
     }
     if snap.binary {

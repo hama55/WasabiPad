@@ -1,6 +1,6 @@
-use super::*;
 use super::chunk_scan::*;
 use super::pattern::*;
+use super::*;
 
 pub(super) struct LineFetcher<'a> {
     snap: &'a HugeSearchSnapshot,
@@ -70,7 +70,12 @@ impl<'a> LineFetcher<'a> {
         lines
     }
 
-    fn get_line(&mut self, view: &mut HugeIndexView<'_>, line: usize, cancel: &AtomicBool) -> Option<String> {
+    fn get_line(
+        &mut self,
+        view: &mut HugeIndexView<'_>,
+        line: usize,
+        cancel: &AtomicBool,
+    ) -> Option<String> {
         if !view.wait_for_line(line, cancel).ok()? {
             return None;
         }
@@ -120,10 +125,7 @@ pub(super) fn multiline_match_at_huge(
         (String::new(), [0, 0])
     };
     Some(RawHit {
-        start: PosC {
-            line,
-            col: col0_c,
-        },
+        start: PosC { line, col: col0_c },
         end: PosC {
             line: line + m - 1,
             col: col_end_c,
@@ -161,10 +163,7 @@ pub(super) fn multiline_match_at_small(
         (String::new(), [0, 0])
     };
     Some(RawHit {
-        start: PosC {
-            line,
-            col: col0_c,
-        },
+        start: PosC { line, col: col0_c },
         end: PosC {
             line: line + m - 1,
             col: col_end_c,
@@ -207,8 +206,6 @@ pub(super) fn chunk_may_start_multiline(
 // 公開 API: 前方・後方検索 (find_in_snapshot)
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
-
 pub(super) fn find_single_in_small(
     lines: &[String],
     pat: &SinglePattern<'_>,
@@ -239,17 +236,9 @@ pub(super) fn find_single_in_small(
             return DocFindOutcome::Cancelled;
         }
         if wrap_around {
-            if let Some((s, e)) = find_one_in_lines_slice(
-                lines,
-                0,
-                pat,
-                0,
-                start_line + 1,
-                None,
-                None,
-                true,
-                cancel,
-            ) {
+            if let Some((s, e)) =
+                find_one_in_lines_slice(lines, 0, pat, 0, start_line + 1, None, None, true, cancel)
+            {
                 return DocFindOutcome::Found { start: s, end: e };
             }
         }
@@ -457,10 +446,7 @@ pub(super) fn find_single_in_huge(
             }
             let workers = search_workers(hi);
             let lo = hi.saturating_sub((workers * 2).max(1));
-            let descs: Vec<ChunkDesc> = (lo..hi)
-                .rev()
-                .filter_map(|c| view.chunk_desc(c))
-                .collect();
+            let descs: Vec<ChunkDesc> = (lo..hi).rev().filter_map(|c| view.chunk_desc(c)).collect();
             if let Some((s, e)) = scan_window_find_last(snap, &descs, pat, cancel) {
                 return Ok(DocFindOutcome::Found { start: s, end: e });
             }
@@ -485,10 +471,8 @@ pub(super) fn find_single_in_huge(
                 let count = hi - (start_chunk + 1);
                 let workers = search_workers(count);
                 let lo = hi.saturating_sub((workers * 2).max(1)).max(start_chunk + 1);
-                let descs: Vec<ChunkDesc> = (lo..hi)
-                    .rev()
-                    .filter_map(|c| view.chunk_desc(c))
-                    .collect();
+                let descs: Vec<ChunkDesc> =
+                    (lo..hi).rev().filter_map(|c| view.chunk_desc(c)).collect();
                 if let Some((s, e)) = scan_window_find_last(snap, &descs, pat, cancel) {
                     return Ok(DocFindOutcome::Found { start: s, end: e });
                 }
@@ -710,7 +694,8 @@ pub(super) fn find_multiline_in_snapshot(
                     if (l & 0xFF) == 0 && cancel.load(Ordering::Relaxed) {
                         return Ok(DocFindOutcome::Cancelled);
                     }
-                    if let Some(hit) = multiline_match_at_small(lines, &segs, l, match_case, false) {
+                    if let Some(hit) = multiline_match_at_small(lines, &segs, l, match_case, false)
+                    {
                         if l > start_line || hit.start.col >= from.col {
                             return Ok(DocFindOutcome::Found {
                                 start: hit.start,
@@ -739,7 +724,8 @@ pub(super) fn find_multiline_in_snapshot(
                     if (l & 0xFF) == 0 && cancel.load(Ordering::Relaxed) {
                         return Ok(DocFindOutcome::Cancelled);
                     }
-                    if let Some(hit) = multiline_match_at_small(lines, &segs, l, match_case, false) {
+                    if let Some(hit) = multiline_match_at_small(lines, &segs, l, match_case, false)
+                    {
                         if hit.end.line < start_line
                             || (hit.end.line == start_line && hit.end.col <= from.col)
                         {
@@ -781,7 +767,12 @@ pub(super) fn find_multiline_in_snapshot(
                 return Ok(DocFindOutcome::NotFound);
             };
             let seg0_pat = if !segs[0].is_empty() {
-                SinglePattern::compile(segs[0], match_case, false, false, Some(snap.enc)).ok()
+                SinglePattern::compile(
+                    segs[0],
+                    DocSearchOptions::case_sensitive(match_case),
+                    Some(snap.enc),
+                )
+                .ok()
             } else {
                 None
             };
@@ -795,8 +786,13 @@ pub(super) fn find_multiline_in_snapshot(
             if forward {
                 let mut c = start_chunk;
                 while let Some(desc) = view.wait_for_chunk(c, cancel)? {
-                    if chunk_may_start_multiline(snap, desc, seg0_pat.as_ref(), cancel, &mut scratch)
-                    {
+                    if chunk_may_start_multiline(
+                        snap,
+                        desc,
+                        seg0_pat.as_ref(),
+                        cancel,
+                        &mut scratch,
+                    ) {
                         let l_from = if c == start_chunk {
                             start_line
                         } else {
@@ -984,8 +980,6 @@ pub(super) fn find_multiline_in_snapshot(
 // 公開 API: 全て検索 (search_all_in_snapshot)
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
-
 pub(super) struct OrderedCollector {
     next_expected: usize,
     pending: BTreeMap<usize, (Vec<RawHit>, u64)>,
@@ -1126,8 +1120,10 @@ pub(super) fn search_all_single_small(
                     }
                     let start_l = c * SMALL_CHUNK_LINES;
                     let end_l = (start_l + SMALL_CHUNK_LINES).min(lines.len());
-                    let chunk_bytes: u64 =
-                        lines[start_l..end_l].iter().map(|s| s.len() as u64 + 1).sum();
+                    let chunk_bytes: u64 = lines[start_l..end_l]
+                        .iter()
+                        .map(|s| s.len() as u64 + 1)
+                        .sum();
                     let limit = if max_matches > 0 { max_matches + 1 } else { 0 };
                     let mut raw_hits = Vec::new();
                     scan_lines_slice(
@@ -1328,7 +1324,12 @@ pub(super) fn search_all_multiline_in_snapshot(
         TextSnapshot::Huge(snap) => {
             let mut view = HugeIndexView::new(snap);
             let seg0_pat = if !segs[0].is_empty() {
-                SinglePattern::compile(segs[0], match_case, false, false, Some(snap.enc)).ok()
+                SinglePattern::compile(
+                    segs[0],
+                    DocSearchOptions::case_sensitive(match_case),
+                    Some(snap.enc),
+                )
+                .ok()
             } else {
                 None
             };

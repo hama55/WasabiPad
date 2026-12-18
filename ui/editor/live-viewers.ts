@@ -4,9 +4,8 @@
 import type { EditManyItem, ViewerFormat, ViewerSelection } from "../api";
 import type { Pos } from "../api";
 import { comparePos } from "../shared/pos";
-import type { PreviewScrollMode } from "./inline-preview-protocol";
-import { transformTrackedRange, type TrackedRange } from "../viewer/viewer-range";
-import { type ViewerSelectionWithCaret } from "../viewer/viewer-selection";
+import type { PreviewScrollMode, ViewerSelectionWithCaret } from "../shared/inline-preview-protocol";
+import { transformTrackedRange, type TrackedRange } from "../shared/viewer-range";
 
 const DEBOUNCE_MS = 120;
 const IMMEDIATE_DEBOUNCE_MS = 16;

@@ -9,7 +9,7 @@ import {
   createTrustedExternalHtmlPreview,
   resolveExternalOutputSource,
 } from "./viewer-external-output";
-import { INLINE_PREVIEW_MESSAGES } from "../preview/inline-preview-protocol";
+import { INLINE_PREVIEW_MESSAGES } from "../shared/inline-preview-protocol";
 
 beforeEach(() => mockConvertFileSrc("windows"));
 

@@ -49,10 +49,7 @@ impl ExternalPreviewOperations {
     }
 
     #[allow(dead_code)]
-    pub fn register_command_output(
-        &self,
-        request_id: &str,
-    ) -> Result<Arc<AtomicBool>, String> {
+    pub fn register_command_output(&self, request_id: &str) -> Result<Arc<AtomicBool>, String> {
         validate_request_id(request_id)?;
         let input_key = format!("command-output://{request_id}");
         let mut jobs = self
@@ -307,12 +304,8 @@ impl ExternalPreviewOperations {
     ) -> Result<Option<PathBuf>, String> {
         let canonical_input = validate_input_path(input_path)?;
         let key = input_key(&canonical_input);
-        let requested_config = ExternalPreviewConfigKey::normalized(
-            executable,
-            args,
-            output_format,
-            output_mode,
-        );
+        let requested_config =
+            ExternalPreviewConfigKey::normalized(executable, args, output_format, output_mode);
         if output_mode == ExternalPreviewOutputMode::Memory {
             let current_sha256 = hash_input_file(&canonical_input)?;
             let mut jobs = self
@@ -352,7 +345,8 @@ impl ExternalPreviewOperations {
             .output_path
             .parent()
             .and_then(|job_dir| {
-                let canonical_job = canonical_directory(job_dir, "external preview job directory").ok()?;
+                let canonical_job =
+                    canonical_directory(job_dir, "external preview job directory").ok()?;
                 validate_output_tree(job_dir, &canonical_job, &AtomicBool::new(false)).ok()?;
                 verify_output(&entry.output_path, &canonical_job).ok()
             })
@@ -370,7 +364,9 @@ impl ExternalPreviewOperations {
             }
             return Ok(None);
         }
-        Ok(Some(strip_windows_verbatim_prefix_local(&entry.output_path)))
+        Ok(Some(strip_windows_verbatim_prefix_local(
+            &entry.output_path,
+        )))
     }
 
     #[allow(dead_code)]
@@ -396,13 +392,9 @@ impl ExternalPreviewOperations {
                     .into_owned(),
             }));
         }
-        if let Some(path) = self.lookup_session_output(
-            input_path,
-            executable,
-            args,
-            output_format,
-            output_mode,
-        )? {
+        if let Some(path) =
+            self.lookup_session_output(input_path, executable, args, output_format, output_mode)?
+        {
             return Ok(Some(ExternalPreviewResolved {
                 kind: ExternalPreviewSourceKind::Temporary,
                 output_path: path.to_string_lossy().into_owned(),
@@ -496,13 +488,11 @@ impl ExternalPreviewOperations {
         let target_exists = match fs::symlink_metadata(&target_dir) {
             Ok(meta) => {
                 if is_symlink_or_reparse_point(&meta) {
-                    return Err(
-                        "保存先パスがシンボリックリンクのため保存できません".to_owned(),
-                    );
+                    return Err("保存先パスがシンボリックリンクのため保存できません".to_owned());
                 }
                 if !meta.is_dir() {
                     return Err(
-                        "保存先と同じ名前のファイルが既に存在するため保存できません".to_owned(),
+                        "保存先と同じ名前のファイルが既に存在するため保存できません".to_owned()
                     );
                 }
                 true
@@ -527,8 +517,9 @@ impl ExternalPreviewOperations {
             keep: false,
         };
         if let Some(bytes) = memory_bytes {
-            fs::write(staging_dir.join(&expected_name), bytes.as_ref())
-                .map_err(|error| format!("保存済み外部プレビューの書き出しに失敗しました: {error}"))?;
+            fs::write(staging_dir.join(&expected_name), bytes.as_ref()).map_err(|error| {
+                format!("保存済み外部プレビューの書き出しに失敗しました: {error}")
+            })?;
         } else if let Some(ref source_dir) = canonical_source_dir {
             copy_output_tree(source_dir, &staging_dir)?;
         }
@@ -543,7 +534,8 @@ impl ExternalPreviewOperations {
         let _ = verify_output(&staging_dir.join(&expected_name), &canonical_staging)?;
 
         if target_exists {
-            let backup_dir = reserve_unique_sibling_path(&canonical_parent, ".wasabipad-preview-backup-");
+            let backup_dir =
+                reserve_unique_sibling_path(&canonical_parent, ".wasabipad-preview-backup-");
             rename_dir_with_retry(&target_dir, &backup_dir).map_err(|error| {
                 format!("保存済みフォルダ内のファイルが使用中のため上書きできませんでした: {error}")
             })?;
@@ -610,8 +602,8 @@ impl ExternalPreviewOperations {
     ) -> Result<(), String> {
         let canonical_output =
             fs::canonicalize(output_path).unwrap_or_else(|_| output_path.to_path_buf());
-        let protected_canonical =
-            protected_displayed_output.map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+        let protected_canonical = protected_displayed_output
+            .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
 
         let (stale_reason, retired_previous) = {
             let mut jobs = self
@@ -693,7 +685,10 @@ impl ExternalPreviewOperations {
             let is_protected = protected_canonical
                 .as_ref()
                 .is_some_and(|p| p == &previous.canonical_output_path);
-            if !is_same && !is_protected && cleanup_job(&previous.output_path, &previous.work_root).is_ok() {
+            if !is_same
+                && !is_protected
+                && cleanup_job(&previous.output_path, &previous.work_root).is_ok()
+            {
                 if let Ok(mut jobs) = self.jobs.lock() {
                     jobs.completed.remove(&previous.request_id);
                 }
@@ -744,8 +739,7 @@ impl ExternalPreviewOperations {
         let input_key = active.input_key;
         // 同じ入力ファイルの古いメモリ生成物を削除（現在表示中のものは保護）
         jobs.memory_outputs.retain(|path, entry| {
-            entry.input_key != input_key
-                || protected_displayed_output.is_some_and(|p| p == path)
+            entry.input_key != input_key || protected_displayed_output.is_some_and(|p| p == path)
         });
         jobs.memory_access_seq = jobs.memory_access_seq.wrapping_add(1);
         let seq = jobs.memory_access_seq;
@@ -964,4 +958,3 @@ pub(super) fn validate_request_id(request_id: &str) -> Result<(), String> {
     }
     Ok(())
 }
-

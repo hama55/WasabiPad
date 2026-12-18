@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OfficeExcelSheetChunk, OfficePreview, OfficeSearchOutcome } from "../api";
-import { runFindForTarget } from "../editor/commands";
+import { runFindForTarget } from "../shared/commands";
 import { createOfficePreviewController, isAllowedOfficeExternalUrl, type OfficePreviewPorts } from "./viewer-office";
 
 function makeHosts() {

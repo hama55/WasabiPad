@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 pub fn atomic_write(path: &Path, chunks: &[&[u8]]) -> io::Result<()> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent)?;
     }
     let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);

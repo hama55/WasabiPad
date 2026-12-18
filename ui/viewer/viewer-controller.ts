@@ -3,7 +3,7 @@ import type {
   TextDiffResult,
   ViewerFormat,
 } from "../api";
-import type { PreviewScrollMode } from "../preview/inline-preview-protocol";
+import type { PreviewScrollMode } from "../shared/inline-preview-protocol";
 import type { ViewerSelectionWithCaret } from "./viewer-selection";
 import { basename } from "../shared/path";
 import { imageUrlFromPathWithCacheBust } from "./viewer-image-source";

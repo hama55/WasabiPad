@@ -1,5 +1,5 @@
 import type { ViewerSelection } from "../api";
-import { comparePos } from "../editor/editor-math";
+import { comparePos } from "../shared/pos";
 import {
   CSV_LINE_NUMBER_WIDTH,
   csvCellBoundsForColumn,

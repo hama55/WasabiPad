@@ -4,7 +4,7 @@ import type { LinePrefixAction } from "./line-prefix";
 import { showMenu, type MenuItem } from "../shared/menu";
 import { MENU_ICON } from "../shared/menu-icons";
 import { MENU_LABELS } from "../shared/menu-labels";
-import { createOpenAsMenu } from "../workspace/open-as-menu";
+import { createOpenAsMenu } from "../shared/open-as-menu";
 import {
   createRegisteredCommandMenu,
   type RegisteredCommandMenuPorts,

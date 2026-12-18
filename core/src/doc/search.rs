@@ -13,12 +13,22 @@ impl Doc {
         forward: bool,
         match_case: bool,
     ) -> Option<FindResult> {
-        self.find_with_options(pat, from, forward, match_case, false, false).ok().flatten()
+        self.find_with_options(
+            pat,
+            from,
+            forward,
+            DocSearchOptions::case_sensitive(match_case),
+        )
+        .ok()
+        .flatten()
     }
 
     pub fn find_with_options(
-        &self, pat: &str, from: PosC, forward: bool,
-        match_case: bool, use_regex: bool, whole_word: bool,
+        &self,
+        pat: &str,
+        from: PosC,
+        forward: bool,
+        options: DocSearchOptions,
     ) -> Result<Option<FindResult>, String> {
         let snap = self.buf.search_snapshot();
         let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -27,9 +37,7 @@ impl Doc {
             pat,
             from,
             forward,
-            match_case,
-            use_regex,
-            whole_word,
+            options,
             true,
             &cancel,
             &|_, _, _, _| {},
@@ -41,15 +49,12 @@ impl Doc {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn find_all_in_range(
         &self,
         pat: &str,
         first_line: usize,
         last_line: usize,
-        match_case: bool,
-        use_regex: bool,
-        whole_word: bool,
+        options: DocSearchOptions,
         max_matches: usize,
     ) -> Result<Vec<FindResult>, String> {
         let snap = self.buf.search_snapshot();
@@ -59,9 +64,7 @@ impl Doc {
             pat,
             first_line,
             last_line,
-            match_case,
-            use_regex,
-            whole_word,
+            options,
             max_matches,
             &cancel,
         )
@@ -86,25 +89,38 @@ impl Doc {
         cursor: Option<FindCursor>,
         budget: usize,
     ) -> FindOutcome {
-        self.find_step_with_options(pat, from, match_case, false, false, cursor, budget)
-            .unwrap_or(FindOutcome::NotFound)
+        self.find_step_with_options(
+            pat,
+            from,
+            DocSearchOptions::case_sensitive(match_case),
+            cursor,
+            budget,
+        )
+        .unwrap_or(FindOutcome::NotFound)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn find_step_with_options(
-        &self, pat: &str, from: PosC, match_case: bool,
-        use_regex: bool, whole_word: bool, cursor: Option<FindCursor>, budget: usize,
+        &self,
+        pat: &str,
+        from: PosC,
+        options: DocSearchOptions,
+        cursor: Option<FindCursor>,
+        budget: usize,
     ) -> Result<FindOutcome, String> {
-        if use_regex || whole_word { crate::search::build_matcher(pat, match_case, use_regex, whole_word)?; }
+        if options.use_regex || options.whole_word {
+            crate::search::build_matcher(pat, options)?;
+        }
         let start = self.to_byte(from);
-        Ok(match search_replace::find_step(&self.buf, pat, start, match_case, use_regex, whole_word, cursor, budget) {
-            FindStep::Found(s, e) => FindOutcome::Found {
-                start: self.to_char(s),
-                end: self.to_char(e),
+        Ok(
+            match search_replace::find_step(&self.buf, pat, start, options, cursor, budget) {
+                FindStep::Found(s, e) => FindOutcome::Found {
+                    start: self.to_char(s),
+                    end: self.to_char(e),
+                },
+                FindStep::More(cursor) => FindOutcome::More { cursor },
+                FindStep::NotFound => FindOutcome::NotFound,
             },
-            FindStep::More(cursor) => FindOutcome::More { cursor },
-            FindStep::NotFound => FindOutcome::NotFound,
-        })
+        )
     }
 
     // チャンク分割全置換: 1回の呼び出しで最大 budget 件だけ置換する (内部の一致探索
@@ -117,14 +133,24 @@ impl Doc {
         match_case: bool,
         budget: usize,
     ) -> Result<ReplaceChunkResult, String> {
-        self.replace_all_chunk_with_options(pat, rep, match_case, false, false, budget)
+        self.replace_all_chunk_with_options(
+            pat,
+            rep,
+            DocSearchOptions::case_sensitive(match_case),
+            budget,
+        )
     }
 
     pub fn replace_all_chunk_with_options(
-        &mut self, pat: &str, rep: &str, match_case: bool,
-        use_regex: bool, whole_word: bool, budget: usize,
+        &mut self,
+        pat: &str,
+        rep: &str,
+        options: DocSearchOptions,
+        budget: usize,
     ) -> Result<ReplaceChunkResult, String> {
-        if use_regex || whole_word { crate::search::build_matcher(pat, match_case, use_regex, whole_word)?; }
+        if options.use_regex || options.whole_word {
+            crate::search::build_matcher(pat, options)?;
+        }
         if self.is_view_only() || pat.is_empty() {
             return Ok(ReplaceChunkResult {
                 done: true,
@@ -143,9 +169,7 @@ impl Doc {
             &mut self.replace_progress,
             pat,
             &rep,
-            match_case,
-            use_regex,
-            whole_word,
+            options,
             budget,
         )?;
         if result.count > 0 {
@@ -163,10 +187,7 @@ impl Doc {
     // 進行中の全置換を打ち切り、ここまでの変更を1つの UndoEntry としてコミットする
     // (ユーザーがヒット数超過の確認ダイアログでキャンセルした場合など)。
     pub fn replace_all_cancel(&mut self) -> EditResult {
-        let caret = search_replace::replace_all_cancel(
-            &mut self.undo,
-            &mut self.replace_progress,
-        );
+        let caret = search_replace::replace_all_cancel(&mut self.undo, &mut self.replace_progress);
         self.pending_merge = None;
         EditResult {
             caret: self.to_char(caret),

@@ -286,8 +286,12 @@ pub fn read_git_text_diff(
         if selected.status == "A" {
             Vec::new()
         } else {
-            let old_file = selected.old_path.as_deref().unwrap_or(selected.path.as_str());
-            match read_rev_blob_or_too_large(&dir, parent, old_file, max_bytes, "変更前ファイル")? {
+            let old_file = selected
+                .old_path
+                .as_deref()
+                .unwrap_or(selected.path.as_str());
+            match read_rev_blob_or_too_large(&dir, parent, old_file, max_bytes, "変更前ファイル")?
+            {
                 Ok(bytes) => bytes,
                 Err(too_large) => return Ok(too_large),
             }
@@ -299,13 +303,19 @@ pub fn read_git_text_diff(
     let after = if selected.status == "D" {
         Vec::new()
     } else {
-        match read_rev_blob_or_too_large(&dir, commit, &selected.path, max_bytes, "変更後ファイル")? {
+        match read_rev_blob_or_too_large(&dir, commit, &selected.path, max_bytes, "変更後ファイル")?
+        {
             Ok(bytes) => bytes,
             Err(too_large) => return Ok(too_large),
         }
     };
 
-    Ok(diff_byte_slices(&before, &after, full_context, MAX_DIFF_FILE_BYTES))
+    Ok(diff_byte_slices(
+        &before,
+        &after,
+        full_context,
+        MAX_DIFF_FILE_BYTES,
+    ))
 }
 
 pub fn read_git_diff(path: &str, commit: &str, file: &str) -> Result<GitFileDiff, String> {
@@ -510,7 +520,8 @@ fn read_git_worktree_files_with_context(
                         .map_err(|e| e.to_string())?;
                     let canon_root = match &canonical_root {
                         Some(r) => r,
-                        None => canonical_root.insert(ctx.root.canonicalize().map_err(|e| e.to_string())?),
+                        None => canonical_root
+                            .insert(ctx.root.canonicalize().map_err(|e| e.to_string())?),
                     };
                     if !target.starts_with(canon_root) {
                         return Err("作業フォルダ外のファイルは表示できません".into());
@@ -615,7 +626,9 @@ pub fn read_git_worktree_text_diff(
     file: &str,
     full_context: bool,
 ) -> Result<crate::diff_preview::TextDiffResult, String> {
-    use crate::diff_preview::{diff_byte_slices, DiffPreviewStatus, TextDiffResult, MAX_DIFF_FILE_BYTES};
+    use crate::diff_preview::{
+        diff_byte_slices, DiffPreviewStatus, TextDiffResult, MAX_DIFF_FILE_BYTES,
+    };
 
     let ctx = WorktreeContext::new(path)?;
     let (head, _) = resolve_head_and_branch(&ctx.dir, None)?;
@@ -629,7 +642,8 @@ pub fn read_git_worktree_text_diff(
 
     let before = if let Some(head_oid) = head.as_deref() {
         let old_file = selected.old_path.as_deref().unwrap_or(file);
-        match read_rev_blob_or_too_large(&ctx.dir, head_oid, old_file, max_bytes, "変更前ファイル")? {
+        match read_rev_blob_or_too_large(&ctx.dir, head_oid, old_file, max_bytes, "変更前ファイル")?
+        {
             Ok(bytes) => bytes,
             Err(too_large) => return Ok(too_large),
         }
@@ -672,7 +686,12 @@ pub fn read_git_worktree_text_diff(
         }
     };
 
-    Ok(diff_byte_slices(&before, &after, full_context, MAX_DIFF_FILE_BYTES))
+    Ok(diff_byte_slices(
+        &before,
+        &after,
+        full_context,
+        MAX_DIFF_FILE_BYTES,
+    ))
 }
 
 pub fn read_git_worktree_diff(path: &str, file: &str) -> Result<GitFileDiff, String> {
@@ -687,9 +706,10 @@ pub fn read_git_worktree_diff(path: &str, file: &str) -> Result<GitFileDiff, Str
     let tracked = ctx
         .run(&["ls-files", "--error-unmatch", "--", file], MAX_OUTPUT)
         .is_ok();
-    if let Some(head) = head.as_ref().filter(|_| {
-        tracked || !ctx.root.join(file).exists() || selected.old_path.is_some()
-    }) {
+    if let Some(head) = head
+        .as_ref()
+        .filter(|_| tracked || !ctx.root.join(file).exists() || selected.old_path.is_some())
+    {
         let mut args = vec![
             "diff",
             "-p",
@@ -845,12 +865,7 @@ const MAX_GIT_FILE_BYTES: u64 = 64 * 1024;
 
 fn read_git_file_limited(path: &Path) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    if file
-        .metadata()
-        .map_err(|error| error.to_string())?
-        .len()
-        > MAX_GIT_FILE_BYTES
-    {
+    if file.metadata().map_err(|error| error.to_string())?.len() > MAX_GIT_FILE_BYTES {
         return Err(".git ファイルのサイズが大きすぎます".into());
     }
     let mut bytes = Vec::new();
@@ -1171,10 +1186,8 @@ mod tests {
     // Then: 64KB 超はサイズ超過エラーとなり、上限以内は参照先ディレクトリへ解決される
     #[test]
     fn rejects_oversized_git_pointer_file_and_allows_valid_pointer() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_git_file_limit_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_git_file_limit_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let target = dir.join("real_git_dir");
         std::fs::create_dir_all(&target).unwrap();
@@ -1187,7 +1200,10 @@ mod tests {
         std::fs::write(&big_git, big_content).unwrap();
 
         let err = git_dir(big_git.to_str().unwrap()).unwrap_err();
-        assert!(err.contains("サイズが大きすぎます"), "unexpected error: {err}");
+        assert!(
+            err.contains("サイズが大きすぎます"),
+            "unexpected error: {err}"
+        );
 
         let ok_dir = dir.join("ok");
         std::fs::create_dir_all(&ok_dir).unwrap();

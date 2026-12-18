@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, MutexGuard};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, MutexGuard,
+};
 use wasabipad_core::Doc;
 
 use crate::ipc_error::IpcError;
@@ -36,7 +39,9 @@ pub(crate) fn lock_or_err<'a, T>(
 
 /// クリーンアップやベストエフォート参照向けに poison 状態から復旧してロックを取得する。
 pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn lock_doc(state: &Mutex<DocState>) -> Result<MutexGuard<'_, DocState>, IpcError> {
@@ -61,7 +66,10 @@ impl AllowedDiffTargets {
     }
 
     pub(crate) fn get(&self, owner: &str) -> Option<PathBuf> {
-        self.0.lock().ok().and_then(|guard| guard.get(owner).cloned())
+        self.0
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(owner).cloned())
     }
 
     pub(crate) fn remove_for_owner(&self, owner: &str) {
@@ -77,9 +85,11 @@ pub(crate) struct BinaryArchiveCache(Mutex<Option<BinaryArchiveCacheEntry>>);
 impl BinaryArchiveCache {
     pub(crate) fn get(&self, archive: &Path, entry: &str) -> Option<Arc<Vec<u8>>> {
         let guard = lock_recover(&self.0);
-        guard.as_ref().and_then(|(cached_archive, cached_entry, bytes)| {
-            (cached_archive == archive && cached_entry == entry).then(|| Arc::clone(bytes))
-        })
+        guard
+            .as_ref()
+            .and_then(|(cached_archive, cached_entry, bytes)| {
+                (cached_archive == archive && cached_entry == entry).then(|| Arc::clone(bytes))
+            })
     }
 
     pub(crate) fn put(&self, archive: PathBuf, entry: String, bytes: Arc<Vec<u8>>) {
@@ -93,46 +103,11 @@ impl BinaryArchiveCache {
     }
 }
 
-pub(crate) fn release_window_stores(app: &tauri::AppHandle, label: &str) {
-    use tauri::Manager;
-    app.state::<crate::html_preview::HtmlPreviews>()
-        .remove_for_owner(label);
-    app.state::<crate::external_html_preview::ExternalHtmlPreviews>()
-        .remove_for_owner(label);
-    app.state::<crate::pdf_preview::PdfPreviews>()
-        .remove_for_owner(label);
-    app.state::<crate::office_preview::OfficeSessionStore>()
-        .remove_for_owner(label);
-    app.state::<AllowedDiffTargets>().remove_for_owner(label);
-    crate::viewer::cleanup_for_owner(app, label);
-    if crate::access::is_main_window_label(label) {
-        app.state::<BinaryArchiveCache>().clear();
-        // 外部プレビューの一時生成物・子プロセス回収は RunEvent::Exit 側で実施し、
-        // イベントループの同期ブロックと viewer-* 表示中生成物の先行削除を防ぐ。
-    }
-}
-
-pub(crate) fn release_all_stores_on_exit(app: &tauri::AppHandle) {
-    use tauri::Manager;
-    app.state::<crate::html_preview::HtmlPreviews>().clear();
-    app.state::<crate::external_html_preview::ExternalHtmlPreviews>()
-        .clear();
-    app.state::<crate::pdf_preview::PdfPreviews>().clear();
-    app.state::<crate::office_preview::OfficeSessionStore>()
-        .clear();
-    app.state::<BinaryArchiveCache>().clear();
-    let _ = app
-        .state::<crate::external_preview_runner::ExternalPreviewOperations>()
-        .cleanup_all();
-    app.state::<crate::instance::InstanceServer>()
-        .remove_endpoint();
-}
-
 #[cfg(test)]
 mod tests {
     use super::{lock_doc, DocState};
-    use wasabipad_core::Doc;
     use std::sync::Mutex;
+    use wasabipad_core::Doc;
 
     // Feature: 文書状態Mutexのエラー境界
     // Scenario: 文書状態のMutexがpoisonされている
@@ -148,15 +123,5 @@ mod tests {
         });
 
         assert!(lock_doc(&state).is_err());
-    }
-
-    // Feature: 全ウィンドウ共通の破棄時ストア解放フック
-    // Scenario: Builder::on_window_event(Destroyed) から release_window_stores を呼び全ウィンドウ所有ストアを一元解放する
-    // Given: main または viewer-* ウィンドウが各種プレビューストア・AllowedDiffTargets・ViewerStore・CommandOutputViewerRegistry・BinaryArchiveCache を利用している
-    // When: WindowEvent::Destroyed が発火し release_window_stores(app, label) が実行される
-    // Then: label 所有の全ストアが解放され、main の場合のみ BinaryArchiveCache もクリアされる
-    #[test]
-    fn release_window_stores_unifies_window_destroy_cleanup_spec() {
-        // 実 Tauri AppHandle なしでは単体起動できないため仕様を保持する
     }
 }

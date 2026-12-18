@@ -169,7 +169,11 @@ fn build_hunk(
     );
 
     DiffHunk {
-        left_start: if left_count == 0 { ctx_start } else { ctx_start + 1 },
+        left_start: if left_count == 0 {
+            ctx_start
+        } else {
+            ctx_start + 1
+        },
         left_count,
         right_start: if right_count == 0 {
             right_start_zero_based
@@ -226,14 +230,22 @@ pub fn compute_text_diff(left_text: &str, right_text: &str, full_context: bool) 
 
     let hunks = if full_context {
         let all_indices: Vec<usize> = (0..changes.len()).collect();
-        vec![build_hunk(&left_lines, &changes, &all_indices, 0, left_lines.len(), 0)]
+        vec![build_hunk(
+            &left_lines,
+            &changes,
+            &all_indices,
+            0,
+            left_lines.len(),
+            0,
+        )]
     } else {
         let mut hunks = Vec::new();
         let mut delta_before_change: Vec<isize> = Vec::with_capacity(changes.len());
         let mut running_delta = 0isize;
         for change in &changes {
             delta_before_change.push(running_delta);
-            running_delta += change.replacement.len() as isize - (change.end - change.start) as isize;
+            running_delta +=
+                change.replacement.len() as isize - (change.end - change.start) as isize;
         }
 
         let mut group_indices: Vec<usize> = vec![0];
@@ -320,7 +332,10 @@ pub fn diff_document_with_file(
     if doc_text.len() as u64 > max_bytes {
         return TextDiffResult::error(
             DiffPreviewStatus::TooLarge,
-            format!("選択中文書が上限 ({} MiB) を超えているため比較できません。", max_bytes / (1024 * 1024)),
+            format!(
+                "選択中文書が上限 ({} MiB) を超えているため比較できません。",
+                max_bytes / (1024 * 1024)
+            ),
         );
     }
     if fileio::is_binary_bytes(doc_text.as_bytes()) {
@@ -345,7 +360,10 @@ pub fn diff_document_with_file(
         Err(err) if err.kind() == io::ErrorKind::FileTooLarge => {
             return TextDiffResult::error(
                 DiffPreviewStatus::TooLarge,
-                format!("比較先ファイルが上限 ({} MiB) を超えているため比較できません。", max_bytes / (1024 * 1024)),
+                format!(
+                    "比較先ファイルが上限 ({} MiB) を超えているため比較できません。",
+                    max_bytes / (1024 * 1024)
+                ),
             );
         }
         Err(err) => {
@@ -408,7 +426,10 @@ mod tests {
         let full = compute_text_diff(left, right, true);
         assert_eq!(full.hunks.len(), 1);
         assert_eq!(full.hunks[0].rows.len(), 3);
-        assert!(full.hunks[0].rows.iter().all(|r| r.kind == DiffLineKind::Context));
+        assert!(full.hunks[0]
+            .rows
+            .iter()
+            .all(|r| r.kind == DiffLineKind::Context));
     }
 
     // Feature: 差分プレビューのハンク分割と行番号
@@ -418,7 +439,10 @@ mod tests {
     // Then: 2つのハンクに分かれ、左右の行番号と change_group が正しく割り当てられる
     #[test]
     fn distant_changes_split_into_separate_hunks_with_context() {
-        let left = (1..=12).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
+        let left = (1..=12)
+            .map(|i| format!("line{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let mut right_lines: Vec<String> = (1..=12).map(|i| format!("line{i}")).collect();
         right_lines[1] = "line2_edited".into();
         right_lines.insert(2, "line2_added".into());
@@ -436,15 +460,23 @@ mod tests {
         let h0 = &result.hunks[0];
         assert_eq!(h0.left_start, 1);
         assert_eq!(h0.right_start, 1);
-        assert!(h0.rows.iter().any(|r| r.kind == DiffLineKind::Removed && r.left_line == Some(2) && r.change_group == Some(0)));
-        assert!(h0.rows.iter().any(|r| r.kind == DiffLineKind::Added && r.right_line == Some(3) && r.change_group == Some(0)));
+        assert!(h0.rows.iter().any(|r| r.kind == DiffLineKind::Removed
+            && r.left_line == Some(2)
+            && r.change_group == Some(0)));
+        assert!(h0.rows.iter().any(|r| r.kind == DiffLineKind::Added
+            && r.right_line == Some(3)
+            && r.change_group == Some(0)));
 
         // 2つ目のハンク: 左8行目〜12行目、右は+1行ずれて9行目〜13行目
         let h1 = &result.hunks[1];
         assert_eq!(h1.left_start, 8);
         assert_eq!(h1.right_start, 9);
-        assert!(h1.rows.iter().any(|r| r.kind == DiffLineKind::Removed && r.left_line == Some(11) && r.change_group == Some(1)));
-        assert!(h1.rows.iter().any(|r| r.kind == DiffLineKind::Added && r.right_line == Some(12) && r.change_group == Some(1)));
+        assert!(h1.rows.iter().any(|r| r.kind == DiffLineKind::Removed
+            && r.left_line == Some(11)
+            && r.change_group == Some(1)));
+        assert!(h1.rows.iter().any(|r| r.kind == DiffLineKind::Added
+            && r.right_line == Some(12)
+            && r.change_group == Some(1)));
     }
 
     // Feature: 差分プレビューのファイル比較と左右入替・文字コード自動判定
@@ -457,15 +489,29 @@ mod tests {
         let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("あいう\n旧行\n");
         let path = temp_file("sjis.txt", &sjis);
 
-        let normal = diff_document_with_file("あいう\n新行\n", &path, false, false, MAX_DIFF_FILE_BYTES);
+        let normal =
+            diff_document_with_file("あいう\n新行\n", &path, false, false, MAX_DIFF_FILE_BYTES);
         assert_eq!(normal.status, DiffPreviewStatus::Ok);
-        assert!(normal.hunks[0].rows.iter().any(|r| r.kind == DiffLineKind::Removed && r.text == "旧行"));
-        assert!(normal.hunks[0].rows.iter().any(|r| r.kind == DiffLineKind::Added && r.text == "新行"));
+        assert!(normal.hunks[0]
+            .rows
+            .iter()
+            .any(|r| r.kind == DiffLineKind::Removed && r.text == "旧行"));
+        assert!(normal.hunks[0]
+            .rows
+            .iter()
+            .any(|r| r.kind == DiffLineKind::Added && r.text == "新行"));
 
-        let swapped = diff_document_with_file("あいう\n新行\n", &path, false, true, MAX_DIFF_FILE_BYTES);
+        let swapped =
+            diff_document_with_file("あいう\n新行\n", &path, false, true, MAX_DIFF_FILE_BYTES);
         assert_eq!(swapped.status, DiffPreviewStatus::Ok);
-        assert!(swapped.hunks[0].rows.iter().any(|r| r.kind == DiffLineKind::Removed && r.text == "新行"));
-        assert!(swapped.hunks[0].rows.iter().any(|r| r.kind == DiffLineKind::Added && r.text == "旧行"));
+        assert!(swapped.hunks[0]
+            .rows
+            .iter()
+            .any(|r| r.kind == DiffLineKind::Removed && r.text == "新行"));
+        assert!(swapped.hunks[0]
+            .rows
+            .iter()
+            .any(|r| r.kind == DiffLineKind::Added && r.text == "旧行"));
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }

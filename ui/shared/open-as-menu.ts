@@ -1,9 +1,9 @@
 import type * as api from "../api";
-import type { MenuItem } from "../shared/menu";
-import { MENU_ICON, type MenuIconClass } from "../shared/menu-icons";
-import { MENU_LABELS } from "../shared/menu-labels";
+import type { MenuItem } from "./menu";
+import { MENU_ICON, type MenuIconClass } from "./menu-icons";
+import { MENU_LABELS } from "./menu-labels";
 import { ARCHIVE_FORMATS, IMAGE_FORMATS } from "../generated/Protocol";
-import { VIEWER_FORMATS } from "../viewer/viewer-formats";
+import { VIEWER_FORMATS } from "./viewer-formats";
 
 // 「形式を指定して開く」の一覧はファイルツリーとエディタで同じ内容を表示する。
 export function createOpenAsMenu(

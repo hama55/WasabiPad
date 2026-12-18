@@ -1,7 +1,7 @@
 import type { DocSearchAllBatch, DocSearchAllOutcome, DocSearchHit, FindResult } from "../api";
-import type { SearchHighlightQuery } from "../workspace/workspace-search-options";
+import type { SearchHighlightQuery } from "../shared/workspace-search-options";
 import { charToU16 } from "./editor-math";
-import { FloatingSearchResultsPanel } from "./floating-search-results";
+import { FloatingSearchResultsPanel } from "../shared/floating-search-results";
 
 const ROW_HEIGHT = 26;
 const MAX_FALLBACK_PREVIEW_CHARS = 400;

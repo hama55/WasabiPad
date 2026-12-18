@@ -7,17 +7,19 @@ import {
   parseExternalPreviewArguments,
   previewSelectionForAdapter,
   type ExternalPreviewAdapter,
-} from "./external-preview-adapter-model";
+} from "../shared/external-preview-adapter-model";
 import { createExternalPreviewOutputLifecycle } from "./preview-replacement";
-import type { PreviewDocumentPort, PreviewEditorPort, PreviewInlineSurfacePort, PreviewTabsPort } from "./preview-controller";
-import { isCurrentPreviewDocument, type PreviewDocument } from "./preview-layout";
-import { viewerFormatForAutomaticPreview } from "../viewer/viewer-formats";
+import type {
+  ManagedPreviewDocument,
+  PreviewDocumentPort,
+  PreviewEditorPort,
+  PreviewInlineSurfacePort,
+  PreviewTabsPort,
+} from "./preview-ports";
+import { isCurrentPreviewDocument } from "../shared/preview-layout";
+import { viewerFormatForAutomaticPreview } from "../shared/viewer-formats";
 
-export type ManagedPreviewDocument = PreviewDocument & {
-  externalAdapter?: ExternalPreviewAdapter;
-  rangeReset?: boolean;
-  binaryMemory?: boolean;
-};
+export type { ManagedPreviewDocument };
 
 export interface ExternalPreviewSessionDeps {
   getDoc: () => PreviewDocumentPort;

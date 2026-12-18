@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { INLINE_PREVIEW_MESSAGES } from "../preview/inline-preview-protocol";
+import { INLINE_PREVIEW_MESSAGES } from "../shared/inline-preview-protocol";
 import { ViewerSessionManager, type ViewerRenderState } from "./viewer-controller";
 import { createViewerCsvController } from "./viewer-csv-controller";
 

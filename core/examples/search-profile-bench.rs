@@ -293,8 +293,8 @@ fn generate_large(root: &Path) {
     }
     fs::create_dir_all(root).unwrap();
 
-    let chunk = "0123456789abcdef alpha beta gamma delta epsilon zeta eta theta iota kappa\n"
-        .repeat(1024); // ~74KB
+    let chunk =
+        "0123456789abcdef alpha beta gamma delta epsilon zeta eta theta iota kappa\n".repeat(1024); // ~74KB
 
     // 巨大 UTF-8 テキスト 20MB x 5 + 100MB x 1
     let large_sizes_mb = [20usize, 20, 20, 20, 20, 100];
@@ -310,8 +310,9 @@ fn generate_large(root: &Path) {
 
     // 巨大 Shift-JIS テキスト 10MB x 1
     {
-        let sjis_chunk = b"\x8c\x9f\x8d\xf5\x91\xce\x8f\xdb large shift jis content alpha beta gamma\n"
-            .repeat(1024);
+        let sjis_chunk =
+            b"\x8c\x9f\x8d\xf5\x91\xce\x8f\xdb large shift jis content alpha beta gamma\n"
+                .repeat(1024);
         let mut buf = Vec::with_capacity(10 * 1024 * 1024 + 1024);
         while buf.len() < 10 * 1024 * 1024 {
             buf.extend_from_slice(&sjis_chunk);

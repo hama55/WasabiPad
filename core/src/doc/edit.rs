@@ -29,7 +29,11 @@ impl Doc {
         let (s, e) = {
             let a = self.to_byte(start);
             let b = self.to_byte(end);
-            if a <= b { (a, b) } else { (b, a) }
+            if a <= b {
+                (a, b)
+            } else {
+                (b, a)
+            }
         };
         let cb = self.to_byte(caret_before);
         let text = normalize_newlines(text);
@@ -70,8 +74,9 @@ impl Doc {
                 text: normalize_newlines(&item.text).into_owned(),
             })
             .collect();
-        let result = editing::apply_edit_many(&mut self.buf, &mut self.undo, byte_items, cb, primary_index)
-            .ok_or("編集範囲が不正または重複しています")?;
+        let result =
+            editing::apply_edit_many(&mut self.buf, &mut self.undo, byte_items, cb, primary_index)
+                .ok_or("編集範囲が不正または重複しています")?;
         self.bump_edit_seq();
         Ok(EditManyResult {
             carets: result

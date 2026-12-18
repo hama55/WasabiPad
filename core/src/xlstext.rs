@@ -1,7 +1,7 @@
 // 旧 Excel (.xls, BIFF8) をシートごとのセルテキストとして展開する。
 // CFB (OLE2 複合ファイル) から Workbook ストリームを取り出し、
 // SST/セルレコードを読んでタブ区切りテキストに変換する。
-use crate::ziptext::Entry;
+use crate::document_types::Entry;
 use std::collections::{BTreeMap, HashSet};
 
 const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
@@ -45,7 +45,11 @@ impl<'a> Cfb<'a> {
         if size > MAX_STREAM_BYTES {
             return None;
         }
-        let max_avail = if mini { self.mini_stream.len() } else { self.data.len() };
+        let max_avail = if mini {
+            self.mini_stream.len()
+        } else {
+            self.data.len()
+        };
         if size > max_avail {
             return None;
         }
@@ -252,7 +256,12 @@ impl<'a> Cursor<'a> {
     }
 
     fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes([self.u8()?, self.u8()?, self.u8()?, self.u8()?]))
+        Some(u32::from_le_bytes([
+            self.u8()?,
+            self.u8()?,
+            self.u8()?,
+            self.u8()?,
+        ]))
     }
 
     fn skip(&mut self, n: usize) -> Option<()> {
@@ -266,8 +275,16 @@ impl<'a> Cursor<'a> {
     fn read_string(&mut self) -> Option<String> {
         let cch = self.u16()? as usize;
         let flags = self.u8()?;
-        let crun = if flags & 0x08 != 0 { self.u16()? as usize } else { 0 };
-        let cbext = if flags & 0x04 != 0 { self.u32()? as usize } else { 0 };
+        let crun = if flags & 0x08 != 0 {
+            self.u16()? as usize
+        } else {
+            0
+        };
+        let cbext = if flags & 0x04 != 0 {
+            self.u32()? as usize
+        } else {
+            0
+        };
         let mut high = flags & 0x01 != 0;
         let mut units: Vec<u16> = Vec::with_capacity(cch.min(4096));
         let mut remaining = cch;
@@ -396,7 +413,11 @@ struct Globals {
 fn parse_globals(wb: &[u8], recs: &[(u16, usize, usize)]) -> Option<Globals> {
     // BIFF バージョン確認 (BOF.vers == 0x0600 が BIFF8)
     if recs[0].0 != 0x0809 || u16le(wb, recs[0].1) != Some(0x0600) {
-        return Some(Globals { sst: Vec::new(), sheet_names: Vec::new(), unsupported: true });
+        return Some(Globals {
+            sst: Vec::new(),
+            sheet_names: Vec::new(),
+            unsupported: true,
+        });
     }
     let mut sst: Vec<String> = Vec::new();
     let mut sheet_names: Vec<String> = Vec::new();
@@ -408,8 +429,9 @@ fn parse_globals(wb: &[u8], recs: &[(u16, usize, usize)]) -> Option<Globals> {
                 let cch = *d.get(6)? as usize;
                 let flags = *d.get(7)?;
                 let name = if flags & 1 != 0 {
-                    let units: Vec<u16> =
-                        (0..cch).map(|k| u16le(d, 8 + k * 2)).collect::<Option<_>>()?;
+                    let units: Vec<u16> = (0..cch)
+                        .map(|k| u16le(d, 8 + k * 2))
+                        .collect::<Option<_>>()?;
                     String::from_utf16_lossy(&units)
                 } else {
                     d.get(8..8 + cch)?.iter().map(|&c| c as char).collect()
@@ -426,7 +448,11 @@ fn parse_globals(wb: &[u8], recs: &[(u16, usize, usize)]) -> Option<Globals> {
                         break;
                     }
                 }
-                let mut cur = Cursor { segs, si: 0, off: 0 };
+                let mut cur = Cursor {
+                    segs,
+                    si: 0,
+                    off: 0,
+                };
                 let _total = cur.u32()?;
                 let unique = cur.u32()? as usize;
                 for _ in 0..unique.min(4_000_000) {
@@ -440,17 +466,30 @@ fn parse_globals(wb: &[u8], recs: &[(u16, usize, usize)]) -> Option<Globals> {
             _ => {}
         }
     }
-    Some(Globals { sst, sheet_names, unsupported: false })
+    Some(Globals {
+        sst,
+        sheet_names,
+        unsupported: false,
+    })
 }
 
 // 実際のワークシート substream (BOF dt=0x0010) の出現順に、表示名を確定する
 // (BOUNDSHEET の数と実体がずれる場合は Sheet{n} で補う。parse/decode_one で名前を揃えるため共通化)
-fn sheet_display_names(wb: &[u8], recs: &[(u16, usize, usize)], sheet_names: &[String]) -> Vec<String> {
+fn sheet_display_names(
+    wb: &[u8],
+    recs: &[(u16, usize, usize)],
+    sheet_names: &[String],
+) -> Vec<String> {
     let mut names = Vec::new();
     for &(id, off, _) in recs {
         if id == 0x0809 && u16le(wb, off + 2) == Some(0x0010) {
             let idx = names.len();
-            names.push(sheet_names.get(idx).cloned().unwrap_or_else(|| format!("Sheet{}", idx + 1)));
+            names.push(
+                sheet_names
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Sheet{}", idx + 1)),
+            );
         }
     }
     names
@@ -515,7 +554,10 @@ fn collect_sheet_cells(
                     match res[0] {
                         0 => pending_formula = Some((r, c)), // 次の STRING が値
                         1 => {
-                            cells.insert((r, c), if res[2] != 0 { "TRUE" } else { "FALSE" }.to_string());
+                            cells.insert(
+                                (r, c),
+                                if res[2] != 0 { "TRUE" } else { "FALSE" }.to_string(),
+                            );
                         }
                         2 => {
                             cells.insert((r, c), "#ERR".to_string());
@@ -575,7 +617,9 @@ fn cells_to_text(cells: &BTreeMap<(u32, u32), String>) -> String {
             prev_col = None;
         }
         // タブ区切り: 空セル分もタブで埋めて列位置を保つ (異常な列番号による巨大確保は上限で防ぐ)
-        let gap = c.saturating_sub(prev_col.unwrap_or(0)).min(MAX_CELL_TAB_GAP);
+        let gap = c
+            .saturating_sub(prev_col.unwrap_or(0))
+            .min(MAX_CELL_TAB_GAP);
         for _ in 0..gap {
             text.push('\t');
         }
@@ -647,7 +691,11 @@ pub fn parse(bytes: &[u8]) -> Option<Vec<Entry>> {
                 .cloned()
                 .unwrap_or_else(|| format!("Sheet{}", sheet_idx + 1));
             sheet_idx += 1;
-            entries.push(Entry { name, text: cells_to_text(&cells), is_binary: false });
+            entries.push(Entry {
+                name,
+                text: cells_to_text(&cells),
+                is_binary: false,
+            });
         }
     }
     if entries.is_empty() {
@@ -761,13 +809,16 @@ mod tests {
         }
         // FAT (sector 0)
         let mut fat = vec![0xFFu8; 512];
-        let set = |f: &mut [u8], i: usize, v: u32| {
-            f[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes())
-        };
+        let set =
+            |f: &mut [u8], i: usize, v: u32| f[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         set(&mut fat, 0, 0xFFFF_FFFD); // FAT 自身
         set(&mut fat, 1, ENDOFCHAIN); // dir
         for s in 0..wb_sectors {
-            let next = if s + 1 < wb_sectors { (2 + s + 1) as u32 } else { ENDOFCHAIN };
+            let next = if s + 1 < wb_sectors {
+                (2 + s + 1) as u32
+            } else {
+                ENDOFCHAIN
+            };
             set(&mut fat, 2 + s, next);
         }
         // dir (sector 1)
@@ -809,7 +860,10 @@ mod tests {
     #[test]
     fn decode_one_returns_only_the_requested_sheet() {
         let xls = build_xls();
-        assert_eq!(decode_one(&xls, "テスト").unwrap(), "abc\t\tあい\n\t3.5\n42");
+        assert_eq!(
+            decode_one(&xls, "テスト").unwrap(),
+            "abc\t\tあい\n\t3.5\n42"
+        );
         assert!(decode_one(&xls, "存在しない").is_none());
     }
 
@@ -878,7 +932,7 @@ mod tests {
         let mut cyclic_difat = build_xls();
         cyclic_difat[68..72].copy_from_slice(&2u32.to_le_bytes()); // first_difat = 2
         cyclic_difat[72..76].copy_from_slice(&100u32.to_le_bytes()); // n_difat = 100
-        // sector 2 は offset = (2 + 1) * 512 = 1536, 末尾 4 バイト (per*4 = 508) を 2 に設定
+                                                                     // sector 2 は offset = (2 + 1) * 512 = 1536, 末尾 4 バイト (per*4 = 508) を 2 に設定
         let difat_off = 3 * 512;
         assert!(cyclic_difat.len() >= difat_off + 512);
         cyclic_difat[difat_off + 508..difat_off + 512].copy_from_slice(&2u32.to_le_bytes());

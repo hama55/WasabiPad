@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
 use crate::ipc_error::IpcError;
+use wasabipad_core::{explorer_args, open_external_url_with};
+#[cfg(target_os = "windows")]
+use wasabipad_core::{prepare_browser_launch, BrowserLaunchPlan};
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
@@ -38,20 +41,6 @@ extern "system" {
         out_str: *mut u16,
         out_cch: *mut u32,
     ) -> i32;
-}
-
-pub(super) fn explorer_args(path: &str, is_dir: bool) -> Result<Vec<String>, String> {
-    let target = PathBuf::from(path);
-    if is_dir {
-        if !target.is_dir() {
-            return Err("対象フォルダが見つかりません".to_string());
-        }
-        return Ok(vec![path.to_string()]);
-    }
-    if !target.is_file() {
-        return Err("対象ファイルが見つかりません".to_string());
-    }
-    Ok(vec![format!("/select,{path}")])
 }
 
 // サイドバーの「エクスプローラで開く」用。状態を持たないので Doc へは委譲しない。
@@ -113,39 +102,6 @@ pub(crate) fn open_in_other_app(
     }
 }
 
-#[cfg(target_os = "windows")]
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum BrowserLaunchPlan {
-    ShellOpen(String),
-    DirectBrowser { target_uri: String },
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn prepare_browser_launch(
-    path: &std::path::Path,
-    effective_extension: Option<&str>,
-) -> Result<BrowserLaunchPlan, String> {
-    use std::os::windows::fs::MetadataExt;
-
-    let physical_extension = path.extension().and_then(|value| value.to_str());
-    let extension = effective_extension.or(physical_extension);
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return Err("HTMLファイルが見つかりません".to_string());
-    };
-    let is_reparse = metadata.file_type().is_symlink() || (metadata.file_attributes() & 0x400 != 0);
-    if !metadata.is_file() || is_reparse || !is_html_extension(extension) {
-        return Err("HTMLファイルが見つかりません".to_string());
-    }
-    let target_arg = browser_target(path, effective_extension);
-    if is_html_extension(physical_extension) {
-        Ok(BrowserLaunchPlan::ShellOpen(target_arg))
-    } else {
-        Ok(BrowserLaunchPlan::DirectBrowser {
-            target_uri: target_arg,
-        })
-    }
-}
-
 #[tauri::command]
 pub(crate) fn open_in_default_browser(
     path: String,
@@ -175,7 +131,9 @@ pub(crate) fn open_in_default_browser(
                     .arg(&target_uri)
                     .spawn()
                     .map(|_| ())
-                    .map_err(|error| format!("既定のブラウザを起動できませんでした: {error}").into())
+                    .map_err(|error| {
+                        format!("既定のブラウザを起動できませんでした: {error}").into()
+                    })
             }
         }
     }
@@ -236,72 +194,6 @@ fn resolve_default_browser_executable() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn is_html_extension(extension: Option<&str>) -> bool {
-    matches!(
-        extension.map(str::to_ascii_lowercase).as_deref(),
-        Some("html" | "htm")
-    )
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn browser_target(path: &std::path::Path, effective_extension: Option<&str>) -> String {
-    let physical_extension = path
-        .extension()
-        .and_then(|value| value.to_str());
-    if is_html_extension(effective_extension) && !is_html_extension(physical_extension) {
-        file_uri_for_path(path)
-    } else {
-        path.to_string_lossy().into_owned()
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn file_uri_for_path(path: &std::path::Path) -> String {
-    use std::fmt::Write as _;
-
-    let path = path.to_string_lossy().replace('\\', "/");
-    let (prefix, uri_path) = if path.starts_with("//") {
-        ("file://", path.trim_start_matches('/').to_string())
-    } else if path.starts_with('/') {
-        ("file://", path)
-    } else {
-        ("file://", format!("/{path}"))
-    };
-    let mut encoded = String::with_capacity(uri_path.len());
-    for byte in uri_path.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
-            encoded.push(*byte as char);
-        } else {
-            let _ = write!(&mut encoded, "%{byte:02X}");
-        }
-    }
-    format!("{prefix}{encoded}")
-}
-
-pub(crate) fn is_external_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return false;
-    };
-    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && !rest.is_empty()
-}
-
-pub(super) fn open_external_url_with<F>(url: String, open: F) -> Result<(), String>
-where
-    F: FnOnce(&str) -> Result<(), String>,
-{
-    let trimmed = url.trim();
-    if !is_external_url(trimmed) {
-        return Err("HTTPまたはHTTPSのURLではありません".to_string());
-    }
-    open(trimmed)
-}
-
-#[cfg(target_os = "windows")]
 fn shell_execute_open(target: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
 
@@ -330,10 +222,7 @@ fn shell_execute_open(target: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn open_external_url(
-    url: String,
-    window: tauri::WebviewWindow,
-) -> Result<(), IpcError> {
+pub(crate) fn open_external_url(url: String, window: tauri::WebviewWindow) -> Result<(), IpcError> {
     crate::access::require_viewer_or_main(&window)?;
     open_external_url_with(url, |trimmed| {
         #[cfg(target_os = "windows")]
@@ -348,4 +237,3 @@ pub(crate) fn open_external_url(
     })
     .map_err(Into::into)
 }
-

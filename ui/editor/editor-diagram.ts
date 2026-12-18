@@ -1,7 +1,7 @@
 import type * as api from "../api";
 import type { Pos } from "../api";
 import { readDiagramSvg, validateStandaloneSvg, writeDiagramSvg, type Diagram } from "../shared/diagram";
-import { imageDataUrl } from "./diagram-assets";
+import { imageDataUrl } from "../shared/diagram-assets";
 import { imageDimensions, openDiagramEditor, type DiagramBackground } from "./diagram-dialog";
 import type { DiagramAssetSession } from "./diagram-editor-session";
 import {
@@ -12,7 +12,7 @@ import {
   replaceDiagramTarget,
 } from "./diagram-target";
 import { charToU16 } from "./editor-math";
-import { imageMimeType } from "../viewer/image-formats";
+import { imageMimeType } from "../shared/image-formats";
 import { basename } from "../shared/path";
 import { getSetting } from "../settings/settings";
 

@@ -8,19 +8,19 @@ import {
   fitCsvColumnWidths,
 } from "./csv-viewer";
 import { startCsvColumnResize as bindCsvColumnResize } from "./csv-column-resize";
-import { comparePos } from "../editor/editor-math";
+import { comparePos } from "../shared/pos";
 import {
   INLINE_PREVIEW_MESSAGES,
   type HostToViewerMessage,
   type ViewerToHostMessage,
-} from "../preview/inline-preview-protocol";
+} from "../shared/inline-preview-protocol";
 import { ViewerChartController } from "./viewer-chart";
 import { createViewerChartMenuItem, createViewerDelimiterMenuItem } from "./viewer-context-menu";
 import type { ViewerActiveSession, ViewerRenderState, ViewerSessionHost } from "./viewer-controller";
 import { MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, renderCsvTable } from "./viewer-csv-table";
-import { DEFAULT_CSV_DELIMITER } from "./viewer-delimiter";
+import { DEFAULT_CSV_DELIMITER } from "../shared/viewer-delimiter";
 import { openViewerDelimiterDialog } from "./viewer-delimiter-dialog";
-import { viewerFormatSpec } from "./viewer-formats";
+import { viewerFormatSpec } from "../shared/viewer-formats";
 import { scrollViewerCaret, scrollViewerCell } from "./viewer-scroll";
 import type { ViewerSelection } from "../api";
 

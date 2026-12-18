@@ -2,7 +2,7 @@ import type { OpenAs, Pos, WindowRequest } from "../api";
 import type { DocumentSession } from "./session";
 import { DOCUMENT_NOT_FOUND } from "./document-controller";
 import { isArchiveFormat } from "../generated/Protocol";
-import { cloneEditorViewState, type EditorViewState } from "../editor/editor-view-state";
+import { cloneEditorViewState, type EditorViewState } from "../shared/editor-view-state";
 import {
   basename,
   comparableDocumentPath,
@@ -15,18 +15,18 @@ import {
 import { splitArchiveEntryPath } from "../shared/archive-path";
 import { TabBarView, type TabDropSpot } from "./tab-view";
 import type { RegisteredCommandMenuPorts } from "../settings/registered-command-menu";
-import type { SidebarViewState } from "../workspace/sidebar";
+import type { SidebarViewState } from "../shared/workspace-view-state";
 import {
   NavigationHistory,
   type NavigationEntry,
   type NavigationState,
   sameNavigationLink,
-} from "../workspace/navigation-history";
-export { isStoredTab, isStoredTabs, type StoredTab, type StoredTabs } from "./stored-tabs";
-import type { StoredTab, StoredTabs } from "./stored-tabs";
-import type { TreeSortState } from "../workspace/tree-sort";
-import type { SearchHighlightQuery } from "../workspace/workspace-search-options";
-import { DEFAULT_MEMO_STEM, DEFAULT_MEMO_EXTENSION, fileNameOf } from "../workspace/memo-name";
+} from "./navigation-history";
+export { isStoredTab, isStoredTabs, type StoredTab, type StoredTabs } from "../shared/stored-tabs";
+import type { StoredTab, StoredTabs } from "../shared/stored-tabs";
+import type { TreeSortState } from "../shared/tree-sort";
+import type { SearchHighlightQuery } from "../shared/workspace-search-options";
+import { DEFAULT_MEMO_STEM, DEFAULT_MEMO_EXTENSION, fileNameOf } from "../shared/memo-name";
 
 export interface TabDocumentPort {
   readonly current: Readonly<DocumentSession>;

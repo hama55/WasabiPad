@@ -3,7 +3,7 @@ import {
   isLocalMarkdownLinkCandidate,
   markdownLinkTargetOf,
   resolveMarkdownLinkPath,
-} from "../viewer/viewer-assets";
+} from "../shared/viewer-assets";
 
 export type MarkdownLinkAction =
   | { kind: "external"; href: string }

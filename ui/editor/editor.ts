@@ -1,4 +1,4 @@
-import { sourceTextHash, sourcePositionAtOffset, type ExternalSourceNavigator } from "../preview/external-source-navigation";
+import { sourceTextHash, sourcePositionAtOffset, type ExternalSourceNavigator } from "../shared/external-source-navigation";
 import * as api from "../api";
 import type { Pos } from "../api";
 import { writeClipboardText } from "../platform";
@@ -18,13 +18,13 @@ import { EditorPointerController } from "./editor-pointer-controller";
 import { FindBar } from "./findbar";
 import { EditorSearchResults } from "./editor-search-results";
 import { clampFontSize, DEFAULT_INDENT_SIZE } from "../settings/font-controls";
-import { DEFAULT_EDITOR_CONFIG, EditorConfig } from "./editor-config";
+import { DEFAULT_EDITOR_CONFIG, EditorConfig } from "../shared/editor-config";
 import type { RegisteredCommandMenuPorts } from "../settings/registered-command-menu";
-import { isStandardPreviewAutoOpenEnabled, viewerFormatForPath } from "../viewer/viewer-formats";
+import { isStandardPreviewAutoOpenEnabled, viewerFormatForPath } from "../shared/viewer-formats";
 import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
-import { maskLineForPrivacy, type PrivacyMaskContext } from "../preview/privacy-mode";
+import { maskLineForPrivacy, type PrivacyMaskContext } from "./privacy-mode";
 import { EditorMutationController } from "./editor-mutation";
-import { LiveViewers } from "../preview/live-viewers";
+import { LiveViewers } from "./live-viewers";
 import { lineNumberGroups, lineNumberWidth } from "./line-number";
 import { blockRangeForLine, Selection } from "./selection";
 import { MAX_SAFE_HEIGHT, ViewportMetrics } from "../shared/viewport-metrics";
@@ -38,16 +38,16 @@ import {
   unescapePattern,
   WrapHeightMap,
 } from "./editor-math";
-import type { EditorViewState } from "./editor-view-state";
+import type { EditorViewState } from "../shared/editor-view-state";
 import { selectedLineRange } from "./editor-edit-plan";
-import type { PreviewEditCommand, PreviewScrollMode } from "../preview/inline-preview-protocol";
-import type { ViewerSelectionWithCaret } from "../viewer/viewer-selection";
-import type { SearchHighlightQuery } from "../workspace/workspace-search-options";
+import type { PreviewEditCommand, PreviewScrollMode } from "../shared/inline-preview-protocol";
+import type { ViewerSelectionWithCaret } from "../shared/inline-preview-protocol";
+import type { SearchHighlightQuery } from "../shared/workspace-search-options";
 import type { DiagramAssetSession } from "./diagram-editor-session";
 
 const OVERSCAN = 8;
 
-export type { EditorViewState } from "./editor-view-state";
+export type { EditorViewState } from "../shared/editor-view-state";
 
 function isPreviewLine(line: number, range: { start: Pos; end: Pos } | null): boolean {
   const selected = range ? selectedLineRange(range.start, range.end) : null;

@@ -81,10 +81,8 @@ mod tests {
     // Then: 従来と同一のエラーコード文字列になる
     #[test]
     fn from_load_io_serializes_as_compatible_error_code_string() {
-        let not_found = IpcError::from_load_io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "missing",
-        ));
+        let not_found =
+            IpcError::from_load_io(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"));
         assert_eq!(
             serde_json::to_value(&not_found).unwrap(),
             serde_json::json!(wasabipad_core::ERR_DOCUMENT_NOT_FOUND)
@@ -121,9 +119,15 @@ mod tests {
         );
 
         let io_err = IpcError::from(std::io::Error::other("disk full"));
-        assert_eq!(serde_json::to_value(&io_err).unwrap(), serde_json::json!("disk full"));
+        assert_eq!(
+            serde_json::to_value(&io_err).unwrap(),
+            serde_json::json!("disk full")
+        );
 
         let msg = IpcError::from("custom error");
-        assert_eq!(serde_json::to_value(&msg).unwrap(), serde_json::json!("custom error"));
+        assert_eq!(
+            serde_json::to_value(&msg).unwrap(),
+            serde_json::json!("custom error")
+        );
     }
 }

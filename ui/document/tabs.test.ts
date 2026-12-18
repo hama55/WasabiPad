@@ -5,7 +5,7 @@ import { TabManager, type StoredTabs, type TabDocumentPort, type TabWorkspaceSta
 import type { SidebarViewState } from "../workspace/sidebar";
 import { initialSession } from "./session";
 import { initSettings } from "../settings/settings";
-import { DEFAULT_SEARCH_OPTIONS, type SearchHighlightQuery } from "../workspace/workspace-search-options";
+import { DEFAULT_SEARCH_OPTIONS, type SearchHighlightQuery } from "../shared/workspace-search-options";
 import { addRegisteredCommand, commandsForKind } from "../settings/registered-commands";
 import type { RegisteredCommandMenuPorts } from "../settings/registered-command-menu";
 import { MENU_ICON } from "../shared/menu-icons";

@@ -209,7 +209,11 @@ pub fn search_workspace(
             if let Some(batch) = batch {
                 on_batch(batch);
             }
-            if exceeded { WalkState::Quit } else { WalkState::Continue }
+            if exceeded {
+                WalkState::Quit
+            } else {
+                WalkState::Continue
+            }
         })
     });
 
@@ -293,9 +297,11 @@ fn build_matcher(
     }
     crate::search::build_matcher(
         pattern,
-        options.match_case,
-        options.use_regex,
-        options.whole_word,
+        crate::document_types::DocSearchOptions {
+            match_case: options.match_case,
+            use_regex: options.use_regex,
+            whole_word: options.whole_word,
+        },
     )
     .map(Some)
 }
@@ -467,10 +473,16 @@ impl<'a> Engine<'a> {
                 .is_err()
         } else {
             let reader = Cursor::new(&self.head_buf[..read]).chain(file);
-            searcher.search_reader(matcher, reader, &mut collector).is_err()
+            searcher
+                .search_reader(matcher, reader, &mut collector)
+                .is_err()
         };
         let limited = collector.limited;
-        FileHits { hits, limited, skipped }
+        FileHits {
+            hits,
+            limited,
+            skipped,
+        }
     }
 }
 
@@ -503,10 +515,7 @@ fn name_hit(
             (spans, 0)
         }
         None => {
-            let filename_pattern = pattern
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or(pattern);
+            let filename_pattern = pattern.rsplit(['/', '\\']).next().unwrap_or(pattern);
             let filename = relative.rsplit('/').next().unwrap_or(relative);
             if !has_contiguous_match_with(scratch, filename_pattern, filename, match_case) {
                 return None;
@@ -916,7 +925,11 @@ mod tests {
         opts.search_contents = true;
         let found = run(&root, "needle", &opts);
         assert_eq!(
-            found.results.iter().filter(|hit| hit.rel_path == "blob.pyc").count(),
+            found
+                .results
+                .iter()
+                .filter(|hit| hit.rel_path == "blob.pyc")
+                .count(),
             1
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -1067,7 +1080,10 @@ mod tests {
         };
 
         let found = run(&root, "ndl", &opts);
-        assert!(found.results.is_empty(), "連続しないファジー候補は表示しない");
+        assert!(
+            found.results.is_empty(),
+            "連続しないファジー候補は表示しない"
+        );
         assert!(matches!(
             found.file_name_match_mode,
             super::FileNameMatchMode::Fuzzy
@@ -1143,7 +1159,11 @@ mod tests {
         let found = run(workspace.path(), "fa", &opts);
 
         assert_eq!(
-            found.results.iter().map(|result| result.rel_path.as_str()).collect::<Vec<_>>(),
+            found
+                .results
+                .iter()
+                .map(|result| result.rel_path.as_str())
+                .collect::<Vec<_>>(),
             vec!["fa.txt"],
             "ファジー候補だけでファイル名を一致扱いしない",
         );
@@ -1158,17 +1178,18 @@ mod tests {
     fn filename_verification_uses_the_filename_part_of_a_path_query() {
         let workspace = FilenameWorkspace::new(
             "filename_path_verify",
-            &[
-                ("folderA/fileA.txt", ""),
-                ("folderA/fileA/target.txt", ""),
-            ],
+            &[("folderA/fileA.txt", ""), ("folderA/fileA/target.txt", "")],
         );
 
         let opts = filename_options();
         let found = run(workspace.path(), "folderA/fileA", &opts);
 
         assert_eq!(
-            found.results.iter().map(|result| result.rel_path.as_str()).collect::<Vec<_>>(),
+            found
+                .results
+                .iter()
+                .map(|result| result.rel_path.as_str())
+                .collect::<Vec<_>>(),
             vec!["folderA/fileA.txt"],
             "親フォルダの一致だけではファイル名一致にしない",
         );
@@ -1214,7 +1235,10 @@ mod tests {
         let mut opts = filename_options();
         opts.use_regex = true;
         let found = run(workspace.path(), "(?-u:.)", &opts);
-        assert!(found.results.iter().any(|r| r.is_filename && r.rel_path == "日本語.txt"));
+        assert!(found
+            .results
+            .iter()
+            .any(|r| r.is_filename && r.rel_path == "日本語.txt"));
     }
 
     // Feature: ファイル名のみ検索時のファイルオープン回避
@@ -1227,7 +1251,8 @@ mod tests {
     fn filename_only_search_does_not_open_files_even_when_excluding_binary() {
         use std::os::windows::fs::OpenOptionsExt;
 
-        let workspace = FilenameWorkspace::new("locked_name_only", &[("locked-target.txt", "body")]);
+        let workspace =
+            FilenameWorkspace::new("locked_name_only", &[("locked-target.txt", "body")]);
         let _lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1237,7 +1262,10 @@ mod tests {
 
         let opts = filename_options();
         let found = run(workspace.path(), "locked-target", &opts);
-        assert_eq!(found.skipped_files, 0, "ファイル名のみ検索では File::open しない");
+        assert_eq!(
+            found.skipped_files, 0,
+            "ファイル名のみ検索では File::open しない"
+        );
         assert_eq!(found.results.len(), 1);
         assert!(found.results[0].is_filename);
     }
@@ -1287,7 +1315,10 @@ mod tests {
         opts.exclude_binary = false;
         let found_all = run(workspace.path(), "needle", &opts);
         let body_hits_all = found_all.results.iter().filter(|r| !r.is_filename).count();
-        assert_eq!(body_hits_all, 8, "exclude_binary=false ではすべて本文ヒットする");
+        assert_eq!(
+            body_hits_all, 8,
+            "exclude_binary=false ではすべて本文ヒットする"
+        );
     }
 
     // Feature: 既知バイナリ拡張子のファイルオープン回避
@@ -1322,7 +1353,10 @@ mod tests {
         opts.search_contents = true;
         opts.exclude_binary = true;
         let found = run(workspace.path(), "sample", &opts);
-        assert_eq!(found.skipped_files, 0, "既知バイナリ拡張子は File::open しない");
+        assert_eq!(
+            found.skipped_files, 0,
+            "既知バイナリ拡張子は File::open しない"
+        );
         assert_eq!(found.results.len(), 2);
         assert!(found.results.iter().all(|r| r.is_filename));
     }
@@ -1334,10 +1368,8 @@ mod tests {
     // Then: すべてのテキスト形式から正しい一致が返り、8KB以降にNULがあるファイルはNUL以降の一致を拾わない
     #[test]
     fn head_probe_and_stream_search_handle_boundaries_and_encodings() {
-        let root = std::env::temp_dir().join(format!(
-            "wasabipad_ws_{}_probe_stream",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("wasabipad_ws_{}_probe_stream", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
 
@@ -1446,11 +1478,18 @@ mod tests {
 
         let mut opts = filename_options();
         let found_fa = run(workspace.path(), "fa", &opts);
-        let paths_fa: Vec<&str> = found_fa.results.iter().map(|r| r.rel_path.as_str()).collect();
+        let paths_fa: Vec<&str> = found_fa
+            .results
+            .iter()
+            .map(|r| r.rel_path.as_str())
+            .collect();
         assert_eq!(paths_fa, vec!["folderA/fa_x_b.txt"]);
 
         let found_fab = run(workspace.path(), "fab", &opts);
-        assert!(found_fab.results.is_empty(), "非連続の fab は事前枝刈りで除外される");
+        assert!(
+            found_fab.results.is_empty(),
+            "非連続の fab は事前枝刈りで除外される"
+        );
 
         let found_path = run(workspace.path(), "ui/sidebar", &opts);
         assert_eq!(found_path.results.len(), 1);

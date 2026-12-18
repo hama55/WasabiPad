@@ -70,14 +70,17 @@ pub(crate) async fn find(
         let state = app.state::<Mutex<DocState>>();
         let snap = with_doc(&state, |doc| doc.search_snapshot())?;
         let cancel = AtomicBool::new(false);
+        let options = DocSearchOptions {
+            match_case,
+            use_regex,
+            whole_word,
+        };
         match find_in_snapshot(
             &snap,
             &pat,
             from,
             forward,
-            match_case,
-            use_regex,
-            whole_word,
+            options,
             true,
             &cancel,
             &|_, _, _, _| {},
@@ -107,14 +110,17 @@ pub(crate) async fn find_all_in_range(
         let state = app.state::<Mutex<DocState>>();
         let snap = with_doc(&state, |doc| doc.search_snapshot())?;
         let cancel = AtomicBool::new(false);
+        let options = DocSearchOptions {
+            match_case,
+            use_regex,
+            whole_word,
+        };
         find_all_in_range_snapshot(
             &snap,
             &pat,
             first_line,
             last_line,
-            match_case,
-            use_regex,
-            whole_word,
+            options,
             max_matches,
             &cancel,
         )
@@ -167,14 +173,17 @@ pub(crate) async fn doc_find(
                 emit_flag.store(true, Ordering::Relaxed);
             }
         };
+        let options = DocSearchOptions {
+            match_case,
+            use_regex,
+            whole_word,
+        };
         find_in_snapshot(
             &snap,
             &pat,
             from,
             forward,
-            match_case,
-            use_regex,
-            whole_word,
+            options,
             wrap_around,
             &flag,
             &on_progress,
@@ -220,12 +229,15 @@ pub(crate) async fn doc_search_all(
                 emit_flag.store(true, Ordering::Relaxed);
             }
         };
-        search_all_in_snapshot(
-            &snap,
-            &pat,
+        let options = DocSearchOptions {
             match_case,
             use_regex,
             whole_word,
+        };
+        search_all_in_snapshot(
+            &snap,
+            &pat,
+            options,
             max_matches,
             search_id,
             &flag,
@@ -264,16 +276,13 @@ pub(crate) async fn find_step(
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
+        let options = DocSearchOptions {
+            match_case,
+            use_regex,
+            whole_word,
+        };
         Ok(with_doc(&state, |doc| {
-            doc.find_step_with_options(
-                &pat,
-                from,
-                match_case,
-                use_regex,
-                whole_word,
-                cursor,
-                budget,
-            )
+            doc.find_step_with_options(&pat, from, options, cursor, budget)
         })??)
     })
     .await?
@@ -295,8 +304,13 @@ pub(crate) async fn replace_all_chunk(
     cancel_active_doc_searches(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<DocState>>();
+        let options = DocSearchOptions {
+            match_case,
+            use_regex,
+            whole_word,
+        };
         Ok(with_doc(&state, |doc| {
-            doc.replace_all_chunk_with_options(&pat, &rep, match_case, use_regex, whole_word, budget)
+            doc.replace_all_chunk_with_options(&pat, &rep, options, budget)
         })??)
     })
     .await?
@@ -314,4 +328,3 @@ pub(crate) async fn replace_all_cancel(
     })
     .await?
 }
-

@@ -1,19 +1,13 @@
 import { joinPath, writeClipboardText } from "../platform";
 import * as api from "../api";
-import { isArchiveEntryPath } from "../shared/archive-path";
-import type { EditorPorts, VirtualEditor } from "../editor/editor";
-import type { EditorViewState } from "../editor/editor-view-state";
-import type { ExternalSourceNavigator } from "./external-source-navigation";
 import {
   externalPreviewAdapterForPath,
   previewSelectionForAdapter,
   type ExternalPreviewAdapter,
-} from "./external-preview-adapter-model";
-import { createExternalPreviewSession, type ManagedPreviewDocument } from "./external-preview-session";
+} from "../shared/external-preview-adapter-model";
+import { createExternalPreviewSession } from "./external-preview-session";
 import { isArchiveFormat } from "../generated/Protocol";
-import type { InlinePreview, InlinePreviewPorts } from "./inline-preview";
-import type { PreviewEditCommand } from "./inline-preview-protocol";
-import { MAX_TEXT_IN_RANGE_BYTES } from "../editor/line-cache";
+import type { InlinePreviewPorts } from "./inline-preview";
 import { markdownLinkActionOf } from "./markdown-link-navigation";
 import { showMenu } from "../shared/menu";
 import { MENU_ICON } from "../shared/menu-icons";
@@ -27,18 +21,14 @@ import {
   shouldResendPreviewOnRestore,
   type PreviewDocument,
   type PreviewPlacement,
-} from "./preview-layout";
+} from "../shared/preview-layout";
 import {
   createPreviewReplacementLifecycle,
 } from "./preview-replacement";
-import {
-  createRegisteredCommandMenu,
-  type RegisteredCommandMenuPorts,
-} from "../settings/registered-command-menu";
+import { createRegisteredCommandMenu } from "../settings/registered-command-menu";
 import {
   classificationPathOf,
   documentPathOf,
-  isFolderDraftInfo,
   type DocumentSession,
 } from "../document/session";
 import { flushSettings, getSetting, setSetting } from "../settings/settings";
@@ -52,183 +42,49 @@ import {
   viewerFormatForAutomaticPreview,
   viewerFormatSpec,
   type EnabledStandardPreviews,
-  type SqlitePreviewFallback,
-} from "../viewer/viewer-formats";
+} from "../shared/viewer-formats";
 import type { GitPreviewTarget } from "../viewer/viewer-git";
-import type { ViewerSelectionWithCaret } from "../viewer/viewer-selection";
+import type {
+  ManagedPreviewDocument,
+  OpenPreviewFormatOptions,
+  PreviewController,
+  PreviewControllerHost,
+  PreviewDocumentPort,
+  PreviewEditorPort,
+  PreviewInlineSurfacePort,
+  PreviewLayoutState,
+  PreviewTabsPort,
+} from "./preview-ports";
 
-export interface PreviewLayoutState {
-  available: boolean;
-  collapsed: boolean;
-  privacyMode: boolean;
-  fullscreen: boolean;
-  placement: PreviewPlacement;
-  rightRatio: number;
-  verticalRatio: number;
-}
+export type {
+  ManagedPreviewDocument,
+  OpenPreviewFormatOptions,
+  PreviewController,
+  PreviewControllerHost,
+  PreviewDocumentPort,
+  PreviewEditorPort,
+  PreviewInlineSurfacePort,
+  PreviewLayoutState,
+  PreviewTabsPort,
+};
 
-export interface OpenPreviewFormatOptions {
-  sqliteMismatch?: SqlitePreviewFallback;
-  keepPreviewRange?: boolean;
-  keepCurrentUntilOpened?: boolean;
-  errorTitle?: string;
-  externalAdapter?: ExternalPreviewAdapter;
-  placement?: PreviewPlacement;
-  diffTargetPath?: string | null;
-  diffDocError?: api.TextDiffResult | null;
-}
+import {
+  BLOCKING_LOADING_FORMATS,
+  INLINE_SEARCHABLE_FORMATS,
+  diffDocumentUnavailableError,
+  externalPreviewInputPath,
+  isAutoPreviewUnsupported,
+  isBinaryMemorySource,
+  resolvePreviewSource,
+  sqlitePreviewSourcePath,
+} from "./preview-format-rules";
 
-export interface PreviewDocumentPort {
-  readonly current: Readonly<DocumentSession>;
-  save: () => Promise<boolean>;
-}
-
-export interface PreviewTabsPort {
-  readonly state: { readonly activeId: string | null };
-  navigateEntry: (relPath: string, openAs?: api.OpenAs) => Promise<boolean>;
-  openInNewTab: (path: string, goto?: api.Pos) => Promise<boolean>;
-  openMarkdownLink: (path: string, sourceTabId: string | null, fragment: string | null) => Promise<boolean>;
-}
-
-export interface PreviewEditorPort {
-  captureViewState: () => EditorViewState;
-  cancelPendingTextViewerOpens: () => Promise<void>;
-  resetPreviewRange: () => boolean;
-  openTextViewer: VirtualEditor["openTextViewer"];
-  setPreviewFocused: (focused: boolean) => void;
-  setFont: (fontFamily: string, fontSize: number, changed?: "family" | "size" | "both") => void;
-  editCsvCell: (row: string, line: number, startOffset: number, endOffset: number, text: string, isCurrent: () => boolean) => Promise<boolean>;
-  executePreviewCommand: (command: PreviewEditCommand) => Promise<void>;
-  applyPreviewSelection: (selection: ViewerSelectionWithCaret) => Promise<void>;
-  goToPreview: (selection: api.ViewerSelection) => Promise<void>;
-  createExternalSourceNavigator: (isCurrent?: () => boolean) => Promise<ExternalSourceNavigator>;
-}
-
-export type PreviewInlineSurfacePort = Pick<
-  InlinePreview,
-  | "clear"
-  | "open"
-  | "resend"
-  | "refreshGit"
-  | "syncCsvEditState"
-  | "setPreviewStatus"
-  | "setPendingExternalOutputPath"
-  | "setSourcePath"
-  | "setExternalOutputPath"
-  | "setExternalSaveState"
-  | "setEnabledStandardPreviews"
-  | "setHtmlMode"
-  | "setDiffInitialState"
-  | "setVisibility"
-  | "setDelimiter"
-  | "setMarkdownFragment"
-  | "setExternalSourceNavigator"
-  | "promoteSavedExternalOutputPath"
-  | "mayReferenceExternalOutputPath"
->;
-
-export interface PreviewControllerHost {
-  getDoc: () => PreviewDocumentPort;
-  getTabs: () => PreviewTabsPort | undefined;
-  getEditor: () => PreviewEditorPort;
-  getInlinePreview: () => PreviewInlineSurfacePort;
-  setStatusbarPreviewFormat: (format: api.ViewerFormat | null) => void;
-  notifyStatusbar: (message: string) => void;
-  refreshWorkspaceFolder?: () => Promise<void>;
-  registeredCommandPorts: RegisteredCommandMenuPorts;
-  runBackground: (
-    title: string,
-    operation: () => void | Promise<unknown>,
-    onError?: (error: unknown) => void | Promise<void>,
-  ) => void;
-  reportBackgroundError: (title: string, error: unknown) => Promise<void>;
-  saveCurrentDocument: (saveAs?: boolean) => Promise<boolean>;
-  openPathInTabs: (path: string, newTab?: boolean) => Promise<boolean>;
-  revealInExplorer: (path: string, isDir: boolean) => Promise<void>;
-  confirmMessage: (title: string, message: string, okLabel: string, cancelLabel?: string) => Promise<boolean>;
-  setExternalPreviewLog: (log: string | null) => void;
-  notify: (message: string) => void;
-  updatePreviewVisibility: () => void;
-  isPreviewShown: () => boolean;
-  focusPreviewOpenButton: (placement: PreviewPlacement) => void;
-}
-
-export interface PreviewController {
-  inlinePreviewPorts: InlinePreviewPorts;
-  openViewer: EditorPorts["openViewer"];
-  getLayoutState: () => PreviewLayoutState;
-  setPrivacyMode: (on: boolean) => void;
-  setLayout: (layout: { placement: PreviewPlacement; rightRatio: number; verticalRatio: number }) => void;
-  setRatio: (placement: PreviewPlacement, ratio: number) => void;
-  isBlockingLoadingPreview: () => boolean;
-  isInlineSearchablePreviewActive: () => boolean;
-  handleEnabledStandardPreviewsChange: (enabled: EnabledStandardPreviews) => void;
-  clearPreview: (session: Readonly<DocumentSession>) => void;
-  clearExternalPreviewOutput: () => void;
-  openPreviewFormat: (
-    session: Readonly<DocumentSession>,
-    path: string,
-    format: api.ViewerFormat,
-    fragment?: string | null,
-    options?: OpenPreviewFormatOptions,
-  ) => void;
-  openGitPreview: (relPath: string) => Promise<void>;
-  navigateTreeEntry: (relPath: string, openAs?: api.OpenAs) => Promise<boolean>;
-  syncPreviewDocument: (session: Readonly<DocumentSession>, force?: boolean, fragment?: string | null) => void;
-  openPreview: (placement?: PreviewPlacement) => void;
-  closePreview: (returnFocusToOpenButton?: boolean) => void;
-  onDocumentChanged: (session: Readonly<DocumentSession>, keepViewers?: boolean, fragment?: string | null) => void;
-  onTabsChanged: (tabIds: readonly string[]) => void;
-  getGitPreviewPath: () => string | null;
-  resetGitPreview: () => void;
-  restoreGitPreview: (path: string, session: Readonly<DocumentSession>) => void;
-}
-
-export function isBinaryMemorySource(session: Readonly<DocumentSession>): boolean {
-  if (session.dirty) return true;
-  if (session.archivePath !== null || session.archiveEntry !== null) return false;
-  if (session.savePath !== null) return false;
-  if (isFolderDraftInfo({ path: session.displayPath, folder_root: session.folderRoot })) return true;
-  return !session.readOnly || !session.displayPath;
-}
-
-export function externalPreviewInputPath(session: Readonly<DocumentSession>): string | null {
-  if (!session.savePath || session.archivePath !== null || session.archiveEntry !== null) return null;
-  if (isFolderDraftInfo({ path: session.displayPath, folder_root: session.folderRoot })) return null;
-  return session.savePath;
-}
-
-export function diffDocumentUnavailableError(session: Readonly<DocumentSession>): api.TextDiffResult | null {
-  if (session.isBinary || (session.archivePath !== null && !isArchiveEntryPath(session.selectedRelPath))) {
-    return {
-      status: "notText",
-      message: "選択中文書はテキストではないため比較できません。",
-      addedLines: 0,
-      removedLines: 0,
-      changeCount: 0,
-      fallback: false,
-      hunks: [],
-    };
-  }
-  if (session.isHuge || session.byteLen > MAX_TEXT_IN_RANGE_BYTES) {
-    return {
-      status: "tooLarge",
-      message: "選択中文書が上限 (20 MiB) を超えているため比較できません。",
-      addedLines: 0,
-      removedLines: 0,
-      changeCount: 0,
-      fallback: false,
-      hunks: [],
-    };
-  }
-  return null;
-}
-
-export function sqlitePreviewSourcePath(session: Readonly<DocumentSession>): string | null {
-  if (session.archivePath !== null || session.archiveEntry !== null) return null;
-  if (isFolderDraftInfo({ path: session.displayPath, folder_root: session.folderRoot })) return null;
-  return sourcePathForViewer("sqlite", session.savePath, session.displayPath);
-}
+export {
+  diffDocumentUnavailableError,
+  externalPreviewInputPath,
+  isBinaryMemorySource,
+  sqlitePreviewSourcePath,
+};
 
 export function createPreviewController(host: PreviewControllerHost): PreviewController {
   let previewAvailable = false;
@@ -540,25 +396,20 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
           }
         }
         if (!isCurrentRequest()) return;
-        const binaryMemory = resolvedFormat === "binary" && isBinaryMemorySource(session);
+        const resolvedSource = resolvePreviewSource(resolvedFormat, session, path, effectiveExtension);
+        const binaryMemory = resolvedSource.binaryMemory;
         if (resolvedFormat === "binary") document.binaryMemory = binaryMemory;
         inlinePreview.setHtmlMode(document.ownerTabId !== null
           && dynamicHtmlByTab.get(document.ownerTabId) === document.path);
-        const diffFolderDraft = resolvedFormat === "diff"
-          && isFolderDraftInfo({ path: session.displayPath, folder_root: session.folderRoot });
         inlinePreview.setDiffInitialState(
           resolvedFormat === "diff" ? (options.diffTargetPath ?? null) : null,
           resolvedFormat === "diff" ? (options.diffDocError ?? diffDocumentUnavailableError(session)) : null,
         );
         inlinePreview.setSourcePath(
-          resolvedFormat === "git"
-            ? path
-            : binaryMemory || diffFolderDraft
-              ? null
-              : sourcePathForViewer(resolvedFormat, session.savePath, session.displayPath),
-          resolvedFormat === "git" || binaryMemory ? null : session.archivePath,
-          resolvedFormat === "git" || binaryMemory ? null : session.archiveEntry,
-          resolvedFormat === "git" || binaryMemory ? null : effectiveExtension,
+          resolvedSource.sourcePath,
+          resolvedSource.archivePath,
+          resolvedSource.archiveEntry,
+          resolvedSource.effectiveExtension,
         );
         inlinePreview.setPendingExternalOutputPath(generatedOutputPath);
         openingPreviewRequestGeneration = requestGeneration;
@@ -751,14 +602,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
         session.isBinary,
         autoOpenStandardPreviews,
       );
-    if (
-      (standardFormat === "csv" || standardFormat === "markdown" || standardFormat === "html")
-      && (session.isHuge || session.byteLen > 10 * 1024 * 1024)
-    ) {
-      clearPreview(session);
-      return;
-    }
-    if (standardFormat === "video" && (session.archivePath !== null || session.archiveEntry !== null)) {
+    if (isAutoPreviewUnsupported(standardFormat, session)) {
       clearPreview(session);
       return;
     }
@@ -995,7 +839,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     onError: (error) => host.reportBackgroundError("プレビュー通知を処理できませんでした", error),
   };
 
-  const openViewer: EditorPorts["openViewer"] = async (
+  const openViewer: PreviewController["openViewer"] = async (
     format,
     text,
     selection,
@@ -1091,10 +935,10 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       else previewVerticalRatio = ratio;
       host.updatePreviewVisibility();
     },
-    isBlockingLoadingPreview: () => previewDocument?.format === "video" || previewDocument?.format === "git",
+    isBlockingLoadingPreview: () => previewDocument !== null && BLOCKING_LOADING_FORMATS.has(previewDocument.format),
     isInlineSearchablePreviewActive: () => !!previewDocument
       && !previewDocument.externalAdapter
-      && (previewDocument.format === "office" || previewDocument.format === "binary"),
+      && INLINE_SEARCHABLE_FORMATS.has(previewDocument.format),
     handleEnabledStandardPreviewsChange,
     clearPreview,
     clearExternalPreviewOutput,

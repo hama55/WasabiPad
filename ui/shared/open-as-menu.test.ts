@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createOpenAsMenu } from "./open-as-menu";
-import { MENU_ICON } from "../shared/menu-icons";
+import { MENU_ICON } from "./menu-icons";
 
 describe("Feature: 形式を指定して開くメニュー", () => {
   // Scenario: 共有カタログから代表形式を表示する

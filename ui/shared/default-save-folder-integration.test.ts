@@ -5,7 +5,7 @@ import { AddressBar } from "./addressbar";
 import { DocumentController } from "../document/document-controller";
 import { TabManager } from "../document/tabs";
 import { FavBar } from "../workspace/favbar";
-import { isPasswordCancelled, withArchivePassword } from "../workspace/archive-password";
+import { isPasswordCancelled, withArchivePassword } from "./archive-password";
 import { saveFormatFields, saveFormatFromValues } from "../document/save-format";
 
 describe("Feature: ＋から始めたメモの保存", () => {

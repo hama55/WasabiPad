@@ -12,7 +12,7 @@ import {
 } from "../settings/font-controls";
 import { promptFields } from "../shared/prompt";
 import { runAsyncBoundary } from "../shared/async-boundary";
-import { viewerFormatSpec } from "../viewer/viewer-formats";
+import { viewerFormatSpec } from "../shared/viewer-formats";
 import { reportErrorSafely } from "../shared/report-error";
 import { ENCODING_LABELS, EOL_LABELS } from "../generated/Protocol";
 

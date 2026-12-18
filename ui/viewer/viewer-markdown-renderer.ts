@@ -22,7 +22,7 @@ import {
   isExternalMarkdownLink,
   isSameDocumentMarkdownLink,
   markdownFragmentOf,
-} from "./viewer-assets";
+} from "../shared/viewer-assets";
 import {
   buildMaskedMarkdownSource,
   extractMarkdownMathFromSource,

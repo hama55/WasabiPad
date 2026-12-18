@@ -1,5 +1,5 @@
-import { basename } from "../shared/path";
-import { resolveAssetPath, resolveArchiveAssetEntry } from "../viewer/viewer-assets";
+import { basename } from "./path";
+import { resolveAssetPath, resolveArchiveAssetEntry } from "./viewer-assets";
 
 export function isDiagramSvgPath(source: string): boolean {
   return /\bdiagram-[\d-]+\.svg$/i.test(source);

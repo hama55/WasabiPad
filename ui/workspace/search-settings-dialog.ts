@@ -8,7 +8,7 @@ import {
   type BoolOptionKey,
   type ListOptionKey,
   type NumberOptionKey,
-} from "../workspace/workspace-search-options";
+} from "../shared/workspace-search-options";
 
 // 検索条件はフォルダビューの幅に収まらないため、ウィンドウ中央のモーダルで編集する。
 // 変更は即座に保存し、閉じたときにだけ検索し直す (1項目触るたびに全走査させない)。

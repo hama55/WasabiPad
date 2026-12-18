@@ -1,7 +1,7 @@
-import { parseExternalPreviewPreferences } from "../preview/external-preview-preferences";
+import { parseExternalPreviewPreferences } from "../shared/external-preview-preferences";
 import type { ViewerFormat, WorkspaceSearchOptions } from "../api";
-import { normalizeStoredTabs, type StoredTabs } from "../document/stored-tabs";
-import { DEFAULT_EDITOR_CONFIG } from "../editor/editor-config";
+import { normalizeStoredTabs, type StoredTabs } from "../shared/stored-tabs";
+import { DEFAULT_EDITOR_CONFIG } from "../shared/editor-config";
 import { DEFAULT_INDENT_SIZE, INDENT_SIZES, isValidFontSize } from "./font-spec";
 import {
   isRegisteredCommand,
@@ -16,18 +16,18 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   type PreviewOpenPlacement,
   type PreviewPlacement,
-} from "../preview/preview-layout";
+} from "../shared/preview-layout";
 import {
   parseExternalPreviewAdapters,
   type ExternalPreviewAdapter,
-} from "../preview/external-preview-adapter-model";
+} from "../shared/external-preview-adapter-model";
 import {
   AUTO_OPEN_STANDARD_PREVIEW_FORMATS,
   DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS,
   DEFAULT_ENABLED_STANDARD_PREVIEWS,
   STANDARD_PREVIEW_FORMATS,
   type AutoOpenStandardPreviewFormat,
-} from "../viewer/viewer-formats";
+} from "../shared/viewer-formats";
 
 export const DEFAULT_MARKDOWN_LINE_HEIGHT = 1.65;
 export const MIN_MARKDOWN_LINE_HEIGHT = 1.4;

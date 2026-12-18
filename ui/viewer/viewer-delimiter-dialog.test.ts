@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openViewerDelimiterDialog } from "./viewer-delimiter-dialog";
-import { csvDelimiterOptions } from "./viewer-delimiter";
+import { csvDelimiterOptions } from "../shared/viewer-delimiter";
 import viewerHtml from "../../viewer.html?raw";
 
 describe("Feature: CSV区切り文字ダイアログ", () => {

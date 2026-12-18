@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { LiveViewers } from "./live-viewers";
+import { LiveViewers } from "../editor/live-viewers";
 import { InlinePreview, INLINE_PREVIEW_MESSAGES } from "./inline-preview";
 import { createExternalPreviewOutputLifecycle, createPreviewReplacementLifecycle } from "./preview-replacement";
-import { isCurrentPreviewDocument, type PreviewDocument } from "./preview-layout";
+import { isCurrentPreviewDocument, type PreviewDocument } from "../shared/preview-layout";
 
 describe("Feature: preview replacement lifecycle", () => {
   // Given: 外部プレビューの置換が始まっている

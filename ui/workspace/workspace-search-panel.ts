@@ -12,10 +12,10 @@ import {
   searchResultGoto,
   sortResults,
   type ResultGroup,
-} from "../editor/search-results";
-import { openSearchSettings } from "../editor/search-settings-dialog";
+} from "./search-results";
+import { openSearchSettings } from "./search-settings-dialog";
 import { formatTreeModified } from "../shared/format";
-import { addSearchInputActions } from "../editor/search-input-actions";
+import { addSearchInputActions } from "../shared/search-input-actions";
 import {
   clampSearchOptions,
   optionTitle,
@@ -23,7 +23,7 @@ import {
   searchScopeSummary,
   type BoolOptionKey,
   type SearchHighlightQuery,
-} from "./workspace-search-options";
+} from "../shared/workspace-search-options";
 
 // フォルダ検索の窓と結果ツリー。検索条件の保持・実行・打ち切り・途中経過の
 // 取り込みまでを持ち、ファイルツリー (Sidebar) とは状態を共有しない。
@@ -64,17 +64,8 @@ const MAX_RENDERED_ROWS = 3000;
 const AUTO_COLLAPSE_MATCHES = 500;
 type ToggleKey = BoolOptionKey;
 type SearchState = WorkspaceSearchOutcome | "searching" | "stopped" | null;
-export interface WorkspaceSearchViewState {
-  open?: boolean;
-  pattern: string;
-  options: WorkspaceSearchOptions;
-  outcome: WorkspaceSearchOutcome | "stopped" | null;
-  partial: WorkspaceSearchResult[];
-  selected: string | null;
-  collapseByDefault: boolean;
-  collapsed: string[];
-  collapseTouched: boolean;
-}
+import type { WorkspaceSearchViewState } from "../shared/workspace-view-state";
+export type { WorkspaceSearchViewState };
 type SearchViewState = {
   pattern: string;
   outcome: SearchState;

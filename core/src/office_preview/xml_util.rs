@@ -93,7 +93,9 @@ pub(crate) fn attr_rel_id(e: &BytesStart<'_>, _reader: &Reader<&[u8]>) -> Option
         }
         if key == b"id" && fallback.is_none() {
             if let Ok(raw) = std::str::from_utf8(attr.value.as_ref()) {
-                fallback = quick_xml::escape::unescape(raw).ok().map(|v| v.into_owned());
+                fallback = quick_xml::escape::unescape(raw)
+                    .ok()
+                    .map(|v| v.into_owned());
             }
         }
     }

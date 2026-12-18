@@ -1,8 +1,8 @@
 // TextBuffer と UndoStack の編集不変条件だけを担当する。
 // ファイル・アーカイブ・IPC DTOはここへ持ち込まず、Docは座標変換と公開APIに専念する。
 use crate::buffer::{Pos, TextBuffer};
-use crate::undo::{Edit, UndoEntry, UndoStack};
 use crate::document_assets::image_references_in_lines;
+use crate::undo::{Edit, UndoEntry, UndoStack};
 
 pub(crate) struct ByteEdit {
     pub index: usize,
@@ -25,7 +25,11 @@ pub(crate) fn apply_edit(
     text: &str,
     coalesce: bool,
 ) -> Pos {
-    let mut image_references = image_references_in_lines(buf, start.line.saturating_sub(1), end.line.saturating_add(1));
+    let mut image_references = image_references_in_lines(
+        buf,
+        start.line.saturating_sub(1),
+        end.line.saturating_add(1),
+    );
     let mut edits = Vec::new();
     let mut pos = start;
     if start < end {
@@ -47,7 +51,11 @@ pub(crate) fn apply_edit(
         pos
     };
     if !edits.is_empty() {
-        image_references.extend(image_references_in_lines(buf, start.line.saturating_sub(1), after.line.saturating_add(1)));
+        image_references.extend(image_references_in_lines(
+            buf,
+            start.line.saturating_sub(1),
+            after.line.saturating_add(1),
+        ));
         // 連続1文字入力のみ coalesce (選択削除を伴わないとき)
         undo.push(
             UndoEntry {
@@ -101,7 +109,11 @@ pub(crate) fn apply_edit_many(
     for item in indexed {
         let start = item.start;
         let end = item.end;
-        image_references.extend(image_references_in_lines(buf, start.line.saturating_sub(1), end.line.saturating_add(1)));
+        image_references.extend(image_references_in_lines(
+            buf,
+            start.line.saturating_sub(1),
+            end.line.saturating_add(1),
+        ));
         if start < end {
             let removed = buf.delete(start, end);
             edits.push(Edit::Delete {
@@ -128,7 +140,11 @@ pub(crate) fn apply_edit_many(
             }
         }
         carets[item.index] = Some(after);
-        image_references.extend(image_references_in_lines(buf, start.line.saturating_sub(1), after.line.saturating_add(1)));
+        image_references.extend(image_references_in_lines(
+            buf,
+            start.line.saturating_sub(1),
+            after.line.saturating_add(1),
+        ));
     }
     let carets: Vec<Pos> = carets
         .into_iter()
@@ -177,7 +193,13 @@ mod tests {
         let after = apply_edit(&mut buf, &mut stack, start, start, start, "日本", false);
 
         assert_eq!(buf.line(0).as_ref(), "日本");
-        assert_eq!(after, Pos { line: 0, col: "日本".len() });
+        assert_eq!(
+            after,
+            Pos {
+                line: 0,
+                col: "日本".len()
+            }
+        );
         assert_eq!(undo(&mut buf, &mut stack), Some(start));
         assert_eq!(buf.line(0).as_ref(), "");
         assert_eq!(redo(&mut buf, &mut stack), Some(after));

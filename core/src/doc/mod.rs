@@ -13,36 +13,34 @@ mod workspace;
 //
 // 列の単位: IPC境界では Unicode スカラー(char)index、内部では UTF-8 バイト col。
 // 変換は to_byte / to_char が担う (グラフェムは非対応 = ネイティブ版と同じ割り切り)。
-use crate::archive_ops::{ArchiveCommandOutcome, ArchiveSession};
 pub use crate::archive_ops::{ArchiveAssetReadPlan, ArchiveListPlan};
-pub use external_watch::{
-    AckExternalPlan, ExternalMergePlan, ExternalPollLoaded, ExternalPollPlan, LoadedAckExternal,
-    LoadedReload, PreparedExternalMerge, ReloadPlan,
-};
+use crate::archive_ops::{ArchiveCommandOutcome, ArchiveSession};
 use crate::archive_port::{self, ArchivePort};
 use crate::buffer::{Pos, TextBuffer};
-use crate::document_assets::{
-    self, AssetStorage, DiagramAssets, valid_archive_entry_path,
-};
+use crate::document_assets::{self, valid_archive_entry_path, AssetStorage, DiagramAssets};
 use crate::document_source::{
     classification_path, detect_image_open_as, equivalent_existing_path,
     is_binary_image_with_extension, DocumentSource, SourceKind, Target,
 };
-use crate::editing::{self, ByteEdit};
 pub use crate::document_types::{
-    DocInfo, DocKind, EditManyItem, EditManyResult, EditResult, ExternalCheck,
+    DocInfo, DocKind, DocSearchOptions, EditManyItem, EditManyResult, EditResult, ExternalCheck,
     ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview, FindCursor, FindOutcome,
-    FindResult, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC,
-    ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
+    FindResult, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC, ReplaceChunkResult,
+    SaveOutcome, WorkspaceSearchResult,
 };
+use crate::editing::{self, ByteEdit};
 use crate::fileio::{self, Encoding, Eol};
+pub use crate::folder::FolderEntry;
 use crate::merge;
 use crate::preview_cache::PreviewCache;
-pub use crate::folder::FolderEntry;
 use crate::search_replace::{self, FindStep};
 use crate::undo::UndoStack;
 pub use crate::workspace_ops::FolderEntriesPlan;
 use crate::workspace_ops::{self, DeleteBackupHistory, DeleteOutcome, WorkspaceTarget};
+pub use external_watch::{
+    AckExternalPlan, ExternalMergePlan, ExternalPollLoaded, ExternalPollPlan, LoadedAckExternal,
+    LoadedReload, PreparedExternalMerge, ReloadPlan,
+};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -89,7 +87,7 @@ pub struct Doc {
     // アーカイブ内の現在の項目へ適用した形式。`open_as` は書庫そのものの形式を保持する。
     entry_open_as: Option<OpenAs>,
     replace_progress: Option<search_replace::ReplaceProgress>, // 全置換のチャンク間進行状態
-    byte_len: u64,                                             // ステータスバー表示用。開いた実体のバイト数
+    byte_len: u64, // ステータスバー表示用。開いた実体のバイト数
     is_binary: bool,
     // 小ファイルの外部変更を3-wayマージするための、最後に採用した本文。
     merge_base: Option<Vec<String>>,
@@ -127,7 +125,6 @@ impl Doc {
         self.entry_open_as.or(self.open_as)
     }
 
-
     pub fn path(&self) -> Option<&Path> {
         self.source.path()
     }
@@ -146,7 +143,6 @@ impl Doc {
             _ => None,
         }
     }
-
 
     pub fn workspace_root(&self) -> Option<PathBuf> {
         self.source.folder_root().map(Path::to_path_buf)
@@ -210,7 +206,9 @@ impl Doc {
 
     // 可視範囲の行テキスト (char列そのまま)。全文は渡さない。
     pub fn lines(&self, start: usize, count: usize) -> Vec<String> {
-        let end = start.saturating_add(count).min(self.buf.indexed_line_count());
+        let end = start
+            .saturating_add(count)
+            .min(self.buf.indexed_line_count());
         if start >= end {
             return Vec::new();
         }

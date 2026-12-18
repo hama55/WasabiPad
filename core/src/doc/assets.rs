@@ -71,7 +71,10 @@ impl Doc {
             .read_with_cache(cache)
     }
 
-    pub fn prepare_file_asset_read(&self, path: &Path) -> io::Result<document_assets::FileAssetReadPlan> {
+    pub fn prepare_file_asset_read(
+        &self,
+        path: &Path,
+    ) -> io::Result<document_assets::FileAssetReadPlan> {
         document_assets::prepare_file_asset_read(&self.source.target, self.open_as, path)
     }
 
@@ -86,7 +89,6 @@ impl Doc {
     ) -> io::Result<Vec<u8>> {
         self.prepare_file_asset_read(path)?.read_with_cache(cache)
     }
-
 
     pub fn check_diagram_source(&self, path: &Path, archive_entry: Option<&str>) -> io::Result<()> {
         document_assets::check_diagram_source(
@@ -196,5 +198,4 @@ impl Doc {
             },
         )
     }
-
 }

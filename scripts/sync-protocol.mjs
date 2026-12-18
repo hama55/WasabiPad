@@ -180,7 +180,7 @@ function renderByteSizeFunction(language, byteSize) {
 function rustByteSizeFunction(byteSize) {
   return [
     `pub(crate) const BYTE_SIZE_BASE: u64 = ${byteSize.base};`,
-    `pub(crate) const BYTE_SIZE_UNITS: [&str; ${byteSize.units.length}] = ${JSON.stringify(byteSize.units)};`,
+    `pub(crate) const BYTE_SIZE_UNITS: [&str; ${byteSize.units.length}] = [${byteSize.units.map((unit) => JSON.stringify(unit)).join(", ")}];`,
     "",
     renderByteSizeFunction("rust", byteSize),
   ].join("\n");
@@ -199,7 +199,7 @@ export function syncProtocol() {
   const imageExtensions = source.imageFormats.flatMap(({ extensions }) => extensions);
   const imageMimeBranches = source.imageFormats
     .flatMap(({ extensions, canonicalExtension, mimeTypes }) => mimeTypes.map((mimeType) =>
-      `    ${JSON.stringify(mimeType)} => Some(${JSON.stringify(canonicalExtension ?? extensions[0])}),`))
+      `        ${JSON.stringify(mimeType)} => Some(${JSON.stringify(canonicalExtension ?? extensions[0])}),`))
     .join("\n");
 
   const officeExtensions = [
@@ -245,7 +245,10 @@ export function syncProtocol() {
       `pub const EVENT_${screamingSnake(name)}: &str = ${JSON.stringify(value)};`),
     "",
     "pub(crate) fn is_archive_extension(extension: &str) -> bool {",
-    `    matches!(extension.to_ascii_lowercase().as_str(), ${source.archiveFormats.map((value) => JSON.stringify(value)).join(" | ")})`,
+    "    matches!(",
+    "        extension.to_ascii_lowercase().as_str(),",
+    `        ${source.archiveFormats.map((value) => JSON.stringify(value)).join(" | ")}`,
+    "    )",
     "}",
     "",
     "pub(crate) fn is_word_extension(extension: &str) -> bool {",
@@ -261,11 +264,16 @@ export function syncProtocol() {
     "}",
     "",
     "pub(crate) fn is_office_extension(extension: &str) -> bool {",
-    "    is_word_extension(extension) || is_excel_extension(extension) || is_powerpoint_extension(extension)",
+    "    is_word_extension(extension)",
+    "        || is_excel_extension(extension)",
+    "        || is_powerpoint_extension(extension)",
     "}",
     "",
     "pub(crate) fn is_image_extension(extension: &str) -> bool {",
-    `    matches!(extension.to_ascii_lowercase().as_str(), ${imageExtensions.map((value) => JSON.stringify(value)).join(" | ")})`,
+    "    matches!(",
+    "        extension.to_ascii_lowercase().as_str(),",
+    `        ${imageExtensions.map((value) => JSON.stringify(value)).join(" | ")}`,
+    "    )",
     "}",
     "",
     "pub(crate) fn is_video_extension(extension: &str) -> bool {",
@@ -273,7 +281,14 @@ export function syncProtocol() {
     "}",
     "",
     "pub(crate) fn image_extension_for_mime(mime_type: &str) -> Option<&'static str> {",
-    "    match mime_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase().as_str() {",
+    "    match mime_type",
+    "        .split(';')",
+    "        .next()",
+    "        .unwrap_or_default()",
+    "        .trim()",
+    "        .to_ascii_lowercase()",
+    "        .as_str()",
+    "    {",
     imageMimeBranches,
     "        _ => None,",
     "    }",

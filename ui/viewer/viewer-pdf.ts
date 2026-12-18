@@ -1,4 +1,4 @@
-import { isFindShortcut } from "../editor/commands";
+import { isFindShortcut } from "../shared/commands";
 
 export function createPdfPreview(name: string): { wrapper: HTMLElement; frame: HTMLIFrameElement } {
   const wrapper = document.createElement("div");

@@ -5,7 +5,7 @@ import { runAsyncBoundary } from "../shared/async-boundary";
 import { MENU_ICON } from "../shared/menu-icons";
 import { MENU_LABELS } from "../shared/menu-labels";
 import { comparablePath } from "../shared/path";
-import type { StoredTab } from "./stored-tabs";
+import type { StoredTab } from "../shared/stored-tabs";
 
 export type TabDropSpot = { targetId: string | null; after: boolean; el?: HTMLElement };
 

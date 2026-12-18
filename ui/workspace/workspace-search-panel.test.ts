@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceSearchPanel, type WorkspaceSearchPorts } from "./workspace-search-panel";
 import { CHEVRON_DOWN, CHEVRON_RIGHT } from "../shared/icon-button";
 import type { WorkspaceSearchOptions, WorkspaceSearchOutcome, WorkspaceSearchResult } from "../api";
-import { DEFAULT_SEARCH_OPTIONS } from "./workspace-search-options";
+import { DEFAULT_SEARCH_OPTIONS } from "../shared/workspace-search-options";
 
 const hit = (
   rel_path: string,

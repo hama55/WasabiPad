@@ -4,9 +4,9 @@ import type {
   OfficeSearchQuery,
   OfficeSearchScope,
 } from "../api";
-import { charToU16 } from "../editor/editor-math";
-import { FloatingSearchResultsPanel } from "../editor/floating-search-results";
-import { addSearchInputActions } from "../editor/search-input-actions";
+import { charToU16 } from "../shared/text-offset";
+import { FloatingSearchResultsPanel } from "../shared/floating-search-results";
+import { addSearchInputActions } from "../shared/search-input-actions";
 import { revokeImageUrl } from "./viewer-image-source";
 import { renderWord } from "./viewer-office-document";
 import { renderExcel } from "./viewer-office-excel";

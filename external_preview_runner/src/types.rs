@@ -1,6 +1,5 @@
 use super::*;
 
-
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 pub(super) const CANCEL_TOMBSTONE_TTL: Duration = Duration::from_secs(60);
 pub(super) const MAX_CANCEL_TOMBSTONES: usize = 256;
@@ -21,10 +20,24 @@ pub fn is_memory_output_path(path: &str) -> bool {
 }
 
 pub fn memory_output_path(request_id: &str, format: ExternalPreviewFormat) -> String {
-    format!("{MEMORY_OUTPUT_PREFIX}{request_id}/index.{}", format.extension())
+    format!(
+        "{MEMORY_OUTPUT_PREFIX}{request_id}/index.{}",
+        format.extension()
+    )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+    ts_rs::TS,
+)]
 #[serde(rename_all = "lowercase")]
 #[ts(rename_all = "lowercase")]
 #[ts(export)]
@@ -34,7 +47,9 @@ pub enum ExternalPreviewOutputMode {
     Memory,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "lowercase")]
 #[ts(rename_all = "lowercase")]
 #[ts(export)]
@@ -73,9 +88,9 @@ pub fn hash_input_file(path: &Path) -> Result<[u8; 32], String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("Could not read external preview input for hashing: {error}"))?;
+        let read = file.read(&mut buffer).map_err(|error| {
+            format!("Could not read external preview input for hashing: {error}")
+        })?;
         if read == 0 {
             break;
         }
@@ -278,4 +293,3 @@ pub(super) fn format_captured_stream(stream: Option<CapturedStream>) -> Option<S
     }
     Some(text)
 }
-

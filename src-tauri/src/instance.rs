@@ -186,7 +186,10 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-fn server_auth_digest(token: &str, client_nonce: &[u8; CLIENT_NONCE_BYTES]) -> [u8; AUTH_DIGEST_BYTES] {
+fn server_auth_digest(
+    token: &str,
+    client_nonce: &[u8; CLIENT_NONCE_BYTES],
+) -> [u8; AUTH_DIGEST_BYTES] {
     let mut hasher = Sha256::new();
     hasher.update(b"wasabipad-server-v1:");
     hasher.update(token.as_bytes());
@@ -570,7 +573,11 @@ mod tests {
         let server_token = token.clone();
         let server_thread = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            assert!(handle_incoming_connection(stream, &server_token, &server_pending));
+            assert!(handle_incoming_connection(
+                stream,
+                &server_token,
+                &server_pending
+            ));
         });
 
         let endpoint = InstanceEndpoint {
@@ -583,7 +590,10 @@ mod tests {
             path: Some(r"C:\work\secret.txt".to_string()),
             ..WindowRequest::default()
         };
-        assert_eq!(send_window_request(&endpoint, &request), SendOutcome::Accepted);
+        assert_eq!(
+            send_window_request(&endpoint, &request),
+            SendOutcome::Accepted
+        );
         server_thread.join().unwrap();
         let received = pending.lock().unwrap();
         assert_eq!(received.len(), 1);
@@ -623,7 +633,10 @@ mod tests {
             path: Some(r"C:\topsecret\private.md".to_string()),
             ..WindowRequest::default()
         };
-        assert_eq!(send_window_request(&endpoint, &request), SendOutcome::Failed);
+        assert_eq!(
+            send_window_request(&endpoint, &request),
+            SendOutcome::Failed
+        );
         rogue_server.join().unwrap();
         assert!(leaked.lock().unwrap().is_empty());
     }
@@ -638,12 +651,19 @@ mod tests {
         let token = generate_token().unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let pending = Arc::new(Mutex::new(vec![WindowRequest::default(); MAX_PENDING_REQUESTS]));
+        let pending = Arc::new(Mutex::new(vec![
+            WindowRequest::default();
+            MAX_PENDING_REQUESTS
+        ]));
         let server_pending = Arc::clone(&pending);
         let server_token = token.clone();
         let server_thread = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            assert!(!handle_incoming_connection(stream, &server_token, &server_pending));
+            assert!(!handle_incoming_connection(
+                stream,
+                &server_token,
+                &server_pending
+            ));
         });
         let endpoint = InstanceEndpoint {
             port,

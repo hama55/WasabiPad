@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum SinglePattern<'a> {
     Exact {
         utf8: &'a str,
@@ -21,12 +22,10 @@ pub(super) enum SinglePattern<'a> {
 impl<'a> SinglePattern<'a> {
     pub(super) fn compile(
         pat: &'a str,
-        match_case: bool,
-        use_regex: bool,
-        whole_word: bool,
+        options: DocSearchOptions,
         enc: Option<Encoding>,
     ) -> Result<Self, String> {
-        if !use_regex && !whole_word && match_case {
+        if !options.use_regex && !options.whole_word && options.match_case {
             let utf16le_bytes = if enc == Some(Encoding::Utf16Le) {
                 let mut bytes = Vec::with_capacity(pat.len() * 2);
                 for u in pat.encode_utf16() {
@@ -47,10 +46,10 @@ impl<'a> SinglePattern<'a> {
                 has_cr: pat.contains('\r'),
             })
         } else {
-            let matcher = build_matcher(pat, match_case, use_regex, whole_word)?;
+            let matcher = build_matcher(pat, options)?;
             Ok(Self::Matcher {
                 matcher,
-                fixed_no_word: !use_regex && !whole_word,
+                fixed_no_word: !options.use_regex && !options.whole_word,
                 has_cr: pat.contains('\r'),
             })
         }
@@ -74,7 +73,11 @@ pub(super) fn search_workers(chunk_count: usize) -> usize {
 }
 
 /// 超長行でも O(1) でプレビューとハイライト位置を構築する。
-pub(super) fn preview_around_fast(text: &str, byte_start: usize, byte_end: usize) -> (String, [usize; 2]) {
+pub(super) fn preview_around_fast(
+    text: &str,
+    byte_start: usize,
+    byte_end: usize,
+) -> (String, [usize; 2]) {
     let clamped_start = text.floor_char_boundary(byte_start.min(text.len()));
     let clamped_end = text
         .floor_char_boundary(byte_end.min(text.len()))
@@ -90,7 +93,8 @@ pub(super) fn preview_around_fast(text: &str, byte_start: usize, byte_end: usize
         return (preview, [col, match_chars]);
     }
 
-    let win_start = text.ceil_char_boundary(clamped_start.saturating_sub(PREVIEW_FAST_WINDOW_BYTES));
+    let win_start =
+        text.ceil_char_boundary(clamped_start.saturating_sub(PREVIEW_FAST_WINDOW_BYTES));
     let win_end = text.floor_char_boundary(
         clamped_end
             .saturating_add(PREVIEW_FAST_WINDOW_BYTES)
@@ -207,7 +211,11 @@ impl<'a> HugeIndexView<'a> {
         Some((idx, target - self.start_lines[idx]))
     }
 
-    pub(super) fn wait_for_chunk(&mut self, c: usize, cancel: &AtomicBool) -> Result<Option<ChunkDesc>, String> {
+    pub(super) fn wait_for_chunk(
+        &mut self,
+        c: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Option<ChunkDesc>, String> {
         loop {
             if cancel.load(Ordering::Relaxed) || self.snap.index_cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
@@ -231,7 +239,11 @@ impl<'a> HugeIndexView<'a> {
         }
     }
 
-    pub(super) fn wait_for_line(&mut self, line: usize, cancel: &AtomicBool) -> Result<bool, String> {
+    pub(super) fn wait_for_line(
+        &mut self,
+        line: usize,
+        cancel: &AtomicBool,
+    ) -> Result<bool, String> {
         loop {
             if cancel.load(Ordering::Relaxed) || self.snap.index_cancelled.load(Ordering::Relaxed) {
                 return Ok(false);
@@ -577,4 +589,3 @@ pub(super) fn find_one_in_lines_slice(
     }
     None
 }
-

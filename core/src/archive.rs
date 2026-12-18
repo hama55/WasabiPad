@@ -1,4 +1,4 @@
-use crate::ziptext::Entry;
+use crate::document_types::Entry;
 
 pub(crate) fn has_container_signature(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04")

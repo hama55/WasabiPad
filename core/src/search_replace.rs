@@ -1,10 +1,10 @@
 use crate::buffer::{Pos, TextBuffer};
-use crate::document_types::FindCursor;
+use crate::document_assets::image_references_in_lines;
+use crate::document_types::{DocSearchOptions, FindCursor};
 #[cfg(test)]
 use crate::search::find_backward;
 use crate::search::{build_matcher, find_chunk, find_chunk_with_matcher, ChunkStep};
 use crate::undo::{Edit, UndoEntry, UndoStack};
-use crate::document_assets::image_references_in_lines;
 use grep_regex::RegexMatcher;
 
 pub(crate) enum FindStep {
@@ -17,9 +17,7 @@ pub(crate) enum FindStep {
 pub(crate) struct ReplaceProgress {
     pat: String,
     rep: String,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     edits: Vec<Edit>,
     pos: Pos,
     find_cursor: Option<FindCursor>,
@@ -32,30 +30,17 @@ pub(crate) struct ReplaceProgress {
 }
 
 impl ReplaceProgress {
-    fn new(pat: &str, rep: &str, match_case: bool, use_regex: bool, whole_word: bool) -> Self {
+    fn new(pat: &str, rep: &str, options: DocSearchOptions) -> Self {
         Self {
             pat: pat.to_string(),
             rep: rep.to_string(),
-            match_case,
-            use_regex,
-            whole_word,
+            options,
             ..Self::default()
         }
     }
 
-    fn matches_query(
-        &self,
-        pat: &str,
-        rep: &str,
-        match_case: bool,
-        use_regex: bool,
-        whole_word: bool,
-    ) -> bool {
-        self.pat == pat
-            && self.rep == rep
-            && self.match_case == match_case
-            && self.use_regex == use_regex
-            && self.whole_word == whole_word
+    fn matches_query(&self, pat: &str, rep: &str, options: DocSearchOptions) -> bool {
+        self.pat == pat && self.rep == rep && self.options == options
     }
 }
 
@@ -65,30 +50,25 @@ pub(crate) fn find(
     pat: &str,
     from: Pos,
     forward: bool,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
 ) -> Option<(Pos, Pos)> {
     if pat.is_empty() {
         return None;
     }
     if forward {
-        return match find_step(buf, pat, from, match_case, use_regex, whole_word, None, usize::MAX) {
+        return match find_step(buf, pat, from, options, None, usize::MAX) {
             FindStep::Found(start, end) => Some((start, end)),
             _ => None,
         };
     }
-    find_backward(buf, pat, from, match_case, use_regex, whole_word, true)
+    find_backward(buf, pat, from, options, true)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn find_step(
     buf: &TextBuffer,
     pat: &str,
     from: Pos,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     cursor: Option<FindCursor>,
     budget: usize,
 ) -> FindStep {
@@ -100,7 +80,7 @@ pub(crate) fn find_step(
         line: from.line,
     });
     let indexed_before = buf.indexed_line_count();
-    match find_chunk(buf, pat, from, match_case, use_regex, whole_word, cur, budget, true) {
+    match find_chunk(buf, pat, from, options, cur, budget, true) {
         ChunkStep::Found(start, end) => FindStep::Found(start, end),
         ChunkStep::More(cursor) => FindStep::More(cursor),
         ChunkStep::NotFound => {
@@ -124,16 +104,13 @@ pub(crate) struct ReplaceResult {
 
 pub(crate) const MAX_COLLECTED_REPLACE_MATCHES: usize = 500_000;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn replace_all_chunk(
     buf: &mut TextBuffer,
     undo: &mut UndoStack,
     progress: &mut Option<ReplaceProgress>,
     pat: &str,
     rep: &str,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     budget: usize,
 ) -> Result<ReplaceResult, String> {
     replace_all_chunk_with_limit(
@@ -142,9 +119,7 @@ pub(crate) fn replace_all_chunk(
         progress,
         pat,
         rep,
-        match_case,
-        use_regex,
-        whole_word,
+        options,
         budget,
         MAX_COLLECTED_REPLACE_MATCHES,
     )
@@ -157,17 +132,13 @@ fn replace_all_chunk_with_limit(
     progress: &mut Option<ReplaceProgress>,
     pat: &str,
     rep: &str,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     budget: usize,
     max_collected_matches: usize,
 ) -> Result<ReplaceResult, String> {
     const SCAN_BUDGET: usize = 20_000;
     let mut state = match progress.take() {
-        Some(existing) if existing.matches_query(pat, rep, match_case, use_regex, whole_word) => {
-            existing
-        }
+        Some(existing) if existing.matches_query(pat, rep, options) => existing,
         Some(stale) => {
             if stale.count > 0 {
                 undo.push(
@@ -180,11 +151,11 @@ fn replace_all_chunk_with_limit(
                     false,
                 );
             }
-            ReplaceProgress::new(pat, rep, match_case, use_regex, whole_word)
+            ReplaceProgress::new(pat, rep, options)
         }
-        None => ReplaceProgress::new(pat, rep, match_case, use_regex, whole_word),
+        None => ReplaceProgress::new(pat, rep, options),
     };
-    if (use_regex || whole_word) && !state.collected {
+    if (options.use_regex || options.whole_word) && !state.collected {
         // Fix the matches before editing; reverse order preserves positions and zero-width matches.
         let last = (state.collected_lines + SCAN_BUDGET).min(buf.line_count());
         if state.collected_lines < last {
@@ -197,9 +168,7 @@ fn replace_all_chunk_with_limit(
                 pat,
                 state.collected_lines,
                 last,
-                match_case,
-                use_regex,
-                whole_word,
+                options,
                 remaining,
             )?;
             let collected = state.matches.get_or_insert_with(Vec::new);
@@ -212,14 +181,19 @@ fn replace_all_chunk_with_limit(
             state.collected_lines = last;
         }
         if last < buf.line_count() {
-            let result = ReplaceResult { done: false, count: state.count, caret: state.pos };
+            let result = ReplaceResult {
+                done: false,
+                count: state.count,
+                caret: state.pos,
+            };
             *progress = Some(state);
             return Ok(result);
         }
         state.collected = true;
     }
-    if !use_regex && !whole_word && !pat.contains('\n') && state.matcher.is_none() {
-        state.matcher = build_matcher(pat, match_case, false, false).ok();
+    let literal_opts = DocSearchOptions::case_sensitive(options.match_case);
+    if !options.use_regex && !options.whole_word && !pat.contains('\n') && state.matcher.is_none() {
+        state.matcher = build_matcher(pat, literal_opts).ok();
     }
     let mut replaced = 0;
     loop {
@@ -237,15 +211,16 @@ fn replace_all_chunk_with_limit(
             line: state.pos.line,
         });
         let step = if let Some(matches) = &mut state.matches {
-            matches.pop().map(|(start, end)| ChunkStep::Found(start, end)).unwrap_or(ChunkStep::NotFound)
+            matches
+                .pop()
+                .map(|(start, end)| ChunkStep::Found(start, end))
+                .unwrap_or(ChunkStep::NotFound)
         } else {
             find_chunk_with_matcher(
                 buf,
                 pat,
                 state.pos,
-                match_case,
-                false,
-                false,
+                literal_opts,
                 cursor,
                 SCAN_BUDGET,
                 false,
@@ -255,16 +230,27 @@ fn replace_all_chunk_with_limit(
         match step {
             ChunkStep::Found(start, end) => {
                 state.find_cursor = None;
-                state.image_references.extend(image_references_in_lines(buf, start.line.saturating_sub(1), end.line.saturating_add(1)));
+                state.image_references.extend(image_references_in_lines(
+                    buf,
+                    start.line.saturating_sub(1),
+                    end.line.saturating_add(1),
+                ));
                 let removed = buf.delete(start, end);
-                state.edits.push(Edit::Delete { start, text: removed });
+                state.edits.push(Edit::Delete {
+                    start,
+                    text: removed,
+                });
                 let after = buf.insert(start, rep);
                 state.edits.push(Edit::Insert {
                     pos: start,
                     text: rep.to_string(),
                 });
                 state.pos = after;
-                state.image_references.extend(image_references_in_lines(buf, start.line.saturating_sub(1), after.line.saturating_add(1)));
+                state.image_references.extend(image_references_in_lines(
+                    buf,
+                    start.line.saturating_sub(1),
+                    after.line.saturating_add(1),
+                ));
                 state.count += 1;
                 replaced += 1;
             }
@@ -339,44 +325,18 @@ mod tests {
         let mut buf = TextBuffer::from_text("foo foo");
         let mut undo = UndoStack::new();
         // When: 前方検索してから、1件ずつ置換する
-        assert_eq!(find(&buf, "foo", p(0, 0), true, true, false, false), Some((p(0, 0), p(0, 3))));
+        let opts = DocSearchOptions::case_sensitive(true);
+        assert_eq!(
+            find(&buf, "foo", p(0, 0), true, opts),
+            Some((p(0, 0), p(0, 3)))
+        );
         let mut progress = None;
-        let first = replace_all_chunk(
-            &mut buf,
-            &mut undo,
-            &mut progress,
-            "foo",
-            "bar",
-            true,
-            false,
-            false,
-            1,
-        )
-        .unwrap();
-        let second = replace_all_chunk(
-            &mut buf,
-            &mut undo,
-            &mut progress,
-            "foo",
-            "bar",
-            true,
-            false,
-            false,
-            1,
-        )
-        .unwrap();
-        let third = replace_all_chunk(
-            &mut buf,
-            &mut undo,
-            &mut progress,
-            "foo",
-            "bar",
-            true,
-            false,
-            false,
-            1,
-        )
-        .unwrap();
+        let first =
+            replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", opts, 1).unwrap();
+        let second =
+            replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", opts, 1).unwrap();
+        let third =
+            replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", opts, 1).unwrap();
         // Then: 置換は全件完了し、Undo は一つのエントリで元に戻る
         assert!(!first.done);
         assert_eq!(first.count, 1);
@@ -400,16 +360,20 @@ mod tests {
         let mut undo = UndoStack::new();
         let mut progress = None;
 
-        let first = replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", false, false, false, 1).unwrap();
+        let opts = DocSearchOptions::case_sensitive(false);
+        let first =
+            replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", opts, 1).unwrap();
         assert!(!first.done);
         assert_eq!(first.count, 1);
         assert!(progress.as_ref().and_then(|s| s.matcher.as_ref()).is_some());
 
-        let second = replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", false, false, false, 1).unwrap();
+        let second =
+            replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", opts, 1).unwrap();
         assert!(!second.done);
         assert_eq!(second.count, 2);
 
-        let third = replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", false, false, false, 2).unwrap();
+        let third =
+            replace_all_chunk(&mut buf, &mut undo, &mut progress, "foo", "bar", opts, 2).unwrap();
         assert!(third.done);
         assert_eq!(third.count, 3);
         assert_eq!(buf.line(0), "bar bar bar");
@@ -428,13 +392,33 @@ mod tests {
         let mut undo = UndoStack::new();
         let mut progress = None;
 
-        let invalid = replace_all_chunk(&mut buf, &mut undo, &mut progress, "[unclosed", "b", true, true, false, 10);
+        let regex_opts = DocSearchOptions {
+            match_case: true,
+            use_regex: true,
+            whole_word: false,
+        };
+        let invalid = replace_all_chunk(
+            &mut buf,
+            &mut undo,
+            &mut progress,
+            "[unclosed",
+            "b",
+            regex_opts,
+            10,
+        );
         assert!(invalid.is_err());
         assert!(progress.is_none());
         assert_eq!(buf.line(0), "a a a a a");
 
         let limited = replace_all_chunk_with_limit(
-            &mut buf, &mut undo, &mut progress, "a", "b", true, true, false, 10, 3,
+            &mut buf,
+            &mut undo,
+            &mut progress,
+            "a",
+            "b",
+            regex_opts,
+            10,
+            3,
         );
         assert!(limited.is_err());
         assert!(progress.is_none());

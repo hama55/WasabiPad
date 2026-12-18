@@ -27,7 +27,9 @@ pub(crate) async fn pick_diff_target_file(
                 builder = builder.set_directory(parent);
             }
         }
-        builder.blocking_pick_file().and_then(|fp| fp.into_path().ok())
+        builder
+            .blocking_pick_file()
+            .and_then(|fp| fp.into_path().ok())
     })
     .await?;
 
@@ -138,10 +140,8 @@ mod tests {
     // Then: 空パス・アーカイブ仮想項目・フォルダ・親脱出パスはエラーになり、実ファイルのみ解決パスを返す
     #[test]
     fn resolve_diff_target_entry_path_accepts_only_workspace_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "wasabipad_diff_target_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wasabipad_diff_target_test_{}", std::process::id()));
         let sub = dir.join("sub");
         std::fs::create_dir_all(&sub).expect("create temp workspace");
         let file = sub.join("b.txt");

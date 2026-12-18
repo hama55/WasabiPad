@@ -11,15 +11,15 @@ import {
 } from "./session";
 import type { promptSaveFormat, saveFormatFields, saveFormatFromValues, SaveFormat } from "./save-format";
 import type { confirmSaveDiscard, promptFields, PromptField, PromptFieldsOptions } from "../shared/prompt";
-import type { isPasswordCancelled, withArchivePassword } from "../workspace/archive-password";
+import type { isPasswordCancelled, withArchivePassword } from "../shared/archive-password";
 import { archiveRelOf } from "../shared/archive-path";
 import type { showError } from "../shared/dialogs";
-import { isAssetViewerFormat, viewerFormatForPath } from "../viewer/viewer-formats";
+import { isAssetViewerFormat, viewerFormatForPath } from "../shared/viewer-formats";
 import { basename, joinWindowsRoot, relativePathWithinRoot } from "../shared/path";
 import type { BreadcrumbSegment } from "../shared/addressbar";
-import type { EditorViewState } from "../editor/editor-view-state";
+import type { EditorViewState } from "../shared/editor-view-state";
 import { reportErrorSafely } from "../shared/report-error";
-import { DEFAULT_MEMO_STEM, DEFAULT_MEMO_EXTENSION, fileNameOf, memoStemOf, type MemoSpec } from "../workspace/memo-name";
+import { DEFAULT_MEMO_STEM, DEFAULT_MEMO_EXTENSION, fileNameOf, memoStemOf, type MemoSpec } from "../shared/memo-name";
 
 // 保存ダイアログのフィルタと新規メモの拡張子候補で共有する
 export const SAVE_EXTENSIONS = [

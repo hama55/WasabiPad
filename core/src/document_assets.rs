@@ -69,10 +69,7 @@ pub(crate) fn next_archive_image_name(
         };
         let name = format!("{stem}.{extension}");
         let full = format!("{prefix}{name}");
-        if !entries
-            .iter()
-            .any(|entry| entry.replace('\\', "/") == full)
-        {
+        if !entries.iter().any(|entry| entry.replace('\\', "/") == full) {
             return Ok(name);
         }
     }
@@ -85,30 +82,54 @@ pub(crate) fn next_archive_image_name(
 pub(crate) fn next_diagram_image_name(names: impl Iterator<Item = String>) -> String {
     let mut highest: Option<String> = None;
     for name in names {
-        let Some(index) = name.strip_prefix("diagram-") else { continue };
-        if index.len() < 4 || !index.bytes().all(|byte| byte.is_ascii_digit()) { continue; }
+        let Some(index) = name.strip_prefix("diagram-") else {
+            continue;
+        };
+        if index.len() < 4 || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
         // Unix-nanosecond IDs from the old writer occupy this range; keep them out of the new sequence.
-        if index.len() >= 19 && index[..19].parse::<u64>().is_ok_and(|timestamp| (1_000_000_000_000_000_000..2_000_000_000_000_000_000).contains(&timestamp)) { continue; }
+        if index.len() >= 19
+            && index[..19].parse::<u64>().is_ok_and(|timestamp| {
+                (1_000_000_000_000_000_000..2_000_000_000_000_000_000).contains(&timestamp)
+            })
+        {
+            continue;
+        }
         let index = index.trim_start_matches('0');
         let index = if index.is_empty() { "0" } else { index };
-        if highest.as_deref().is_none_or(|highest| index.len() > highest.len() || index.len() == highest.len() && index > highest) {
+        if highest.as_deref().is_none_or(|highest| {
+            index.len() > highest.len() || index.len() == highest.len() && index > highest
+        }) {
             highest = Some(index.to_string());
         }
     }
-    let Some(highest) = highest else { return "diagram-0000".to_string(); };
+    let Some(highest) = highest else {
+        return "diagram-0000".to_string();
+    };
     let mut digits = highest.into_bytes();
     for digit in digits.iter_mut().rev() {
-        if *digit < b'9' { *digit += 1; break; }
+        if *digit < b'9' {
+            *digit += 1;
+            break;
+        }
         *digit = b'0';
     }
-    if digits.iter().all(|digit| *digit == b'0') { digits.insert(0, b'1'); }
+    if digits.iter().all(|digit| *digit == b'0') {
+        digits.insert(0, b'1');
+    }
     let mut next = String::from_utf8(digits).expect("decimal digits remain valid UTF-8");
-    if next.len() < 4 { next.insert_str(0, &"0".repeat(4 - next.len())); }
+    if next.len() < 4 {
+        next.insert_str(0, &"0".repeat(4 - next.len()));
+    }
     format!("diagram-{next}")
 }
 
 pub(crate) fn referenced_image_files(buf: &TextBuffer) -> HashSet<String> {
-    image_sources(buf).into_iter().filter_map(|src| image_name_from_src(&src)).collect()
+    image_sources(buf)
+        .into_iter()
+        .filter_map(|src| image_name_from_src(&src))
+        .collect()
 }
 
 pub(crate) fn image_sources(buf: &TextBuffer) -> HashSet<String> {
@@ -116,12 +137,22 @@ pub(crate) fn image_sources(buf: &TextBuffer) -> HashSet<String> {
     let mut pending = String::new();
     for line in 0..buf.line_count() {
         let value = buf.line(line);
-        let text = if pending.is_empty() { value.into_owned() } else { pending.push('\n'); pending.push_str(&value); std::mem::take(&mut pending) };
+        let text = if pending.is_empty() {
+            value.into_owned()
+        } else {
+            pending.push('\n');
+            pending.push_str(&value);
+            std::mem::take(&mut pending)
+        };
         let lower = text.to_ascii_lowercase();
         let mut from = 0;
         while let Some(relative) = lower[from..].find("<img") {
             let start = from + relative;
-            if lower.as_bytes().get(start + 4).is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'>' && *byte != b'/') {
+            if lower
+                .as_bytes()
+                .get(start + 4)
+                .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'>' && *byte != b'/')
+            {
                 from = start + 4;
                 continue;
             }
@@ -158,8 +189,11 @@ pub(crate) fn image_sources(buf: &TextBuffer) -> HashSet<String> {
     referenced
 }
 
-
-pub(crate) fn image_references_in_lines(buf: &TextBuffer, first: usize, last: usize) -> HashSet<String> {
+pub(crate) fn image_references_in_lines(
+    buf: &TextBuffer,
+    first: usize,
+    last: usize,
+) -> HashSet<String> {
     let mut references = HashSet::new();
     let mut first = first.min(buf.line_count().saturating_sub(1));
     let mut last = last.min(buf.line_count().saturating_sub(1));
@@ -170,7 +204,8 @@ pub(crate) fn image_references_in_lines(buf: &TextBuffer, first: usize, last: us
             if let Some(start) = opening_line.to_ascii_lowercase().rfind("<img") {
                 let mut quote = None;
                 let mut scanned_bytes = opening_line.len() - start;
-                let mut closed = advance_image_tag_end(&opening_line[start..], &mut quote).is_some();
+                let mut closed =
+                    advance_image_tag_end(&opening_line[start..], &mut quote).is_some();
                 let mut end_line = opening;
                 while !closed && end_line < first && scanned_bytes < MAX_IMAGE_TAG_SCAN_BYTES {
                     end_line += 1;
@@ -184,7 +219,10 @@ pub(crate) fn image_references_in_lines(buf: &TextBuffer, first: usize, last: us
             }
         }
     }
-    let mut block = (first..=last).map(|line| buf.line(line)).collect::<Vec<_>>().join("\n");
+    let mut block = (first..=last)
+        .map(|line| buf.line(line))
+        .collect::<Vec<_>>()
+        .join("\n");
     if let Some(start) = block.to_ascii_lowercase().rfind("<img") {
         let mut quote = None;
         let mut scanned_bytes = block.len() - start;
@@ -207,19 +245,30 @@ pub(crate) fn image_references_in_lines(buf: &TextBuffer, first: usize, last: us
     references.extend(referenced_image_files(&TextBuffer::from_text(&block)));
     for line in first..=last {
         let text = buf.line(line);
-        if !text.contains("image") && !text.contains("diagram-") { continue; }
+        if !text.contains("image") && !text.contains("diagram-") {
+            continue;
+        }
         references.extend(referenced_image_files(&TextBuffer::from_text(&text)));
         // A source attribute may occupy its own line in a multiline img tag.
-        if let Some(src) = image_src_in_tag(&format!("<img {text}>")) { add_referenced_image(&mut references, &decode_image_src(&decode_image_entities(&src))); }
+        if let Some(src) = image_src_in_tag(&format!("<img {text}>")) {
+            add_referenced_image(
+                &mut references,
+                &decode_image_src(&decode_image_entities(&src)),
+            );
+        }
     }
-    references.retain(|reference| generated_diagram_name(reference.rsplit('/').next().unwrap_or_default()));
+    references.retain(|reference| {
+        generated_diagram_name(reference.rsplit('/').next().unwrap_or_default())
+    });
     references
 }
 
 fn advance_image_tag_end(text: &str, quote: &mut Option<u8>) -> Option<usize> {
     for (index, byte) in text.bytes().enumerate() {
         if let Some(delimiter) = *quote {
-            if byte == delimiter { *quote = None; }
+            if byte == delimiter {
+                *quote = None;
+            }
         } else if byte == b'\'' || byte == b'"' {
             *quote = Some(byte);
         } else if byte == b'>' {
@@ -234,7 +283,11 @@ fn image_tag_end(text: &str) -> Option<usize> {
 }
 
 fn decode_image_entities(text: &str) -> String {
-    text.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    text.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 fn decode_image_src(text: &str) -> String {
@@ -242,26 +295,46 @@ fn decode_image_src(text: &str) -> String {
     let mut input = text.as_bytes().iter().copied();
     while let Some(byte) = input.next() {
         if byte == b'%' {
-            let Some(high) = input.next().and_then(|b| (b as char).to_digit(16)) else { return text.to_string(); };
-            let Some(low) = input.next().and_then(|b| (b as char).to_digit(16)) else { return text.to_string(); };
+            let Some(high) = input.next().and_then(|b| (b as char).to_digit(16)) else {
+                return text.to_string();
+            };
+            let Some(low) = input.next().and_then(|b| (b as char).to_digit(16)) else {
+                return text.to_string();
+            };
             bytes.push((high * 16 + low) as u8);
-        } else { bytes.push(byte); }
+        } else {
+            bytes.push(byte);
+        }
     }
     String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
 }
 
 pub(crate) fn diagram_backgrounds(svg: &str) -> io::Result<Option<Vec<String>>> {
     let marker = "<metadata id=\"wasabipad-diagram\">";
-    let Some(start) = svg.find(marker) else { return Ok(None); };
+    let Some(start) = svg.find(marker) else {
+        return Ok(None);
+    };
     let content = &svg[start + marker.len()..];
-    let end = content.find("</metadata>").ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "図の編集情報が不正です"))?;
+    let end = content
+        .find("</metadata>")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "図の編集情報が不正です"))?;
     let model: serde_json::Value = serde_json::from_str(&decode_image_entities(&content[..end]))
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let elements = model["elements"].as_array().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "図の編集情報が不正です"))?;
+    let elements = model["elements"]
+        .as_array()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "図の編集情報が不正です"))?;
     let mut result = Vec::new();
     for element in elements {
-        if element["kind"].as_str() != Some("image") { continue; }
-        let src = element["src"].as_str().filter(|src| valid_image_path_part(src) && !src.contains(['/', '\\', ':', '%', '?', '#']) && !src.chars().any(char::is_control))
+        if element["kind"].as_str() != Some("image") {
+            continue;
+        }
+        let src = element["src"]
+            .as_str()
+            .filter(|src| {
+                valid_image_path_part(src)
+                    && !src.contains(['/', '\\', ':', '%', '?', '#'])
+                    && !src.chars().any(char::is_control)
+            })
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "図の背景参照が不正です"))?;
         result.push(src.to_string());
     }
@@ -269,8 +342,11 @@ pub(crate) fn diagram_backgrounds(svg: &str) -> io::Result<Option<Vec<String>>> 
 }
 
 pub(crate) fn generated_diagram_name(name: &str) -> bool {
-    name.starts_with("diagram-") && name.ends_with(".svg")
-        && name[8..name.len() - 4].chars().all(|c| c.is_ascii_digit() || c == '-')
+    name.starts_with("diagram-")
+        && name.ends_with(".svg")
+        && name[8..name.len() - 4]
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '-')
 }
 
 pub(crate) fn expand_diagram_references(
@@ -280,12 +356,16 @@ pub(crate) fn expand_diagram_references(
 ) -> io::Result<()> {
     let roots: Vec<_> = references.iter().cloned().collect();
     for reference in roots {
-        if !reference.to_ascii_lowercase().ends_with(".svg") { continue; }
+        if !reference.to_ascii_lowercase().ends_with(".svg") {
+            continue;
+        }
         let name = reference.rsplit('/').next().unwrap_or_default();
         let mut actual = reference.clone();
         let bytes = match read(&reference) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && generated_diagram_name(name) => {
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && generated_diagram_name(name) =>
+            {
                 actual = format!("{current_prefix}/{name}");
                 match read(&actual) {
                     Ok(bytes) => bytes,
@@ -296,11 +376,14 @@ pub(crate) fn expand_diagram_references(
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        let svg = std::str::from_utf8(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let svg = std::str::from_utf8(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if let Some(backgrounds) = diagram_backgrounds(svg)? {
             references.insert(actual.clone());
             let prefix = actual.rsplit_once('/').map(|(p, _)| p).unwrap_or_default();
-            for src in backgrounds { references.insert(format!("{prefix}/{src}")); }
+            for src in backgrounds {
+                references.insert(format!("{prefix}/{src}"));
+            }
         }
     }
     Ok(())
@@ -397,7 +480,11 @@ pub(crate) fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool 
     }
 }
 
-pub(crate) fn cleanup_image_dir(dir: &Path, prefix: &str, referenced: &HashSet<String>) -> io::Result<()> {
+pub(crate) fn cleanup_image_dir(
+    dir: &Path,
+    prefix: &str,
+    referenced: &HashSet<String>,
+) -> io::Result<()> {
     let Ok(metadata) = std::fs::symlink_metadata(dir) else {
         return Ok(());
     };
@@ -410,13 +497,19 @@ pub(crate) fn cleanup_image_dir(dir: &Path, prefix: &str, referenced: &HashSet<S
             continue;
         };
         let file_type = entry.file_type()?;
-        if !file_type.is_file() || file_type.is_symlink() || is_symlink_or_reparse_point(&entry_meta) {
+        if !file_type.is_file()
+            || file_type.is_symlink()
+            || is_symlink_or_reparse_point(&entry_meta)
+        {
             continue;
         }
         let file_name = entry.file_name();
         let name = file_name.to_string_lossy();
         let key = format!("{prefix}/{name}").to_lowercase();
-        if !referenced.iter().any(|reference| reference.to_lowercase() == key) {
+        if !referenced
+            .iter()
+            .any(|reference| reference.to_lowercase() == key)
+        {
             std::fs::remove_file(entry.path())?;
         }
     }
@@ -752,8 +845,7 @@ fn save_archive_image_with_stem(
             }
             let name = entry.rsplit('/').next()?;
             let (stem, ext) = name.rsplit_once('.')?;
-            ext.eq_ignore_ascii_case(extension)
-                .then(|| stem.to_owned())
+            ext.eq_ignore_ascii_case(extension).then(|| stem.to_owned())
         });
         format!("{}.{}", next_diagram_image_name(names), extension)
     } else {
@@ -859,12 +951,7 @@ pub(crate) fn save_pasted_image(
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "画像ファイル名を作れません",
-            )
-        })?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "画像ファイル名を作れません"))?;
     Ok(markdown_image_relative_path(memo_name, name))
 }
 
@@ -992,8 +1079,8 @@ impl DiagramAssets {
                         .collect::<io::Result<Vec<_>>>()?
                         .into_iter()
                         .flatten();
-                    let path = directory
-                        .join(format!("{}.{}", next_diagram_image_name(names), extension));
+                    let path =
+                        directory.join(format!("{}.{}", next_diagram_image_name(names), extension));
                     match std::fs::OpenOptions::new()
                         .write(true)
                         .create_new(true)
@@ -1108,7 +1195,8 @@ impl DiagramAssets {
                     ));
                 }
                 let mut bytes = Vec::new();
-                file.take(FILE_ASSET_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+                file.take(FILE_ASSET_MAX_BYTES + 1)
+                    .read_to_end(&mut bytes)?;
                 Ok(bytes)
             },
         )?;
@@ -1231,16 +1319,27 @@ mod tests {
     // Then: 最大の連番の次を返し、4桁を超えても採番する
     #[test]
     fn diagram_names_follow_sequence_and_ignore_legacy_timestamps() {
-        let next = next_diagram_image_name([
-            "diagram-0000".to_string(),
-            "diagram-0002".to_string(),
-            "diagram-1791554197819879100".to_string(),
-            "diagram-17915541978198791001".to_string(),
-        ].into_iter());
+        let next = next_diagram_image_name(
+            [
+                "diagram-0000".to_string(),
+                "diagram-0002".to_string(),
+                "diagram-1791554197819879100".to_string(),
+                "diagram-17915541978198791001".to_string(),
+            ]
+            .into_iter(),
+        );
         assert_eq!(next, "diagram-0003");
         assert_eq!(next_diagram_image_name(std::iter::empty()), "diagram-0000");
-        assert_eq!(next_diagram_image_name(["diagram-9999".to_string()].into_iter()), "diagram-10000");
-        assert_eq!(next_diagram_image_name(["diagram-0000".to_string(), "diagram-0002".to_string()].into_iter()), "diagram-0003");
+        assert_eq!(
+            next_diagram_image_name(["diagram-9999".to_string()].into_iter()),
+            "diagram-10000"
+        );
+        assert_eq!(
+            next_diagram_image_name(
+                ["diagram-0000".to_string(), "diagram-0002".to_string()].into_iter()
+            ),
+            "diagram-0003"
+        );
     }
 
     // Feature: アーカイブ内部画像名の同一性
@@ -1250,12 +1349,8 @@ mod tests {
     // Then: 小文字の`pasted-image.png`を別名として利用できる
     #[test]
     fn archive_image_name_collision_preserves_entry_case() {
-        let next = next_archive_image_name(
-            &["image/Pasted-Image.png".to_string()],
-            "image",
-            "png",
-        )
-        .unwrap();
+        let next = next_archive_image_name(&["image/Pasted-Image.png".to_string()], "image", "png")
+            .unwrap();
 
         assert_eq!(next, "pasted-image.png");
     }
@@ -1277,10 +1372,14 @@ mod tests {
     // Then: > や / をファイル名に含めない
     #[test]
     fn unquoted_diagram_source_preserves_asset_reference() {
-        for tag in ["<img src=image_markdown/memo/diagram-123.svg>", "<img src=image_markdown/memo/diagram-123.svg/>"] {
+        for tag in [
+            "<img src=image_markdown/memo/diagram-123.svg>",
+            "<img src=image_markdown/memo/diagram-123.svg/>",
+        ] {
             let buf = TextBuffer::from_text(tag);
             assert!(referenced_image_files(&buf).contains("image_markdown/memo/diagram-123.svg"));
-            assert!(image_references_in_lines(&buf, 0, 0).contains("image_markdown/memo/diagram-123.svg"));
+            assert!(image_references_in_lines(&buf, 0, 0)
+                .contains("image_markdown/memo/diagram-123.svg"));
         }
     }
 
@@ -1296,7 +1395,8 @@ mod tests {
         text.push_str("<img src=\"image_markdown/memo/diagram-999.svg\">");
         let buf = TextBuffer::from_text(&text);
         assert!(image_references_in_lines(&buf, 0, 0).is_empty());
-        assert!(image_references_in_lines(&buf, 10_001, 10_001).contains("image_markdown/memo/diagram-999.svg"));
+        assert!(image_references_in_lines(&buf, 10_001, 10_001)
+            .contains("image_markdown/memo/diagram-999.svg"));
     }
 
     // Feature: HTML 図参照の走査上限とクォート状態保持
@@ -1306,9 +1406,15 @@ mod tests {
     // Then: クォート状態が引き継がれ、diagram-456.svg が抽出される
     #[test]
     fn multiline_img_tag_with_quoted_gt_preserves_quote_state() {
-        let buf = TextBuffer::from_text("<img alt=\"a > b\nc\"\nsrc=\"image_markdown/memo/diagram-456.svg\">");
-        assert!(image_references_in_lines(&buf, 0, 0).contains("image_markdown/memo/diagram-456.svg"));
-        assert!(image_references_in_lines(&buf, 2, 2).contains("image_markdown/memo/diagram-456.svg"));
+        let buf = TextBuffer::from_text(
+            "<img alt=\"a > b\nc\"\nsrc=\"image_markdown/memo/diagram-456.svg\">",
+        );
+        assert!(
+            image_references_in_lines(&buf, 0, 0).contains("image_markdown/memo/diagram-456.svg")
+        );
+        assert!(
+            image_references_in_lines(&buf, 2, 2).contains("image_markdown/memo/diagram-456.svg")
+        );
     }
 
     // Feature: check_diagram_source の編集対象検証

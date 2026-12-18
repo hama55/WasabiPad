@@ -7,6 +7,9 @@ const paneLayoutSource = readFileSync(new URL("../preview/pane-layout-controller
 const previewControllerSource = readFileSync(new URL("../preview/preview-controller.ts", import.meta.url), "utf8");
 const previewTogglePeekSource = readFileSync(new URL("../preview/preview-toggle-peek.ts", import.meta.url), "utf8");
 const viewerSource = readFileSync(new URL("../viewer.ts", import.meta.url), "utf8");
+const viewerStatusSyncSource = readFileSync(new URL("../viewer/viewer-status-sync.ts", import.meta.url), "utf8");
+const viewerInlineRouterSource = readFileSync(new URL("../viewer/viewer-inline-router.ts", import.meta.url), "utf8");
+const viewerAssetRendererSource = readFileSync(new URL("../viewer/viewer-asset-renderer.ts", import.meta.url), "utf8");
 const viewerRustSource = readFileSync(new URL("../../src-tauri/src/viewer.rs", import.meta.url), "utf8");
 
 describe("Feature: window layout integration", () => {
@@ -78,8 +81,8 @@ describe("Feature: window layout integration", () => {
   // When: 外部生成物の表示・標準表示・表示クリアへ遷移する
   // Then: 外部生成物と動画で更新を表示し、外部生成物は保存確認付き更新へ渡す
   it("Scenario: 外部生成物と動画をツールバーから更新できる", () => {
-    expect(viewerSource).toContain('previewRefreshButton.hidden = !isInlineViewer || (!external && currentFormat !== "video" && currentFormat !== "git");');
-    expect(viewerSource).toMatch(/INLINE_PREVIEW_MESSAGES\.CLEAR_MESSAGE[\s\S]*?previewRefreshButton\.hidden = true;/);
+    expect(viewerStatusSyncSource).toContain('elements.previewRefreshButton.hidden = !isInlineViewer || (!external && currentFormat !== "video" && currentFormat !== "git");');
+    expect(viewerInlineRouterSource).toMatch(/INLINE_PREVIEW_MESSAGES\.CLEAR_MESSAGE[\s\S]*?deps\.previewRefreshButton\.hidden = true;/);
     expect(previewControllerSource).toContain('onRefresh: () => host.runBackground("プレビューを更新できませんでした"');
     expect(previewControllerSource).toContain('if (previewDocument?.format === "video") host.getInlinePreview().resend();');
     expect(previewControllerSource).toContain('else return refreshExternalPreview();');
@@ -200,7 +203,7 @@ describe("Feature: window layout integration", () => {
     expect(viewerSource).toMatch(/function beginRender\(\): number/);
     expect(viewerSource).toMatch(/content\.classList\.add\("viewer-loading"\)/);
     expect(viewerSource).toMatch(/content\.classList\.remove\("viewer-loading"\)/);
-    expect(viewerSource).toMatch(/async function renderAssetPreview[\s\S]*?finishRender\(generation\)/s);
+    expect(viewerAssetRendererSource).toMatch(/async function renderAssetPreview[\s\S]*?deps\.finishRender\(generation\)/s);
     expect(viewerSource).toMatch(/function disposeViewer\(\)[\s\S]*?renderGeneration \+= 1;/s);
     expect(viewerSource).toMatch(/const viewerDomListeners = new AbortController\(\)/);
     expect(viewerSource).toMatch(/function disposeViewer\(\)[\s\S]*?viewerDomListeners\.abort\(\)/s);

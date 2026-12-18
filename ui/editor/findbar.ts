@@ -1,7 +1,7 @@
 // エディタ上部を一行占有する検索/置換バー。実際の検索は backend(mmap 全体走査)へ委譲。
 import { showMessage } from "../shared/prompt";
-import { addSearchInputActions } from "./search-input-actions";
-import { optionTitle, type SearchHighlightQuery } from "../workspace/workspace-search-options";
+import { addSearchInputActions } from "../shared/search-input-actions";
+import { optionTitle, type SearchHighlightQuery } from "../shared/workspace-search-options";
 import { unescapePattern } from "./editor-math";
 
 const SEARCH_HELP = String.raw`検索条件

@@ -45,7 +45,9 @@ impl DeleteBackupHistory {
             .entries
             .iter()
             .rposition(|entry| entry.relative_path.eq_ignore_ascii_case(&rel_path))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "元に戻す削除履歴がありません"))?;
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "元に戻す削除履歴がありません")
+            })?;
         let entry = self.entries.remove(index);
         let loc = match crate::link::resolve_workspace_entry_itself(root, &rel_path) {
             Ok(loc) => loc,
@@ -218,7 +220,10 @@ pub(crate) fn normalize_move_path(relative: &str, allow_empty: bool) -> io::Resu
         if allow_empty {
             return Ok(String::new());
         }
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "移動元が空です"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "移動元が空です",
+        ));
     }
     let normalized = relative.replace('\\', "/");
     let path = Path::new(&normalized);
@@ -226,7 +231,10 @@ pub(crate) fn normalize_move_path(relative: &str, allow_empty: bool) -> io::Resu
         || path.components().any(|component| {
             matches!(
                 component,
-                Component::CurDir | Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                Component::CurDir
+                    | Component::ParentDir
+                    | Component::RootDir
+                    | Component::Prefix(_)
             )
         })
     {
@@ -642,8 +650,12 @@ fn rename_or_move_preserving_target(
                         }
                         Target::None => {}
                     }
-                    let restore_result =
-                        restore_target_and_mapping(&mut held, buf, released_handle, released_mapping);
+                    let restore_result = restore_target_and_mapping(
+                        &mut held,
+                        buf,
+                        released_handle,
+                        released_mapping,
+                    );
                     *target = held;
                     restore_result?;
                 }
@@ -651,8 +663,12 @@ fn rename_or_move_preserving_target(
             }
             Err(error) => {
                 if let Some(mut held) = held_target {
-                    let _ =
-                        restore_target_and_mapping(&mut held, buf, released_handle, released_mapping);
+                    let _ = restore_target_and_mapping(
+                        &mut held,
+                        buf,
+                        released_handle,
+                        released_mapping,
+                    );
                     *target = held;
                 }
                 Err(error)
@@ -711,8 +727,7 @@ pub(crate) fn rename_entry(
     let _metadata = std::fs::symlink_metadata(&old_abs)?;
     let parent = &loc.parent_real_dir;
     let new_abs = parent.join(new_name);
-    if std::fs::symlink_metadata(&new_abs).is_ok()
-        && !equivalent_existing_path(&old_abs, &new_abs)
+    if std::fs::symlink_metadata(&new_abs).is_ok() && !equivalent_existing_path(&old_abs, &new_abs)
     {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -792,10 +807,7 @@ pub(crate) fn execute_move(
     )
 }
 
-pub(crate) fn compute_move_affected(
-    target: &Target,
-    plan: &EntryTransferPlan,
-) -> io::Result<bool> {
+pub(crate) fn compute_move_affected(target: &Target, plan: &EntryTransferPlan) -> io::Result<bool> {
     if plan.source_is_link {
         return Ok(false);
     }
@@ -931,13 +943,7 @@ pub fn copy_workspace_entry_no_overwrite(
     target_rel_dir: &str,
     target_name: &str,
 ) -> io::Result<()> {
-    let plan = plan_entry_transfer(
-        root,
-        source_rel_path,
-        target_rel_dir,
-        target_name,
-        "コピー",
-    )?;
+    let plan = plan_entry_transfer(root, source_rel_path, target_rel_dir, target_name, "コピー")?;
     if plan.is_same_location() || std::fs::symlink_metadata(&plan.destination).is_ok() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -1032,7 +1038,11 @@ mod tests {
             with_markdown_asset_move(plan, || Err(io::Error::other("simulated rename failure")));
         assert!(err.is_err());
         assert!(asset_dir.join("a.png").is_file());
-        assert!(!root.join("sub").join("image_markdown").join("renamed").exists());
+        assert!(!root
+            .join("sub")
+            .join("image_markdown")
+            .join("renamed")
+            .exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1049,12 +1059,18 @@ mod tests {
         std::fs::write(root.join("existing.txt"), "keep me").unwrap();
 
         copy_workspace_entry_no_overwrite(&root, "source.txt", "", "copied.txt").unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("copied.txt")).unwrap(), "hello copy");
+        assert_eq!(
+            std::fs::read_to_string(root.join("copied.txt")).unwrap(),
+            "hello copy"
+        );
 
-        let err = copy_workspace_entry_no_overwrite(&root, "source.txt", "", "existing.txt")
-            .unwrap_err();
+        let err =
+            copy_workspace_entry_no_overwrite(&root, "source.txt", "", "existing.txt").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read_to_string(root.join("existing.txt")).unwrap(), "keep me");
+        assert_eq!(
+            std::fs::read_to_string(root.join("existing.txt")).unwrap(),
+            "keep me"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

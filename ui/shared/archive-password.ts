@@ -2,7 +2,7 @@
 // "7z-password:required" / "7z-password:wrong" マーカーで返すため、ここで拾って
 // 入力ダイアログ → set_archive_password → 元の操作をやり直す、を合うまで繰り返す。
 import * as api from "../api";
-import { promptFields } from "../shared/prompt";
+import { promptFields } from "./prompt";
 import { PASSWORD_ERROR_MARKER } from "../generated/Protocol";
 
 export { PASSWORD_ERROR_MARKER } from "../generated/Protocol";

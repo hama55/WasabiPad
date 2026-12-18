@@ -9,11 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use ts_rs::TS;
 
-pub const VIEWER_ALLOWED_SETTING_KEYS: &[&str] = &[
-    "fontFamily",
-    "previewFontSize",
-    "gitPreviewRatio",
-];
+pub const VIEWER_ALLOWED_SETTING_KEYS: &[&str] =
+    &["fontFamily", "previewFontSize", "gitPreviewRatio"];
 
 fn deserialize_lossy_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
@@ -95,7 +92,9 @@ pub struct AuthorizedSettingsSnapshot {
     pub registered_commands: Vec<AuthorizedRegisteredCommand>,
 }
 
-pub fn parse_authorized_settings(settings_json: &str) -> Result<AuthorizedSettingsSnapshot, String> {
+pub fn parse_authorized_settings(
+    settings_json: &str,
+) -> Result<AuthorizedSettingsSnapshot, String> {
     let root: Value = serde_json::from_str(settings_json)
         .map_err(|error| format!("設定を読み込めませんでした: {error}"))?;
     if !root.is_object() {
@@ -251,7 +250,10 @@ mod tests {
             }"#,
         )
         .unwrap();
-        assert_eq!(parsed.trusted_external_preview_adapter_ids, vec!["ok", "ok2"]);
+        assert_eq!(
+            parsed.trusted_external_preview_adapter_ids,
+            vec!["ok", "ok2"]
+        );
         assert_eq!(parsed.preview_cache_directory, None);
         assert_eq!(
             parsed.external_preview_temporary_directory.as_deref(),

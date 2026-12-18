@@ -82,7 +82,9 @@ pub(crate) async fn lines(
 ) -> Result<Vec<String>, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        with_doc(&app.state::<Mutex<DocState>>(), |doc| doc.lines(start, count))
+        with_doc(&app.state::<Mutex<DocState>>(), |doc| {
+            doc.lines(start, count)
+        })
     })
     .await?
 }
@@ -95,7 +97,9 @@ pub(crate) async fn line_char_len(
 ) -> Result<usize, IpcError> {
     access::require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        with_doc(&app.state::<Mutex<DocState>>(), |doc| doc.line_char_len(line))
+        with_doc(&app.state::<Mutex<DocState>>(), |doc| {
+            doc.line_char_len(line)
+        })
     })
     .await?
 }
@@ -297,7 +301,9 @@ pub(crate) async fn external_merge_preview(
         let state = app.state::<Mutex<DocState>>();
         let plan = with_doc(&state, |doc| doc.prepare_external_merge_preview())??;
         let prepared = plan.read_and_diff()?;
-        Ok(with_doc(&state, |doc| doc.apply_external_merge_preview(prepared))??)
+        Ok(with_doc(&state, |doc| {
+            doc.apply_external_merge_preview(prepared)
+        })??)
     })
     .await?
 }
@@ -369,4 +375,3 @@ pub(crate) async fn reload_with_encoding(
     })
     .await?
 }
-

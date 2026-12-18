@@ -1,4 +1,4 @@
-import { clampSidebarWidth, PANE_SPLITTER_WIDTH, type PreviewPlacement } from "./preview-layout";
+import { clampSidebarWidth, PANE_SPLITTER_WIDTH, type PreviewPlacement } from "../shared/preview-layout";
 import { bindPreviewResize, bindSplitterDrag } from "./preview-resize";
 
 export interface PaneSplittersPorts {

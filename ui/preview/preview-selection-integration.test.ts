@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import indexHtml from "../../index.html?raw";
-import { INLINE_PREVIEW_MESSAGES as messages } from "./inline-preview-protocol";
+import { INLINE_PREVIEW_MESSAGES as messages } from "../shared/inline-preview-protocol";
 import type { ViewerPayload } from "../api";
 import { installDomStubs, settle } from "../shared/test-doubles";
 

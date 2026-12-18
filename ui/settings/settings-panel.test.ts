@@ -4,7 +4,7 @@ import packageInfo from "../../package.json";
 import { releaseTag } from "../../version-policy.mjs";
 import { APP_NAME } from "../app-config";
 import type { Settings } from "./settings";
-import { DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS, DEFAULT_ENABLED_STANDARD_PREVIEWS } from "../viewer/viewer-formats";
+import { DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS, DEFAULT_ENABLED_STANDARD_PREVIEWS } from "../shared/viewer-formats";
 import {
   createSettingsOpener,
   openSettingsModal,

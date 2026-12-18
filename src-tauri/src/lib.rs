@@ -2,7 +2,6 @@
 // 文書本体は core::Doc が所有し、フロントへは可視スライスだけを渡す (全文は渡さない)。
 
 mod access;
-mod command_security;
 mod commands;
 mod external_html_preview;
 pub(crate) use wasabipad_external_preview as external_preview_runner;
@@ -15,6 +14,7 @@ mod pdf_preview;
 mod preview_store;
 mod state;
 mod viewer;
+mod window_cleanup;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -96,7 +96,7 @@ pub fn run() {
         .manage(instance_server)
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                state::release_window_stores(window.app_handle(), window.label());
+                window_cleanup::release_window_stores(window.app_handle(), window.label());
             }
         })
         .setup(|app| {
@@ -235,7 +235,7 @@ pub fn run() {
     };
     app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
-            state::release_all_stores_on_exit(app);
+            window_cleanup::release_all_stores_on_exit(app);
         }
     });
 }

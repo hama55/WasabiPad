@@ -1,10 +1,10 @@
 import { openInDefaultBrowser, type ViewerFormat } from "../api";
-import { isFindShortcut } from "../editor/commands";
+import { isFindShortcut } from "../shared/commands";
 import {
   INLINE_PREVIEW_MESSAGES,
   type PreviewStatus,
   type ViewerToHostMessage,
-} from "../preview/inline-preview-protocol";
+} from "../shared/inline-preview-protocol";
 import { clampFontSize, promptFontFamily, promptFontSize as promptFontSizeDialog } from "../settings/font-controls";
 import { setSetting } from "../settings/settings";
 import {
@@ -20,7 +20,7 @@ import {
   createViewerNewTabMenuItem,
 } from "./viewer-context-menu";
 import type { ViewerSessionManager } from "./viewer-controller";
-import { viewerFormatSpec } from "./viewer-formats";
+import { viewerFormatSpec } from "../shared/viewer-formats";
 import { viewerSelectionFromDom } from "./viewer-selection";
 
 export interface ViewerChromeDeps {

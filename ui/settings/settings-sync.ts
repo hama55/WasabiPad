@@ -1,6 +1,6 @@
-import { resolvePreviewPlacement, type PreviewPlacement } from "../preview/preview-layout";
+import { resolvePreviewPlacement, type PreviewPlacement } from "../shared/preview-layout";
 import { getSetting, subscribeSetting } from "./settings";
-import type { EnabledStandardPreviews } from "../viewer/viewer-formats";
+import type { EnabledStandardPreviews } from "../shared/viewer-formats";
 
 export interface SettingsUiSyncPorts {
   setSidebarWidth: (width: number) => void;

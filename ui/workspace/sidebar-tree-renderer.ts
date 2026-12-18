@@ -1,10 +1,10 @@
 import type { TreeMetadata } from "../api";
-import { isFindShortcut } from "../editor/commands";
+import { isFindShortcut } from "../shared/commands";
 import { runAsyncBoundary } from "../shared/async-boundary";
 import { formatFileSize, formatTreeModifiedParts } from "../shared/format";
 import { preventMiddleClickDefault } from "../shared/interaction-constants";
-import { isGitPreviewPath } from "../viewer/viewer-formats";
-import { sizeBarPercent, type TreeSortColumn, type TreeSortState } from "./tree-sort";
+import { isGitPreviewPath } from "../shared/viewer-formats";
+import { sizeBarPercent, type TreeSortColumn, type TreeSortState } from "../shared/tree-sort";
 
 export type SidebarRowKind = "dir" | "file" | "archive" | "archiveDir" | "archiveEntry";
 

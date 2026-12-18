@@ -1,7 +1,7 @@
 import type * as api from "../api";
 import type { Pos } from "../api";
 import { comparePos as cmp } from "../shared/pos";
-import { transformTrackedRange } from "../viewer/viewer-range";
+import { transformTrackedRange } from "../shared/viewer-range";
 import { planMatchReplaceEdits } from "./editor-edit-plan";
 import { findForward } from "./editor-find-loop";
 import { findProgressPercent, unescapePattern } from "./editor-math";

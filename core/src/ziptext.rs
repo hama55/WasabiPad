@@ -1,16 +1,11 @@
 // ZIP (xlsx/docx 等) やフォルダをエントリ一覧として展開する。
 // 各エントリは左のフォルダビューに並び、選択されたものだけをエディタに表示する。
+use crate::document_types::Entry;
 use encoding_rs::SHIFT_JIS;
 use std::path::Path;
 
 pub(crate) const MAX_ENTRY: usize = 32 * 1024 * 1024; // 1エントリの展開上限
 const MAX_TOTAL: usize = 256 * 1024 * 1024; // 合計上限
-
-pub struct Entry {
-    pub name: String, // 相対パス ("sub/a.txt") またはシート名
-    pub text: String,
-    pub is_binary: bool,
-}
 
 fn u16le(b: &[u8], p: usize) -> Option<u16> {
     Some(u16::from_le_bytes([*b.get(p)?, *b.get(p + 1)?]))
@@ -66,10 +61,11 @@ fn decode_entry(v: &[u8]) -> Option<String> {
 
 fn decode_entry_text(name: &str, bytes: &[u8]) -> (String, bool) {
     let decoded = decode_entry(bytes);
-    let is_binary = crate::document_source::is_binary_image_path(Path::new(name)) || decoded.is_none();
-    let text = decoded.unwrap_or_else(|| crate::fileio::decode(bytes).0);
+    let is_binary =
+        crate::document_source::is_binary_image_path(Path::new(name)) || decoded.is_none();
+    let text = decoded.unwrap_or_else(|| crate::encoding::decode(bytes).0);
     let text = if is_binary {
-        crate::fileio::sanitize_binary_text(text)
+        crate::encoding::sanitize_binary_text(text)
     } else {
         text
     };
@@ -92,8 +88,14 @@ fn decode_name(raw: &[u8], utf8_flag: bool) -> String {
 #[cfg(test)]
 pub fn list_dir(root: &std::path::Path) -> Option<Vec<(String, std::path::PathBuf)>> {
     const MAX_FILES: usize = 2000;
-    fn collect(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, std::path::PathBuf)>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+    fn collect(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut Vec<(String, std::path::PathBuf)>,
+    ) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -166,7 +168,14 @@ pub(crate) fn parse_central_dir(bytes: &[u8]) -> Option<Vec<ZipEntryMeta>> {
         if name.ends_with('/') {
             continue; // ディレクトリ
         }
-        out.push(ZipEntryMeta { name, method, flags, comp, uncomp, loff });
+        out.push(ZipEntryMeta {
+            name,
+            method,
+            flags,
+            comp,
+            uncomp,
+            loff,
+        });
     }
     if out.is_empty() {
         return None;
@@ -179,24 +188,38 @@ pub(crate) fn extract_raw_entry_with_limit(
     e: &ZipEntryMeta,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ZipExtractError> {
-    let nl = u16le(bytes, e.loff.checked_add(26).ok_or(ZipExtractError::Corrupt)?)
-        .ok_or(ZipExtractError::Corrupt)? as usize;
-    let xl = u16le(bytes, e.loff.checked_add(28).ok_or(ZipExtractError::Corrupt)?)
-        .ok_or(ZipExtractError::Corrupt)? as usize;
+    let nl = u16le(
+        bytes,
+        e.loff.checked_add(26).ok_or(ZipExtractError::Corrupt)?,
+    )
+    .ok_or(ZipExtractError::Corrupt)? as usize;
+    let xl = u16le(
+        bytes,
+        e.loff.checked_add(28).ok_or(ZipExtractError::Corrupt)?,
+    )
+    .ok_or(ZipExtractError::Corrupt)? as usize;
     let data_at = e
         .loff
         .checked_add(30)
         .and_then(|v| v.checked_add(nl))
         .and_then(|v| v.checked_add(xl))
         .ok_or(ZipExtractError::Corrupt)?;
-    let data_end = data_at.checked_add(e.comp).ok_or(ZipExtractError::Corrupt)?;
-    let data = bytes.get(data_at..data_end).ok_or(ZipExtractError::Corrupt)?;
+    let data_end = data_at
+        .checked_add(e.comp)
+        .ok_or(ZipExtractError::Corrupt)?;
+    let data = bytes
+        .get(data_at..data_end)
+        .ok_or(ZipExtractError::Corrupt)?;
 
     if e.flags & 1 != 0 {
         return Err(ZipExtractError::Encrypted);
     }
     if e.uncomp > max_bytes || (e.method == 0 && e.comp > max_bytes) {
-        let reported = if e.method == 0 { e.comp.max(e.uncomp) } else { e.uncomp };
+        let reported = if e.method == 0 {
+            e.comp.max(e.uncomp)
+        } else {
+            e.uncomp
+        };
         return Err(ZipExtractError::TooLarge { reported });
     }
     match e.method {
@@ -207,13 +230,13 @@ pub(crate) fn extract_raw_entry_with_limit(
             } else {
                 max_bytes
             };
-            miniz_oxide::inflate::decompress_to_vec_with_limit(data, limit).map_err(|err| {
-                match err.status {
-                    miniz_oxide::inflate::TINFLStatus::HasMoreOutput => ZipExtractError::TooLarge {
-                        reported: max_bytes.saturating_add(1),
-                    },
-                    _ => ZipExtractError::Corrupt,
-                }
+            miniz_oxide::inflate::decompress_to_vec_with_limit(data, limit).map_err(|err| match err
+                .status
+            {
+                miniz_oxide::inflate::TINFLStatus::HasMoreOutput => ZipExtractError::TooLarge {
+                    reported: max_bytes.saturating_add(1),
+                },
+                _ => ZipExtractError::Corrupt,
             })
         }
         other => Err(ZipExtractError::UnsupportedMethod(other)),
@@ -261,16 +284,25 @@ fn decode_cd_entry(bytes: &[u8], e: &ZipEntryMeta) -> Option<(String, bool)> {
 
 // エントリ名の一覧だけを返す (展開しない = 安価。ツリーの遅延展開用)
 pub fn list_names(bytes: &[u8]) -> Option<Vec<String>> {
-    let mut names: Vec<String> = parse_central_dir(bytes)?.into_iter().map(|e| e.name).collect();
+    let mut names: Vec<String> = parse_central_dir(bytes)?
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
     names.sort();
     Some(names)
 }
 
 // 指定した1エントリだけを展開してテキスト化する (選択時の遅延展開用)
 pub fn decode_one_entry(bytes: &[u8], target: &str) -> Option<Entry> {
-    let e = parse_central_dir(bytes)?.into_iter().find(|e| e.name == target)?;
+    let e = parse_central_dir(bytes)?
+        .into_iter()
+        .find(|e| e.name == target)?;
     let (text, is_binary) = decode_cd_entry(bytes, &e)?;
-    Some(Entry { name: e.name, text, is_binary })
+    Some(Entry {
+        name: e.name,
+        text,
+        is_binary,
+    })
 }
 
 pub fn parse(bytes: &[u8]) -> Option<Vec<Entry>> {
@@ -291,7 +323,11 @@ pub fn parse(bytes: &[u8]) -> Option<Vec<Entry>> {
         }
         let (text, is_binary) = decode_cd_entry(bytes, e)?;
         total_out += text.len();
-        entries.push(Entry { name: e.name.clone(), text, is_binary });
+        entries.push(Entry {
+            name: e.name.clone(),
+            text,
+            is_binary,
+        });
     }
     // フォルダビューで階層がまとまるようパス順に並べる
     entries.sort_by(|a, b| a.name.cmp(&b.name));

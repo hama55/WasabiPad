@@ -71,7 +71,9 @@ pub fn search_bytes_binary(
         return None;
     }
     if forward {
-        let start = usize::try_from(from_offset).unwrap_or(bytes.len()).min(bytes.len());
+        let start = usize::try_from(from_offset)
+            .unwrap_or(bytes.len())
+            .min(bytes.len());
         if let Some(pos) = memchr::memmem::find(&bytes[start..], needle) {
             return Some((start + pos) as u64);
         }
@@ -203,9 +205,7 @@ fn search_file_binary_with_chunk_size(
             .min(total);
         scan_file_forward(&mut file, needle, 0, wrap_end, chunk_size)
     } else {
-        let end_bound = from_offset
-            .saturating_add(needle.len() as u64)
-            .min(total);
+        let end_bound = from_offset.saturating_add(needle.len() as u64).min(total);
         if let Some(hit) = scan_file_backward(&mut file, needle, end_bound, chunk_size)? {
             return Ok(Some(hit));
         }
@@ -310,8 +310,14 @@ mod tests {
             let file_hit =
                 search_file_binary_with_chunk_size(&path, &pat, from, forward, 16).unwrap();
             let mem_hit = search_bytes_binary(&data, &pat, from, forward);
-            assert_eq!(file_hit, expected, "file search from={from} forward={forward}");
-            assert_eq!(mem_hit, expected, "mem search from={from} forward={forward}");
+            assert_eq!(
+                file_hit, expected,
+                "file search from={from} forward={forward}"
+            );
+            assert_eq!(
+                mem_hit, expected,
+                "mem search from={from} forward={forward}"
+            );
         }
         assert_eq!(
             search_file_binary_with_chunk_size(&path, &[0x99, 0x88], 0, true, 16).unwrap(),

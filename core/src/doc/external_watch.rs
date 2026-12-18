@@ -80,7 +80,8 @@ impl ReloadPlan {
 
     pub fn read_with_encoding(self, enc: Encoding) -> io::Result<LoadedReload> {
         let classified = classification_path(&self.path, self.open_as);
-        let opened = fileio::open_buffer_as_with_classification(&self.path, &classified, enc, None)?;
+        let opened =
+            fileio::open_buffer_as_with_classification(&self.path, &classified, enc, None)?;
         Ok(LoadedReload {
             path: self.path,
             opened,
@@ -255,13 +256,12 @@ impl Doc {
         let base = self.merge_base.clone().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "この文書はマージできません")
         })?;
-        let path = self
-            .source
-            .path()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "マージ対象のファイルがありません")
-            })?;
+        let path = self.source.path().map(Path::to_path_buf).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "マージ対象のファイルがありません",
+            )
+        })?;
         Ok(ExternalMergePlan {
             path,
             open_as: self.open_as,
@@ -275,8 +275,7 @@ impl Doc {
         &mut self,
         prepared: PreparedExternalMerge,
     ) -> io::Result<ExternalMergePreview> {
-        if self.source.path() != Some(prepared.path.as_path())
-            || self.edit_seq != prepared.edit_seq
+        if self.source.path() != Some(prepared.path.as_path()) || self.edit_seq != prepared.edit_seq
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -295,15 +294,17 @@ impl Doc {
 
     pub fn merge_external(&mut self) -> io::Result<DocInfo> {
         let pending = self.pending_merge.take().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "先に外部変更のプレビューが必要です")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "先に外部変更のプレビューが必要です",
+            )
         })?;
-        let path = self
-            .source
-            .path()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "マージ対象のファイルがありません")
-            })?;
+        let path = self.source.path().map(Path::to_path_buf).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "マージ対象のファイルがありません",
+            )
+        })?;
         match fileio::stamp(&path) {
             Ok(stamp) if stamp == pending.stamp => {}
             Ok(_) => {

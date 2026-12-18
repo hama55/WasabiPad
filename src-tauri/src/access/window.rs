@@ -294,15 +294,18 @@ mod tests {
         assert!(require_setting_update_allowed_for_label("viewer-1", "fontFamily").is_ok());
         assert!(require_setting_update_allowed_for_label("viewer-1", "previewFontSize").is_ok());
         assert!(require_setting_update_allowed_for_label("viewer-1", "gitPreviewRatio").is_ok());
-        assert!(require_setting_update_allowed_for_label("viewer-1", "registeredCommands").is_err());
+        assert!(
+            require_setting_update_allowed_for_label("viewer-1", "registeredCommands").is_err()
+        );
         assert!(
             require_setting_update_allowed_for_label("viewer-1", "externalPreviewAdapters")
                 .is_err()
         );
-        assert!(
-            require_setting_update_allowed_for_label("viewer-1", "trustedExternalPreviewAdapterIds")
-                .is_err()
-        );
+        assert!(require_setting_update_allowed_for_label(
+            "viewer-1",
+            "trustedExternalPreviewAdapterIds"
+        )
+        .is_err());
         assert!(require_setting_update_allowed_for_label("main", "registeredCommands").is_ok());
     }
 
@@ -389,8 +392,7 @@ mod tests {
     // Then: 拒否エラーを返す
     #[test]
     fn authorize_scoped_path_rejects_unc_when_expected_is_local() {
-        let dir =
-            std::env::temp_dir().join(format!("wasabipad_access_unc_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("wasabipad_access_unc_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let allowed = dir.join("allowed.html");
@@ -466,13 +468,70 @@ mod tests {
         let a_str = archive_a.to_string_lossy().into_owned();
         let b_str = archive_b.to_string_lossy().into_owned();
 
-        assert!(authorize_viewer_archive_asset("main", &a_str, "x.png", None, None, false, "denied").is_ok());
-        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "doc.pdf", Some(&archive_a), Some("doc.pdf"), false, "denied").is_ok());
-        assert!(authorize_viewer_archive_asset("viewer-1", &b_str, "doc.pdf", Some(&archive_a), Some("doc.pdf"), false, "denied").is_err());
-        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "other.pdf", Some(&archive_a), Some("doc.pdf"), false, "denied").is_err());
-        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "img/bg.png", Some(&archive_a), Some("notes/a.md"), true, "denied").is_ok());
-        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "../secret.txt", Some(&archive_a), Some("notes/a.md"), true, "denied").is_err());
-        assert!(authorize_viewer_archive_asset("viewer-1", &a_str, "doc.pdf", Some(&archive_a), None, true, "denied").is_err());
+        assert!(authorize_viewer_archive_asset(
+            "main", &a_str, "x.png", None, None, false, "denied"
+        )
+        .is_ok());
+        assert!(authorize_viewer_archive_asset(
+            "viewer-1",
+            &a_str,
+            "doc.pdf",
+            Some(&archive_a),
+            Some("doc.pdf"),
+            false,
+            "denied"
+        )
+        .is_ok());
+        assert!(authorize_viewer_archive_asset(
+            "viewer-1",
+            &b_str,
+            "doc.pdf",
+            Some(&archive_a),
+            Some("doc.pdf"),
+            false,
+            "denied"
+        )
+        .is_err());
+        assert!(authorize_viewer_archive_asset(
+            "viewer-1",
+            &a_str,
+            "other.pdf",
+            Some(&archive_a),
+            Some("doc.pdf"),
+            false,
+            "denied"
+        )
+        .is_err());
+        assert!(authorize_viewer_archive_asset(
+            "viewer-1",
+            &a_str,
+            "img/bg.png",
+            Some(&archive_a),
+            Some("notes/a.md"),
+            true,
+            "denied"
+        )
+        .is_ok());
+        assert!(authorize_viewer_archive_asset(
+            "viewer-1",
+            &a_str,
+            "../secret.txt",
+            Some(&archive_a),
+            Some("notes/a.md"),
+            true,
+            "denied"
+        )
+        .is_err());
+        assert!(authorize_viewer_archive_asset(
+            "viewer-1",
+            &a_str,
+            "doc.pdf",
+            Some(&archive_a),
+            None,
+            true,
+            "denied"
+        )
+        .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

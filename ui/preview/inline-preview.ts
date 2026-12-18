@@ -1,9 +1,9 @@
-import { EXTERNAL_SOURCE_NAVIGATION_RESULT, isExternalSourceNavigationRequest, type ExternalSourceNavigator } from "./external-source-navigation";
-import { EXTERNAL_PREFERENCE_READY, EXTERNAL_PREFERENCE_RESULT, isExternalPreferenceRequest } from "./external-preview-preferences";
+import { EXTERNAL_SOURCE_NAVIGATION_RESULT, isExternalSourceNavigationRequest, type ExternalSourceNavigator } from "../shared/external-source-navigation";
+import { EXTERNAL_PREFERENCE_READY, EXTERNAL_PREFERENCE_RESULT, isExternalPreferenceRequest } from "../shared/external-preview-preferences";
 import { setInlinePreviewFocus } from "../api";
 import type { TextDiffResult, ViewerFormat, ViewerPayload, ViewerSelection } from "../api";
 import { runAsyncBoundary } from "../shared/async-boundary";
-import type { EnabledStandardPreviews } from "../viewer/viewer-formats";
+import type { EnabledStandardPreviews } from "../shared/viewer-formats";
 import { isMemoryExternalOutputPath } from "../viewer/viewer-external-output";
 import {
   decodeViewerToHostMessage,
@@ -14,9 +14,9 @@ import {
   type PreviewScrollMode,
   type PreviewStatus,
   type ViewerSettingsPatch,
-} from "./inline-preview-protocol";
+} from "../shared/inline-preview-protocol";
 import type { ViewerSelectionWithCaret } from "../viewer/viewer-selection";
-import { DEFAULT_CSV_DELIMITER } from "../viewer/viewer-delimiter";
+import { DEFAULT_CSV_DELIMITER } from "../shared/viewer-delimiter";
 
 const {
   READY_MESSAGE,
@@ -1036,4 +1036,4 @@ export class InlinePreview {
   }
 }
 
-export { INLINE_PREVIEW_MESSAGES } from "./inline-preview-protocol";
+export { INLINE_PREVIEW_MESSAGES } from "../shared/inline-preview-protocol";

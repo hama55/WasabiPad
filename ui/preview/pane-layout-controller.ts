@@ -12,7 +12,7 @@ import {
   previewSplitSize,
   resolvePaneVisibility,
   type PreviewPlacement,
-} from "./preview-layout";
+} from "../shared/preview-layout";
 import {
   PREVIEW_TOGGLE_DEFAULT_WIDTH,
   paneToggleView,

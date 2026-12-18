@@ -1,7 +1,7 @@
 import {
   parseExternalPreviewArguments,
   splitExternalPreviewCommandLine,
-} from "../preview/external-preview-adapter-model";
+} from "../shared/external-preview-adapter-model";
 import type { ExternalPreviewFormat } from "../generated/ExternalPreviewFormat";
 import type { ExternalPreviewOutputMode } from "../generated/ExternalPreviewOutputMode";
 

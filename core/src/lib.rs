@@ -9,6 +9,7 @@ mod atomic_file;
 mod binary_preview;
 mod bookmarks;
 mod buffer;
+mod command_security;
 mod diff_preview;
 mod doc;
 mod document_assets;
@@ -16,6 +17,7 @@ mod document_source;
 mod document_types;
 mod editing;
 mod encoding;
+mod external_command;
 mod fileio;
 mod filename;
 mod folder;
@@ -23,6 +25,7 @@ mod fuzzy;
 mod git_preview;
 mod huge_search;
 mod hugebuf;
+mod launcher;
 mod link;
 mod merge;
 pub mod office_preview;
@@ -32,6 +35,7 @@ mod protocol;
 mod search;
 mod search_replace;
 mod settings;
+mod settings_policy;
 mod sevenz;
 mod sqlite_preview;
 mod undo;
@@ -48,6 +52,8 @@ pub use binary_preview::{
     MAX_BINARY_CHUNK_BYTES, MAX_BINARY_SEARCH_NEEDLE_BYTES,
 };
 pub use bookmarks::{load as load_bookmarks, save as save_bookmarks, Node as BookmarkNode};
+pub use buffer::TextSnapshot;
+pub use command_security::{ensure_non_shell_preview_executable, parse_external_preview_arguments};
 pub use diff_preview::{
     compute_text_diff, diff_byte_slices, diff_document_with_file, DiffHunk, DiffLineKind,
     DiffPreviewStatus, DiffRow, TextDiffResult, MAX_DIFF_FILE_BYTES,
@@ -60,22 +66,29 @@ pub use doc::{
     MarkdownFenceState, OpenAs, PosC, PreparedExternalMerge, ReloadPlan, ReplaceChunkResult,
     SaveOutcome, WorkspaceSearchResult,
 };
-pub use buffer::TextSnapshot;
+pub use document_assets::FileAssetReadPlan;
 pub use document_types::{
     DocFindOutcome, DocFindProgress, DocSearchAllBatch, DocSearchAllOutcome, DocSearchHit,
-    DocumentIndexProgress, DocumentSaveProgress, SaveProgressPhase,
+    DocSearchOptions, DocumentIndexProgress, DocumentSaveProgress, SaveProgressPhase,
 };
-pub use huge_search::{find_all_in_range_snapshot, find_in_snapshot, search_all_in_snapshot};
-pub use hugebuf::BackgroundIndexer;
+pub use external_command::{
+    expand_registered_template, prepare_external_command, ExternalCommandRequest,
+    PreparedExternalCommand,
+};
 pub use fileio::{is_load_cancelled, Encoding, EncodingId, Eol, LOAD_CANCELLED_ERROR};
 pub use filename::{next_available_path, validate_windows_file_name};
 pub use folder::{tree_metadata, TreeMetadata};
-pub use link::{resolve_workspace_entry_path, resolve_workspace_path_string};
 pub use git_preview::{
     read_git_branches, read_git_diff, read_git_files, read_git_history, read_git_text_diff,
     read_git_worktree_diff, read_git_worktree_files, read_git_worktree_text_diff,
     resolve_git_worktree_file, GitBranch, GitChangedFile, GitCommit, GitFileDiff, GitHistory,
 };
+pub use huge_search::{find_all_in_range_snapshot, find_in_snapshot, search_all_in_snapshot};
+pub use hugebuf::BackgroundIndexer;
+pub use launcher::{explorer_args, is_external_url, open_external_url_with};
+#[cfg(target_os = "windows")]
+pub use launcher::{prepare_browser_launch, BrowserLaunchPlan};
+pub use link::{resolve_workspace_entry_path, resolve_workspace_path_string};
 pub use office_preview::{
     office_kind_for_extension, office_kind_for_path, parse_office_document, ExcelCell,
     ExcelMergeRange, ExcelRow, ExcelSheetMeta, ExcelSheetVisibility, OfficeBlock, OfficeContent,
@@ -97,10 +110,17 @@ pub use settings::{
     AuthorizedExternalPreviewAdapter, AuthorizedRegisteredCommand, AuthorizedSettingsSnapshot,
     VIEWER_ALLOWED_SETTING_KEYS,
 };
+pub use settings_policy::{
+    resolve_validated_preview_cache_optional, validate_external_preview_adapter_against_settings,
+    validate_external_preview_cleanup_roots_against_settings,
+    validate_external_preview_request_against_settings,
+    validate_preview_cache_directory_against_settings,
+    validate_registered_command_against_settings,
+    validate_registered_command_preview_against_settings,
+};
 pub use sqlite_preview::{
     is_sqlite_preview_eligible, read_sqlite_preview, SqliteCell, SqliteObject, SqlitePreview,
 };
-pub use document_assets::FileAssetReadPlan;
 pub use workspace_ops::{
     copy_workspace_entry_no_overwrite, create_folder as create_folder_in_root,
 };

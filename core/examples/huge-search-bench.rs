@@ -3,7 +3,7 @@ use std::io::{BufWriter, Write};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use wasabipad_core::{
-    find_in_snapshot, search_all_in_snapshot, Doc, DocFindOutcome, PosC,
+    find_in_snapshot, search_all_in_snapshot, Doc, DocFindOutcome, DocSearchOptions, PosC,
 };
 
 fn main() {
@@ -52,9 +52,7 @@ fn main() {
         "TAIL_UNIQUE_NEEDLE_99999",
         PosC { line: 0, col: 0 },
         true,
-        true,
-        false,
-        false,
+        DocSearchOptions::case_sensitive(true),
         true,
         &cancel,
         &|_, _, _, _| {},
@@ -74,9 +72,7 @@ fn main() {
         "NON_EXISTENT_PATTERN_ZZZ",
         PosC { line: 0, col: 0 },
         true,
-        true,
-        false,
-        false,
+        DocSearchOptions::case_sensitive(true),
         true,
         &cancel,
         &|_, _, _, _| {},
@@ -94,11 +90,12 @@ fn main() {
     let r3 = find_in_snapshot(
         &snap,
         "MIDDLE_UNIQUE_NEEDLE_XYZ",
-        PosC { line: tail_line, col: 0 },
+        PosC {
+            line: tail_line,
+            col: 0,
+        },
         false,
-        true,
-        false,
-        false,
+        DocSearchOptions::case_sensitive(true),
         true,
         &cancel,
         &|_, _, _, _| {},
@@ -116,9 +113,7 @@ fn main() {
     let r4 = search_all_in_snapshot(
         &snap,
         "_UNIQUE_NEEDLE_",
-        true,
-        false,
-        false,
+        DocSearchOptions::case_sensitive(true),
         10_000,
         1,
         &cancel,
@@ -136,9 +131,11 @@ fn main() {
     let r5 = search_all_in_snapshot(
         &snap,
         "TAIL_UNIQUE_[A-Z]+_\\d+",
-        true,
-        true,
-        false,
+        DocSearchOptions {
+            match_case: true,
+            use_regex: true,
+            whole_word: false,
+        },
         10_000,
         2,
         &cancel,

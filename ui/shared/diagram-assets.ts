@@ -1,5 +1,5 @@
-import { readDiagramSvg, validateStandaloneSvg, writeDiagramSvg } from "../shared/diagram";
-import { imageMimeType } from "../viewer/image-formats";
+import { readDiagramSvg, validateStandaloneSvg, writeDiagramSvg } from "./diagram";
+import { imageMimeType } from "./image-formats";
 
 export function imageDataUrl(bytes: ArrayBuffer, mimeType: string): string {
   const array = new Uint8Array(bytes);

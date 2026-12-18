@@ -1,5 +1,5 @@
 import type { GitHistory, GitBranch, GitChangedFile, TextDiffResult } from "../api";
-import { GIT_PREVIEW_MIN_RATIO, GIT_PREVIEW_MAX_RATIO } from "../preview/preview-layout";
+import { GIT_PREVIEW_MIN_RATIO, GIT_PREVIEW_MAX_RATIO } from "../shared/preview-layout";
 import { createDiffResultView, createDiffViewStateStore } from "./viewer-diff";
 
 const gitDiffViewState = createDiffViewStateStore();

@@ -12,11 +12,11 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use wasabipad_core::{
     find_all_in_range_snapshot, find_in_snapshot, search_all_in_snapshot, Doc, DocFindOutcome,
-    DocFindProgress, DocInfo, DocSearchAllOutcome, EditManyItem, EditManyResult, EditResult,
-    EncodingId, Eol, ExternalCheck, ExternalMergePreview, FindCursor, FindOutcome, FindResult,
-    FolderEntry, MarkdownFenceState, OpenAs, PosC, PreviewCache, ReplaceChunkResult, SaveOutcome,
-    EVENT_DOCUMENT_INDEX_PROGRESS, EVENT_DOCUMENT_LOAD_PROGRESS, EVENT_DOCUMENT_SAVE_PROGRESS,
-    EVENT_DOC_FIND_PROGRESS, EVENT_DOC_SEARCH_ALL_BATCH,
+    DocFindProgress, DocInfo, DocSearchAllOutcome, DocSearchOptions, EditManyItem, EditManyResult,
+    EditResult, EncodingId, Eol, ExternalCheck, ExternalMergePreview, FindCursor, FindOutcome,
+    FindResult, FolderEntry, MarkdownFenceState, OpenAs, PosC, PreviewCache, ReplaceChunkResult,
+    SaveOutcome, EVENT_DOCUMENT_INDEX_PROGRESS, EVENT_DOCUMENT_LOAD_PROGRESS,
+    EVENT_DOCUMENT_SAVE_PROGRESS, EVENT_DOC_FIND_PROGRESS, EVENT_DOC_SEARCH_ALL_BATCH,
 };
 
 use crate::access::{self, resolve_authorized_source_path};
@@ -25,16 +25,19 @@ use crate::ipc_error::IpcError;
 use crate::state::{with_doc, DocState, DocumentOpenGeneration, State};
 use crate::viewer::ViewerFormat;
 
-
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+#[ts(export)]
 pub(crate) struct PreviewCacheInfo {
     directory: String,
     bytes: u64,
 }
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+#[ts(export)]
 struct DocumentLoadProgress {
     loaded: u64,
     total: u64,
@@ -88,7 +91,11 @@ pub(super) fn make_progress_reporter<'a>(
         ProgressAction::Emit(percent) => {
             if let Err(error) = app.emit(
                 EVENT_DOCUMENT_LOAD_PROGRESS,
-                DocumentLoadProgress { loaded, total, percent },
+                DocumentLoadProgress {
+                    loaded,
+                    total,
+                    percent,
+                },
             ) {
                 eprintln!("文書読み込み進捗の通知に失敗しました: {error}");
             }
@@ -119,7 +126,6 @@ pub(super) fn spawn_background_indexer(
         });
     });
 }
-
 
 pub(crate) use assets::*;
 pub(crate) use edit_search::*;
@@ -205,8 +211,16 @@ mod tests {
     #[test]
     fn search_snapshot_does_not_hold_doc_mutex() {
         let mut initial = Doc::empty();
-        let text = (0..20_000).map(|i| format!("line {i} needle\n")).collect::<String>();
-        let _ = initial.edit(PosC { line: 0, col: 0 }, PosC { line: 0, col: 0 }, PosC { line: 0, col: 0 }, &text, false);
+        let text = (0..20_000)
+            .map(|i| format!("line {i} needle\n"))
+            .collect::<String>();
+        let _ = initial.edit(
+            PosC { line: 0, col: 0 },
+            PosC { line: 0, col: 0 },
+            PosC { line: 0, col: 0 },
+            &text,
+            false,
+        );
         let doc = std::sync::Arc::new(std::sync::Mutex::new(initial));
         let snap = {
             let guard = doc.lock().unwrap();
@@ -214,7 +228,15 @@ mod tests {
         };
         let cancel = AtomicBool::new(false);
         let handle = std::thread::spawn(move || {
-            search_all_in_snapshot(&snap, "needle", true, false, false, 100, 1, &cancel, &|_| {})
+            search_all_in_snapshot(
+                &snap,
+                "needle",
+                DocSearchOptions::case_sensitive(true),
+                100,
+                1,
+                &cancel,
+                &|_| {},
+            )
         });
         // 検索中でも即座にロック取得できる
         let line_count = doc.lock().unwrap().line_count();
@@ -247,4 +269,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
-

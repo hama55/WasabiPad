@@ -6,7 +6,7 @@ import type {
   OfficeSearchOutcome,
   OfficeSearchQuery,
 } from "../api";
-import { charToU16 } from "../editor/editor-math";
+import { charToU16 } from "../shared/text-offset";
 
 export interface OfficePreviewPorts {
   readPreview: (

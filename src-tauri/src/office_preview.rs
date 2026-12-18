@@ -217,7 +217,9 @@ mod tests {
         media.insert("img1".to_string(), vec![1, 2, 3]);
         let preview = store.insert("main".to_string(), dummy_doc(media));
 
-        assert!(store.read_media("viewer-2", &preview.session_id, "img1").is_err());
+        assert!(store
+            .read_media("viewer-2", &preview.session_id, "img1")
+            .is_err());
         let q = OfficeSearchQuery {
             pattern: "test".to_string(),
             match_case: false,
@@ -230,11 +232,15 @@ mod tests {
         assert!(store.search("main", &preview.session_id, &q).is_ok());
         assert!(store.release("viewer-2", &preview.session_id).is_err());
         assert_eq!(
-            store.read_media("main", &preview.session_id, "img1").unwrap(),
+            store
+                .read_media("main", &preview.session_id, "img1")
+                .unwrap(),
             vec![1, 2, 3]
         );
         store.release("main", &preview.session_id).unwrap();
-        assert!(store.read_media("main", &preview.session_id, "img1").is_err());
+        assert!(store
+            .read_media("main", &preview.session_id, "img1")
+            .is_err());
     }
 
     // Feature: Office セッションの LRU 上限管理

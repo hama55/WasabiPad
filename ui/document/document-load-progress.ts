@@ -1,10 +1,7 @@
+import type { DocumentLoadProgress } from "../generated/DocumentLoadProgress";
 import type { DocumentSaveProgress } from "../generated/DocumentSaveProgress";
 
-export interface DocumentLoadProgress {
-  loaded: number;
-  total: number;
-  percent: number;
-}
+export type { DocumentLoadProgress };
 
 export function documentLoadProgressMessage(progress: Pick<DocumentLoadProgress, "percent">): string {
   const percent = Math.max(0, Math.min(100, Math.round(progress.percent)));

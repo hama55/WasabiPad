@@ -1,4 +1,4 @@
-import { externalPreviewOutputMode, type ExternalPreviewAdapter } from "./external-preview-adapter-model";
+import { externalPreviewOutputMode, type ExternalPreviewAdapter } from "../shared/external-preview-adapter-model";
 
 export interface ExternalPreviewSettingsUpdate {
   readonly adapters: ExternalPreviewAdapter[];

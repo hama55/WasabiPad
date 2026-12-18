@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ViewerFormat } from "../api";
 import { InlinePreview, INLINE_PREVIEW_MESSAGES } from "./inline-preview";
 import { createExternalPreviewOutputLifecycle } from "./preview-replacement";
-import { resolveAssetPath } from "../viewer/viewer-assets";
-import { LiveViewers } from "./live-viewers";
+import { resolveAssetPath } from "../shared/viewer-assets";
+import { LiveViewers } from "../editor/live-viewers";
 
 const { setInlinePreviewFocusMock } = vi.hoisted(() => ({
   setInlinePreviewFocusMock: vi.fn(async () => undefined),

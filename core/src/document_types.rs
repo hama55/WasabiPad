@@ -59,7 +59,8 @@ impl OpenAs {
     }
 
     pub(crate) fn is_archive(self) -> bool {
-        self.extension().is_some_and(crate::protocol::is_archive_extension)
+        self.extension()
+            .is_some_and(crate::protocol::is_archive_extension)
     }
 }
 
@@ -150,6 +151,29 @@ pub struct EditManyItem {
 pub struct EditManyResult {
     pub carets: Vec<PosC>,
     pub line_count: usize,
+}
+
+pub struct Entry {
+    pub name: String, // 相対パス ("sub/a.txt") またはシート名
+    pub text: String,
+    pub is_binary: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DocSearchOptions {
+    pub match_case: bool,
+    pub use_regex: bool,
+    pub whole_word: bool,
+}
+
+impl DocSearchOptions {
+    pub const fn case_sensitive(match_case: bool) -> Self {
+        Self {
+            match_case,
+            use_regex: false,
+            whole_word: false,
+        }
+    }
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -280,12 +304,16 @@ pub struct ExternalMergePreview {
 #[serde(tag = "kind", rename_all = "lowercase")]
 #[ts(export)]
 pub enum SaveOutcome {
-    Saved { modified_at: Option<u64> },
+    Saved {
+        modified_at: Option<u64>,
+    },
     SavedWithWarning {
         warning: String,
         modified_at: Option<u64>,
     },
-    Conflict { saved_to: String },
+    Conflict {
+        saved_to: String,
+    },
 }
 
 #[derive(Serialize, ts_rs::TS)]

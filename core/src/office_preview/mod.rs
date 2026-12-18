@@ -2,8 +2,8 @@ mod excel;
 mod powerpoint;
 mod search;
 mod word;
-mod zip_package;
 mod xml_util;
+mod zip_package;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -40,9 +40,15 @@ pub enum OfficeError {
 impl std::fmt::Display for OfficeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Encrypted => write!(f, "パスワードで保護されたOfficeファイルはプレビューできません"),
+            Self::Encrypted => write!(
+                f,
+                "パスワードで保護されたOfficeファイルはプレビューできません"
+            ),
             Self::TooLarge => write!(f, "Officeファイルのサイズ上限を超えています"),
-            Self::InvalidPackage => write!(f, "Officeファイルを読み取れませんでした（破損または非対応形式）"),
+            Self::InvalidPackage => write!(
+                f,
+                "Officeファイルを読み取れませんでした（破損または非対応形式）"
+            ),
             Self::InvalidPath => write!(f, "Officeファイル内のパスが不正です"),
             Self::EntryNotFound => write!(f, "Officeファイル内の必要なデータが見つかりません"),
             Self::Timeout => write!(f, "Officeファイルの解析がタイムアウトしました"),
@@ -546,8 +552,14 @@ mod tests {
         assert_eq!(office_kind_for_extension(".DOCM"), Some(OfficeKind::Word));
         assert_eq!(office_kind_for_extension("xlsx"), Some(OfficeKind::Excel));
         assert_eq!(office_kind_for_extension("xlsm"), Some(OfficeKind::Excel));
-        assert_eq!(office_kind_for_extension("pptx"), Some(OfficeKind::PowerPoint));
-        assert_eq!(office_kind_for_extension("pptm"), Some(OfficeKind::PowerPoint));
+        assert_eq!(
+            office_kind_for_extension("pptx"),
+            Some(OfficeKind::PowerPoint)
+        );
+        assert_eq!(
+            office_kind_for_extension("pptm"),
+            Some(OfficeKind::PowerPoint)
+        );
         assert_eq!(office_kind_for_extension("doc"), None);
         assert_eq!(office_kind_for_extension("xls"), None);
         assert_eq!(office_kind_for_extension("ppt"), None);

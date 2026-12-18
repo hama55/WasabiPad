@@ -1,6 +1,6 @@
 import { DiagramDocument, diagramElementSvg, diagramTextLines, editableCallout, diagramContentBounds, fitDiagramCanvas, readDiagramSvg, type Diagram, type DiagramBounds, type DiagramElement, type DiagramKind, validateStandaloneSvg } from "../shared/diagram";
-import { imageDataUrl } from "./diagram-assets";
-import { imageMimeType, IMAGE_MIME_TYPES } from "../viewer/image-formats";
+import { imageDataUrl } from "../shared/diagram-assets";
+import { imageMimeType, IMAGE_MIME_TYPES } from "../shared/image-formats";
 import { openModal } from "../shared/modal";
 import { confirmMessage } from "../shared/prompt";
 import { iconButton } from "../shared/icon-button";

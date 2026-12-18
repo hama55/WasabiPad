@@ -3,9 +3,9 @@
 // 未編集チャンクの生バイト SIMD 走査・マルチスレッド並列走査・即時キャンセルを行う。
 use crate::buffer::{Pos, TextSnapshot};
 use crate::document_types::{
-    DocFindOutcome, DocSearchAllBatch, DocSearchAllOutcome, DocSearchHit, PosC,
+    DocFindOutcome, DocSearchAllBatch, DocSearchAllOutcome, DocSearchHit, DocSearchOptions, PosC,
 };
-use crate::fileio::{sanitize_binary_text, Encoding};
+use crate::encoding::{sanitize_binary_text, Encoding};
 use crate::hugebuf::{
     decode_bytes, find_utf16le_newlines, lock_unpoison, read_exact_at_or_eof,
     wait_timeout_unpoison, ChunkEntry, HugeSearchSnapshot, IndexStatus,
@@ -72,14 +72,13 @@ use chunk_scan::*;
 use multiline::*;
 use pattern::*;
 
+#[allow(clippy::too_many_arguments)]
 pub fn find_in_snapshot(
     snapshot: &TextSnapshot,
     pat: &str,
     from: PosC,
     forward: bool,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     wrap_around: bool,
     cancel: &AtomicBool,
     on_progress: &(dyn Fn(u64, u64, usize, usize) + Sync),
@@ -91,19 +90,28 @@ pub fn find_in_snapshot(
         return Ok(DocFindOutcome::Cancelled);
     }
     if pat.contains('\n') {
-        if use_regex || whole_word {
+        if options.use_regex || options.whole_word {
             // 既存仕様互換: 改行含む正規表現/単語単位は構文検証のみ行い NotFound
-            build_matcher(pat, match_case, use_regex, whole_word)?;
+            build_matcher(pat, options)?;
             return Ok(DocFindOutcome::NotFound);
         }
-        return find_multiline_in_snapshot(snapshot, pat, from, forward, match_case, wrap_around, cancel, on_progress);
+        return find_multiline_in_snapshot(
+            snapshot,
+            pat,
+            from,
+            forward,
+            options.match_case,
+            wrap_around,
+            cancel,
+            on_progress,
+        );
     }
 
     let enc = match snapshot {
         TextSnapshot::Small(_) => None,
         TextSnapshot::Huge(h) => Some(h.enc),
     };
-    let compiled = SinglePattern::compile(pat, match_case, use_regex, whole_word, enc)?;
+    let compiled = SinglePattern::compile(pat, options, enc)?;
 
     match snapshot {
         TextSnapshot::Small(lines) => Ok(find_single_in_small(
@@ -126,13 +134,10 @@ pub fn find_in_snapshot(
     }
 }
 
-
 pub fn search_all_in_snapshot(
     snapshot: &TextSnapshot,
     pat: &str,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     max_matches: usize,
     search_id: u32,
     cancel: &AtomicBool,
@@ -168,8 +173,8 @@ pub fn search_all_in_snapshot(
     }
 
     if pat.contains('\n') {
-        if use_regex || whole_word {
-            let err = build_matcher(pat, match_case, use_regex, whole_word).err();
+        if options.use_regex || options.whole_word {
+            let err = build_matcher(pat, options).err();
             return DocSearchAllOutcome {
                 search_id,
                 hits: Vec::new(),
@@ -184,7 +189,7 @@ pub fn search_all_in_snapshot(
         return search_all_multiline_in_snapshot(
             snapshot,
             pat,
-            match_case,
+            options.match_case,
             max_matches,
             search_id,
             total_bytes,
@@ -197,7 +202,7 @@ pub fn search_all_in_snapshot(
         TextSnapshot::Small(_) => None,
         TextSnapshot::Huge(h) => Some(h.enc),
     };
-    let compiled = match SinglePattern::compile(pat, match_case, use_regex, whole_word, enc) {
+    let compiled = match SinglePattern::compile(pat, options, enc) {
         Ok(p) => p,
         Err(err) => {
             return DocSearchAllOutcome {
@@ -235,15 +240,12 @@ pub fn search_all_in_snapshot(
     }
 }
 
-
 pub fn find_all_in_range_snapshot(
     snapshot: &TextSnapshot,
     pat: &str,
     first_line: usize,
     last_line: usize,
-    match_case: bool,
-    use_regex: bool,
-    whole_word: bool,
+    options: DocSearchOptions,
     max_matches: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<(PosC, PosC)>, String> {
@@ -251,8 +253,8 @@ pub fn find_all_in_range_snapshot(
         return Ok(Vec::new());
     }
     if pat.contains('\n') {
-        if use_regex || whole_word {
-            build_matcher(pat, match_case, use_regex, whole_word)?;
+        if options.use_regex || options.whole_word {
+            build_matcher(pat, options)?;
             return Ok(Vec::new());
         }
         let segs: Vec<&str> = pat.split('\n').collect();
@@ -264,7 +266,9 @@ pub fn find_all_in_range_snapshot(
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    if let Some(h) = multiline_match_at_small(lines, &segs, l, match_case, false) {
+                    if let Some(h) =
+                        multiline_match_at_small(lines, &segs, l, options.match_case, false)
+                    {
                         out.push((h.start, h.end));
                         if max_matches > 0 && out.len() >= max_matches {
                             break;
@@ -285,7 +289,7 @@ pub fn find_all_in_range_snapshot(
                         &mut view,
                         &segs,
                         l,
-                        match_case,
+                        options.match_case,
                         false,
                         cancel,
                     ) {
@@ -304,7 +308,7 @@ pub fn find_all_in_range_snapshot(
         TextSnapshot::Small(_) => None,
         TextSnapshot::Huge(h) => Some(h.enc),
     };
-    let compiled = SinglePattern::compile(pat, match_case, use_regex, whole_word, enc)?;
+    let compiled = SinglePattern::compile(pat, options, enc)?;
     let mut raw_hits = Vec::new();
     match snapshot {
         TextSnapshot::Small(lines) => {
@@ -370,7 +374,6 @@ pub fn find_all_in_range_snapshot(
 
 #[allow(dead_code)]
 fn _assert_pos_used(_: Pos) {}
-
 
 #[cfg(test)]
 mod tests;

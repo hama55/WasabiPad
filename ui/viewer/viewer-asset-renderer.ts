@@ -8,11 +8,11 @@ import {
   releaseHtmlPreview,
   releasePdfPreview,
 } from "../api";
-import { composeDiagramPreview } from "../editor/diagram-assets";
-import { createDiagramAssetReader, isDiagramSvgPath } from "../editor/diagram-asset-reader";
+import { composeDiagramPreview } from "../shared/diagram-assets";
+import { createDiagramAssetReader, isDiagramSvgPath } from "../shared/diagram-asset-reader";
 import { convertFileSrc } from "../platform";
 import { basename } from "../shared/path";
-import { imageExtensionOf, imageMimeType } from "./image-formats";
+import { imageExtensionOf, imageMimeType } from "../shared/image-formats";
 import type { ViewerAssetTracker } from "./viewer-asset-tracker";
 import type { ViewerRenderState, ViewerSessionManager } from "./viewer-controller";
 import {
@@ -305,19 +305,38 @@ export function createViewerAssetRenderer(deps: ViewerAssetRendererDeps) {
     }
   }
 
+  async function renderAssetPreview(
+    name: string,
+    mimeType: string,
+    createTarget: () => AssetPreviewTarget,
+    sourceText: string | (() => Promise<string>) | undefined,
+    cacheBustFile: boolean,
+    state: ViewerRenderState,
+    nextImageZoom: number,
+    prepareLocalUrl?: (sourcePath: string, generation: number) => Promise<{ url: string; release: () => void } | null>,
+  ): Promise<boolean> {
+    const generation = deps.beginRender();
+    try {
+      return await renderAssetPreviewBody(
+        generation,
+        name,
+        mimeType,
+        createTarget,
+        sourceText,
+        cacheBustFile,
+        state,
+        nextImageZoom,
+        prepareLocalUrl,
+      );
+    } finally {
+      deps.finishRender(generation);
+    }
+  }
+
   async function renderImage(
     text: string,
     state: ViewerRenderState,
     nextImageZoom: number,
-    renderAssetPreview: (
-      name: string,
-      mimeType: string,
-      createTarget: () => AssetPreviewTarget,
-      sourceText?: string | (() => Promise<string>),
-      cacheBustFile?: boolean,
-      state?: ViewerRenderState,
-      nextImageZoom?: number,
-    ) => Promise<boolean>,
   ): Promise<boolean> {
     const source = state.archiveEntry ?? state.sourcePath ?? "image";
     const name = basename(source);
@@ -365,16 +384,6 @@ export function createViewerAssetRenderer(deps: ViewerAssetRendererDeps) {
 
   async function renderPdf(
     state: ViewerRenderState,
-    renderAssetPreview: (
-      name: string,
-      mimeType: string,
-      createTarget: () => AssetPreviewTarget,
-      sourceText?: string | (() => Promise<string>),
-      cacheBustFile?: boolean,
-      state?: ViewerRenderState,
-      nextImageZoom?: number,
-      prepareLocalUrl?: (sourcePath: string, generation: number) => Promise<{ url: string; release: () => void } | null>,
-    ) => Promise<boolean>,
   ): Promise<boolean> {
     const name = basename(state.archiveEntry ?? state.sourcePath ?? "document.pdf");
     return renderAssetPreview(name, "application/pdf", () => {

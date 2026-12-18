@@ -1,5 +1,5 @@
 import type { EditManyItem, Pos } from "../api";
-import { comparePos as compare } from "../shared/pos";
+import { comparePos as compare } from "./pos";
 
 export interface TrackedRange {
   start: Pos;

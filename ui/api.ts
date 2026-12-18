@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { DocumentLoadProgress } from "./document/document-load-progress";
+import type { DocumentLoadProgress } from "./generated/DocumentLoadProgress";
+import type { PreviewCacheInfo } from "./generated/PreviewCacheInfo";
 import { IPC_COMMANDS } from "./generated/IpcCommands";
 import type { EditManyItem } from "./generated/EditManyItem";
 import type { EditManyResult } from "./generated/EditManyResult";
@@ -181,12 +182,7 @@ export type ReadEncoding = (typeof READ_ENCODINGS)[number];
 
 export { EVENT_NAMES } from "./generated/Protocol";
 
-export type { DocumentLoadProgress } from "./document/document-load-progress";
-
-export interface PreviewCacheInfo {
-  directory: string;
-  bytes: number;
-}
+export type { DocumentLoadProgress, PreviewCacheInfo };
 
 export const openPath = (path: string, openAs?: OpenAs) =>
   invoke<DocInfo>(IPC_COMMANDS.openPath, { path, openAs });

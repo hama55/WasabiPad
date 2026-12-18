@@ -1,7 +1,7 @@
-import { EXTERNAL_SOURCE_NAVIGATION_RESULT, isExternalSourceNavigationRequest, type ExternalSourceNavigationRequest } from "../preview/external-source-navigation";
+import { EXTERNAL_SOURCE_NAVIGATION_RESULT, isExternalSourceNavigationRequest, type ExternalSourceNavigationRequest } from "../shared/external-source-navigation";
 import { convertFileSrc } from "../platform";
 import { EXTERNAL_PREFERENCE_READY, isExternalPreferenceRequest, isExternalPreferenceResult,
-  type ExternalPreferenceRequest } from "../preview/external-preview-preferences";
+  type ExternalPreferenceRequest } from "../shared/external-preview-preferences";
 
 export type ExternalOutputFormat = "html" | "svg";
 export const MEMORY_EXTERNAL_OUTPUT_PREFIX = "wasabi-mem://";

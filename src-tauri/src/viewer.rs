@@ -123,7 +123,9 @@ pub(crate) struct CommandOutputWindowEntry {
 }
 
 #[derive(Default)]
-pub(crate) struct CommandOutputViewerRegistry(pub(crate) Mutex<HashMap<String, CommandOutputWindowEntry>>);
+pub(crate) struct CommandOutputViewerRegistry(
+    pub(crate) Mutex<HashMap<String, CommandOutputWindowEntry>>,
+);
 
 impl CommandOutputViewerRegistry {
     pub(crate) fn take_for_owner(&self, owner_label: &str) -> Option<CommandOutputWindowEntry> {
@@ -198,12 +200,11 @@ pub(crate) fn install_find_shortcut_guard<R: tauri::Runtime>(
                     && unsafe { GetKeyState(VK_MENU as i32) } >= 0
                     && unsafe { GetKeyState(VK_SHIFT as i32) } >= 0
                 {
-                    unsafe { args.SetHandled(true)?; }
-                    let _ = app_handle.emit_to(
-                        &target_label,
-                        wasabipad_core::EVENT_VIEWER_FIND,
-                        (),
-                    );
+                    unsafe {
+                        args.SetHandled(true)?;
+                    }
+                    let _ =
+                        app_handle.emit_to(&target_label, wasabipad_core::EVENT_VIEWER_FIND, ());
                 }
                 Ok(())
             }));
@@ -330,23 +331,22 @@ pub(crate) fn open_command_output_viewer(
         },
     );
 
-    let window =
-        match WebviewWindowBuilder::new(app, &label, WebviewUrl::App("viewer.html".into()))
-            .title(title)
-            .decorations(false)
-            .inner_size(960.0, 700.0)
-            .visible(false)
-            .build()
-        {
-            Ok(window) => window,
-            Err(error) => {
-                app.state::<ViewerStore>().remove_for_owner(&label);
-                let _ = app
-                    .state::<CommandOutputViewerRegistry>()
-                    .take_for_owner(&label);
-                return Err(error.into());
-            }
-        };
+    let window = match WebviewWindowBuilder::new(app, &label, WebviewUrl::App("viewer.html".into()))
+        .title(title)
+        .decorations(false)
+        .inner_size(960.0, 700.0)
+        .visible(false)
+        .build()
+    {
+        Ok(window) => window,
+        Err(error) => {
+            app.state::<ViewerStore>().remove_for_owner(&label);
+            let _ = app
+                .state::<CommandOutputViewerRegistry>()
+                .take_for_owner(&label);
+            return Err(error.into());
+        }
+    };
     install_find_shortcut_guard(&window, Arc::new(std::sync::atomic::AtomicBool::new(true)));
     Ok(label)
 }

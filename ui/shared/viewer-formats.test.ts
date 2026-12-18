@@ -19,7 +19,7 @@ import {
   viewerFormatForPath,
   viewerFormatSpec,
 } from "./viewer-formats";
-import { MENU_ICON } from "../shared/menu-icons";
+import { MENU_ICON } from "./menu-icons";
 
 describe("Feature: viewer formats", () => {
   // Given: Git対象と通常ファイルとアーカイブ内項目

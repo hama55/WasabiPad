@@ -60,7 +60,7 @@ pub(crate) fn is_known_shell_or_interpreter_name(name_lower: &str) -> bool {
     is_known_shell_name(name_lower) || DISALLOWED_INTERPRETER_EXECUTABLES.contains(&name_lower)
 }
 
-pub(crate) fn ensure_non_shell_preview_executable(executable: &str) -> Result<(), String> {
+pub fn ensure_non_shell_preview_executable(executable: &str) -> Result<(), String> {
     let trimmed = executable.trim();
     if trimmed.is_empty() {
         return Err("実行ファイルが指定されていません".to_string());
@@ -159,7 +159,7 @@ pub(crate) fn split_quoted_tokens(input: &str, mode: QuoteMode) -> Result<Vec<St
     Ok(tokens)
 }
 
-pub(crate) fn parse_external_preview_arguments(value: &str) -> Result<Vec<String>, String> {
+pub fn parse_external_preview_arguments(value: &str) -> Result<Vec<String>, String> {
     split_quoted_tokens(value, QuoteMode::SingleAndBackslashDouble)
         .map_err(|_| "外部プレビュー引数の引用符が閉じていません".to_string())
 }

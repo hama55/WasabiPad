@@ -62,7 +62,9 @@ pub(crate) const MAX_EXCEL_COLS: usize = 16_384;
 
 fn resolve_row_index(raw: Option<String>, fallback: usize) -> Result<usize, OfficeError> {
     if let Some(val) = raw {
-        let n = val.parse::<usize>().map_err(|_| OfficeError::InvalidPackage)?;
+        let n = val
+            .parse::<usize>()
+            .map_err(|_| OfficeError::InvalidPackage)?;
         if n == 0 || n > MAX_EXCEL_ROWS {
             return Err(OfficeError::InvalidPackage);
         }
@@ -181,11 +183,13 @@ impl ExcelParsedState {
                     let name = local_name(qname.as_ref());
                     match name {
                         b"row" => {
-                            let r = resolve_row_index(attr_value(e, &reader, b"r"), current_row_idx)?;
+                            let r =
+                                resolve_row_index(attr_value(e, &reader, b"r"), current_row_idx)?;
                             current_row_idx = r.saturating_add(1);
                         }
                         b"c" if in_row => {
-                            let col = resolve_col_index(attr_value(e, &reader, b"r"), next_col_idx)?;
+                            let col =
+                                resolve_col_index(attr_value(e, &reader, b"r"), next_col_idx)?;
                             next_col_idx = col.saturating_add(1);
                         }
                         _ => {}
@@ -286,17 +290,17 @@ impl ExcelParsedState {
                 col_widths: Vec::new(),
                 rows: Vec::new(),
                 merges: Vec::new(),
-                warnings: vec!["このシートはグラフシート等のため表データを表示できません".to_string()],
+                warnings: vec![
+                    "このシートはグラフシート等のため表データを表示できません".to_string()
+                ],
                 truncated: false,
             });
         };
         let deadline = ParseDeadline::start();
         let mut budget = self.pkg.decompressed_total();
-        let raw = self.pkg.read_entry_with_budget(
-            sheet_path,
-            MAX_OFFICE_SHEET_XML_BYTES,
-            &mut budget,
-        )?;
+        let raw =
+            self.pkg
+                .read_entry_with_budget(sheet_path, MAX_OFFICE_SHEET_XML_BYTES, &mut budget)?;
         parse_worksheet_chunk(
             &raw,
             sheet_index,
@@ -397,9 +401,8 @@ fn parse_workbook_meta(
                         date1904 = val == "1" || val.eq_ignore_ascii_case("true");
                     }
                 } else if name == b"sheet" {
-                    let sheet_name = attr_value(e, &reader, b"name").unwrap_or_else(|| {
-                        format!("Sheet{}", sheets.len() + 1)
-                    });
+                    let sheet_name = attr_value(e, &reader, b"name")
+                        .unwrap_or_else(|| format!("Sheet{}", sheets.len() + 1));
                     let visibility = match attr_value(e, &reader, b"state").as_deref() {
                         Some("hidden") => ExcelSheetVisibility::Hidden,
                         Some("veryHidden") => ExcelSheetVisibility::VeryHidden,
@@ -759,12 +762,16 @@ fn parse_worksheet_chunk(
                     b"col" => {
                         if col_width_ranges.len() < MAX_COL_WIDTH_RANGES {
                             if let (Some(min_1), Some(max_1)) = (
-                                attr_value(e, &reader, b"min").and_then(|v| v.parse::<usize>().ok()),
-                                attr_value(e, &reader, b"max").and_then(|v| v.parse::<usize>().ok()),
+                                attr_value(e, &reader, b"min")
+                                    .and_then(|v| v.parse::<usize>().ok()),
+                                attr_value(e, &reader, b"max")
+                                    .and_then(|v| v.parse::<usize>().ok()),
                             ) {
                                 if min_1 >= 1 && max_1 >= min_1 {
-                                    let hidden = attr_value(e, &reader, b"hidden")
-                                        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                                    let hidden =
+                                        attr_value(e, &reader, b"hidden").is_some_and(|v| {
+                                            v == "1" || v.eq_ignore_ascii_case("true")
+                                        });
                                     let raw_w = attr_value(e, &reader, b"width")
                                         .and_then(|v| v.parse::<f64>().ok());
                                     let width_px = if hidden && raw_w.is_none_or(|w| w <= 0.0) {
@@ -782,7 +789,9 @@ fn parse_worksheet_chunk(
                         }
                     }
                     b"mergeCell" => {
-                        if let Some(range) = attr_value(e, &reader, b"ref").and_then(|r| parse_merge_range(&r)) {
+                        if let Some(range) =
+                            attr_value(e, &reader, b"ref").and_then(|r| parse_merge_range(&r))
+                        {
                             total_rows = total_rows.max(range.end_row.saturating_add(1));
                             total_cols = total_cols.max(range.end_col.saturating_add(1));
                             merges.push(range);
@@ -881,7 +890,10 @@ fn parse_worksheet_chunk(
 
     let mut warnings = Vec::new();
     if has_drawing {
-        warnings.push("このシートには図形またはグラフが含まれています（標準プレビューでは表データのみ表示）".to_string());
+        warnings.push(
+            "このシートには図形またはグラフが含まれています（標準プレビューでは表データのみ表示）"
+                .to_string(),
+        );
     }
     let truncated = row_end < total_rows || col_end < total_cols;
 
@@ -987,7 +999,9 @@ fn format_numeric_cell(
     let custom_code = styles.custom_num_fmts.get(&num_fmt_id).map(String::as_str);
 
     if is_date_format(num_fmt_id, custom_code) {
-        if let Some(formatted) = format_excel_serial_date(num, date1904, has_time_format(num_fmt_id, custom_code)) {
+        if let Some(formatted) =
+            format_excel_serial_date(num, date1904, has_time_format(num_fmt_id, custom_code))
+        {
             return formatted;
         }
     }
@@ -1009,7 +1023,9 @@ fn is_date_format(id: u32, custom: Option<&str>) -> bool {
     if matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58) {
         return true;
     }
-    let Some(code) = custom else { return false; };
+    let Some(code) = custom else {
+        return false;
+    };
     let cleaned = strip_format_literals(code).to_ascii_lowercase();
     cleaned.contains("yy") || cleaned.contains("mm") || cleaned.contains("dd")
 }
@@ -1018,7 +1034,9 @@ fn has_time_format(id: u32, custom: Option<&str>) -> bool {
     if matches!(id, 18..=22 | 45..=47) {
         return true;
     }
-    let Some(code) = custom else { return false; };
+    let Some(code) = custom else {
+        return false;
+    };
     let cleaned = strip_format_literals(code).to_ascii_lowercase();
     cleaned.contains('h') || cleaned.contains('s')
 }
@@ -1087,7 +1105,9 @@ fn format_excel_serial_date(serial: f64, date1904: bool, include_time: bool) -> 
         let h = (total_secs / 3600) % 24;
         let m = (total_secs % 3600) / 60;
         let s = total_secs % 60;
-        Some(format!("{year:04}-{month:02}-{day:02} {h:02}:{m:02}:{s:02}"))
+        Some(format!(
+            "{year:04}-{month:02}-{day:02} {h:02}:{m:02}:{s:02}"
+        ))
     } else {
         Some(format!("{year:04}-{month:02}-{day:02}"))
     }
@@ -1175,13 +1195,15 @@ mod tests {
     <sheet name="売上" sheetId="1" r:id="rSheet1"/>
     <sheet name="内部計算" sheetId="2" state="hidden" r:id="rSheet2"/>
   </sheets>
-</workbook>"#.as_bytes();
+</workbook>"#
+            .as_bytes();
         let shared_strings = r#"<?xml version="1.0" encoding="UTF-8"?>
 <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh></si>
   <si><t>1行目
 2行目</t></si>
-</sst>"#.as_bytes();
+</sst>"#
+            .as_bytes();
         let styles = br#"<?xml version="1.0" encoding="UTF-8"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <fonts><font/><font><b/></font></fonts>
@@ -1211,7 +1233,8 @@ mod tests {
         let sheet2 = r#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>非表示シート値</t></is></c></row></sheetData>
-</worksheet>"#.as_bytes();
+</worksheet>"#
+            .as_bytes();
 
         let zip = build_stored_zip(&[
             ("_rels/.rels", root_rels),

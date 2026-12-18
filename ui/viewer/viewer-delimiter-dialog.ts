@@ -4,7 +4,7 @@ import {
   csvDelimiterOptions,
   delimiterPresetFor,
   encodeCsvDelimiters,
-} from "./viewer-delimiter";
+} from "../shared/viewer-delimiter";
 
 export interface ViewerDelimiterDialogOptions {
   value: string;

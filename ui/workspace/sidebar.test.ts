@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Sidebar, type SidebarPorts } from "./sidebar";
 import { reopenFolderPreservingTree } from "./path-opener";
 import { resetUserSettings, setSetting } from "../settings/settings";
-import { DEFAULT_SEARCH_OPTIONS } from "./workspace-search-options";
+import { DEFAULT_SEARCH_OPTIONS } from "../shared/workspace-search-options";
 import type { FolderEntry, WorkspaceSearchResult } from "../api";
 
 interface MountOptions {

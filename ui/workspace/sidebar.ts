@@ -18,7 +18,7 @@ import {
 } from "../shared/path";
 import { pathSegments, type BreadcrumbSegment } from "../shared/addressbar";
 import type { FileTreeDropRequest, FileTreeDropResult } from "./file-tree-drop";
-import { clampSearchOptions } from "./workspace-search-options";
+import { clampSearchOptions } from "../shared/workspace-search-options";
 import {
   DEFAULT_TREE_SORT,
   nextTreeSort,
@@ -26,7 +26,7 @@ import {
   sortTreeRows,
   type TreeSortColumn,
   type TreeSortState,
-} from "./tree-sort";
+} from "../shared/tree-sort";
 import { SidebarDragDropController } from "./sidebar-drag-drop";
 import { SidebarMetadataController } from "./sidebar-metadata-controller";
 import {
@@ -48,13 +48,8 @@ export type SidebarFileCommand = "copy" | "cut" | "paste" | "rename" | "delete" 
 // 展開後に挿入される内部フォルダ行は "archiveDir"、葉は "archiveEntry"
 // (相対パスは "アーカイブのrelPath::エントリ名")。
 
-export interface SidebarViewState {
-  kind: "folder" | "archive" | null;
-  expandedRelPaths: string[];
-  search: WorkspaceSearchViewState | null;
-  fileTreeWidth?: number;
-  fileTreeSort?: TreeSortState;
-}
+import type { SidebarViewState } from "../shared/workspace-view-state";
+export type { SidebarViewState };
 
 // サイドバーが外界へ出す依頼。IPC も文書状態もここより先は知らない。
 // 検索の依頼 (onSearch / onCancel / onOpen / onOptionsChange) は

@@ -6,9 +6,9 @@ import {
   type DocumentControllerServices,
   type DocumentView,
 } from "./document-controller";
-import { fileNameOf } from "../workspace/memo-name";
+import { fileNameOf } from "../shared/memo-name";
 import { formatTitleBar } from "../shared/format";
-import { isPasswordCancelled, withArchivePassword } from "../workspace/archive-password";
+import { isPasswordCancelled, withArchivePassword } from "../shared/archive-password";
 import { confirmSaveDiscard, promptFields } from "../shared/prompt";
 import * as saveFormat from "./save-format";
 import { showError } from "../shared/dialogs";

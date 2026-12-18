@@ -711,7 +711,10 @@ mod tests {
         assert!(!std::fs::read_dir(&root)
             .unwrap()
             .flatten()
-            .any(|entry| entry.file_name().to_string_lossy().starts_with(WORKSPACE_PREFIX)));
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(WORKSPACE_PREFIX)));
         assert!(
             is_header_encrypted(&archive).unwrap(),
             "保存後もヘッダ暗号化のまま"

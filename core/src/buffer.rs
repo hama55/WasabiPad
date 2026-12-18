@@ -23,9 +23,18 @@ pub struct TextBuffer {
     image_tag_lines: BTreeSet<usize>,
 }
 
+impl Default for TextBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TextBuffer {
     pub fn new() -> Self {
-        TextBuffer { store: Store::Small(Arc::new(vec![String::new()])), image_tag_lines: BTreeSet::new() }
+        TextBuffer {
+            store: Store::Small(Arc::new(vec![String::new()])),
+            image_tag_lines: BTreeSet::new(),
+        }
     }
 
     pub fn from_text(text: &str) -> Self {
@@ -36,16 +45,28 @@ impl TextBuffer {
         if lines.is_empty() {
             lines.push(String::new());
         }
-        let image_tag_lines = lines.iter().enumerate().filter_map(|(i, line)| Self::has_image_tag(line).then_some(i)).collect();
-        TextBuffer { store: Store::Small(Arc::new(lines)), image_tag_lines }
+        let image_tag_lines = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| Self::has_image_tag(line).then_some(i))
+            .collect();
+        TextBuffer {
+            store: Store::Small(Arc::new(lines)),
+            image_tag_lines,
+        }
     }
 
     pub fn from_huge(h: HugeBuf) -> Self {
-        TextBuffer { store: Store::Huge(Box::new(h)), image_tag_lines: BTreeSet::new() }
+        TextBuffer {
+            store: Store::Huge(Box::new(h)),
+            image_tag_lines: BTreeSet::new(),
+        }
     }
 
     pub(crate) fn has_image_tag(text: &str) -> bool {
-        text.as_bytes().windows(4).any(|part| part.eq_ignore_ascii_case(b"<img"))
+        text.as_bytes()
+            .windows(4)
+            .any(|part| part.eq_ignore_ascii_case(b"<img"))
     }
 
     pub(crate) fn preceding_image_tag_line(&self, line: usize) -> Option<usize> {
@@ -78,13 +99,23 @@ impl TextBuffer {
         if self.is_huge() {
             return;
         }
-        self.image_tag_lines = self.image_tag_lines.iter().filter_map(|&line| {
-            if line < first { Some(line) }
-            else if line > old_last { Some(line - old_last + new_last) }
-            else { None }
-        }).collect();
+        self.image_tag_lines = self
+            .image_tag_lines
+            .iter()
+            .filter_map(|&line| {
+                if line < first {
+                    Some(line)
+                } else if line > old_last {
+                    Some(line - old_last + new_last)
+                } else {
+                    None
+                }
+            })
+            .collect();
         for line in first..=new_last {
-            if Self::has_image_tag(&self.line(line)) { self.image_tag_lines.insert(line); }
+            if Self::has_image_tag(&self.line(line)) {
+                self.image_tag_lines.insert(line);
+            }
         }
     }
 
@@ -205,7 +236,10 @@ impl TextBuffer {
                 let lines = Arc::make_mut(lines);
                 if !text.contains('\n') {
                     lines[pos.line].insert_str(pos.col, text);
-                    return Pos { line: pos.line, col: pos.col + text.len() };
+                    return Pos {
+                        line: pos.line,
+                        col: pos.col + text.len(),
+                    };
                 }
                 let tail = lines[pos.line].split_off(pos.col);
                 let mut it = text.split('\n');
@@ -216,7 +250,10 @@ impl TextBuffer {
                     cur += 1;
                     lines.insert(cur, seg.to_string());
                 }
-                let end = Pos { line: cur, col: lines[cur].len() };
+                let end = Pos {
+                    line: cur,
+                    col: lines[cur].len(),
+                };
                 lines[cur].push_str(&tail);
                 end
             }
@@ -279,7 +316,10 @@ impl TextBuffer {
     // pos に text を挿入した場合の終端位置 (undo 用、変更なし)
     pub fn end_of_insert(pos: Pos, text: &str) -> Pos {
         match text.rfind('\n') {
-            None => Pos { line: pos.line, col: pos.col + text.len() },
+            None => Pos {
+                line: pos.line,
+                col: pos.col + text.len(),
+            },
             Some(i) => Pos {
                 line: pos.line + text.matches('\n').count(),
                 col: text.len() - i - 1,

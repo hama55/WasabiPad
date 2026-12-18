@@ -1,4 +1,4 @@
-import { isFindShortcut } from "../editor/commands";
+import { isFindShortcut } from "../shared/commands";
 
 function staticHtmlCsp(baseUrl: string | null): string {
   return [

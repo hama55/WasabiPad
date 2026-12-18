@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { INLINE_PREVIEW_MESSAGES } from "../preview/inline-preview-protocol";
+import { INLINE_PREVIEW_MESSAGES } from "../shared/inline-preview-protocol";
 import {
   applyMarkdownHeadingUnderlinesMessage,
   handleMarkdownLinkClick,

@@ -1,6 +1,6 @@
 import type { ViewerSelection } from "../api";
 import Papa from "papaparse";
-import { csvDelimiterOptions, DEFAULT_CSV_DELIMITER } from "./viewer-delimiter";
+import { csvDelimiterOptions, DEFAULT_CSV_DELIMITER } from "../shared/viewer-delimiter";
 
 export const CSV_MIN_COLUMN_WIDTH = 12;
 export const CSV_LINE_NUMBER_WIDTH = 64;

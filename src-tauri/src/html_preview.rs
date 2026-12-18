@@ -31,8 +31,12 @@ impl HtmlPreviews {
             .and_then(|path| Path::new(path).parent())
             .filter(|path| path.is_absolute())
             .and_then(|path| path.canonicalize().ok());
-        self.0
-            .insert(id, owner_label, Preview { html, root }, "Invalid HTML preview id")
+        self.0.insert(
+            id,
+            owner_label,
+            Preview { html, root },
+            "Invalid HTML preview id",
+        )
     }
 
     pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), IpcError> {
@@ -203,8 +207,12 @@ mod tests {
         let previews = HtmlPreviews::default();
         let id1 = "725b41d8-d3a4-40af-979c-e9feb50e9ee1";
         let id2 = "725b41d8-d3a4-40af-979c-e9feb50e9ee2";
-        previews.register(id1.into(), "<p>1</p>".into(), None, "viewer-1".into()).unwrap();
-        previews.register(id2.into(), "<p>2</p>".into(), None, "viewer-2".into()).unwrap();
+        previews
+            .register(id1.into(), "<p>1</p>".into(), None, "viewer-1".into())
+            .unwrap();
+        previews
+            .register(id2.into(), "<p>2</p>".into(), None, "viewer-2".into())
+            .unwrap();
         let req = |id: &str| {
             Request::builder()
                 .uri(format!("/{id}/__wasabipad_document__.html"))
@@ -272,7 +280,10 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
-        assert!(main_csp.contains(&expected_frame_src), "csp was: {main_csp}");
+        assert!(
+            main_csp.contains(&expected_frame_src),
+            "csp was: {main_csp}"
+        );
         assert!(!main_csp.contains("frame-src 'none'"));
         assert!(main_csp.contains("connect-src 'none'"));
 

@@ -1,4 +1,4 @@
-import { DEFAULT_FONT_FAMILY } from "../editor/editor-config";
+import { DEFAULT_FONT_FAMILY } from "../shared/editor-config";
 
 export const MIN_FONT_SIZE = 8;
 export const MAX_FONT_SIZE = 72;

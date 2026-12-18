@@ -289,7 +289,9 @@ fn execute_command_in_memory(
     max_output_bytes: usize,
 ) -> Result<Arc<Vec<u8>>, CapturedFailure> {
     if cancelled.load(Ordering::Acquire) {
-        return Err(CapturedFailure::message_only("External preview cancelled".to_owned()));
+        return Err(CapturedFailure::message_only(
+            "External preview cancelled".to_owned(),
+        ));
     }
     validate_executable(executable).map_err(CapturedFailure::message_only)?;
 
@@ -307,21 +309,21 @@ fn execute_command_in_memory(
     }
 
     if cancelled.load(Ordering::Acquire) {
-        return Err(CapturedFailure::message_only("External preview cancelled".to_owned()));
+        return Err(CapturedFailure::message_only(
+            "External preview cancelled".to_owned(),
+        ));
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| CapturedFailure::message_only(format!("Could not start external preview: {error}")))?;
+    let mut child = command.spawn().map_err(|error| {
+        CapturedFailure::message_only(format!("Could not start external preview: {error}"))
+    })?;
     let _pid_guard = ChildPidGuard::new(runtime, child.id());
 
-    let stdout_pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| CapturedFailure::message_only("Could not capture external preview stdout pipe".to_owned()))?;
-    let stderr_pipe = child
-        .stderr
-        .take()
-        .ok_or_else(|| CapturedFailure::message_only("Could not capture external preview stderr pipe".to_owned()))?;
+    let stdout_pipe = child.stdout.take().ok_or_else(|| {
+        CapturedFailure::message_only("Could not capture external preview stdout pipe".to_owned())
+    })?;
+    let stderr_pipe = child.stderr.take().ok_or_else(|| {
+        CapturedFailure::message_only("Could not capture external preview stderr pipe".to_owned())
+    })?;
 
     let stdout_exceeded = Arc::new(AtomicBool::new(false));
     let stdout_exceeded_reader = stdout_exceeded.clone();
@@ -387,13 +389,15 @@ fn execute_command_in_memory(
     };
     drop(_pid_guard);
 
-    let stdout_result = stdout_handle
-        .join()
-        .map_err(|_| CapturedFailure::message_only("External preview stdout reader panicked".to_owned()))?;
+    let stdout_result = stdout_handle.join().map_err(|_| {
+        CapturedFailure::message_only("External preview stdout reader panicked".to_owned())
+    })?;
     let stderr_captured = stderr_handle.join().ok();
 
     if cancelled.load(Ordering::Acquire) {
-        return Err(CapturedFailure::message_only("External preview cancelled".to_owned()));
+        return Err(CapturedFailure::message_only(
+            "External preview cancelled".to_owned(),
+        ));
     }
     if stdout_exceeded.load(Ordering::Acquire) {
         return Err(CapturedFailure::from_streams(
@@ -499,7 +503,9 @@ where
     F: FnOnce(&Path) -> Vec<String>,
 {
     if cancelled.load(Ordering::Acquire) {
-        return Err(CapturedFailure::message_only("External preview cancelled".to_owned()));
+        return Err(CapturedFailure::message_only(
+            "External preview cancelled".to_owned(),
+        ));
     }
     validate_executable(executable).map_err(CapturedFailure::message_only)?;
     let mut job = create_job_directory(work_root).map_err(CapturedFailure::message_only)?;
@@ -514,10 +520,16 @@ where
     let resolved_args = build_args(&output_path);
     let stdout_path = job.path.join(STDOUT_CAPTURE_FILE);
     let stderr_path = job.path.join(STDERR_CAPTURE_FILE);
-    let stdout = File::create(&stdout_path)
-        .map_err(|error| CapturedFailure::message_only(format!("Could not capture external preview stdout: {error}")))?;
-    let stderr = File::create(&stderr_path)
-        .map_err(|error| CapturedFailure::message_only(format!("Could not capture external preview stderr: {error}")))?;
+    let stdout = File::create(&stdout_path).map_err(|error| {
+        CapturedFailure::message_only(format!(
+            "Could not capture external preview stdout: {error}"
+        ))
+    })?;
+    let stderr = File::create(&stderr_path).map_err(|error| {
+        CapturedFailure::message_only(format!(
+            "Could not capture external preview stderr: {error}"
+        ))
+    })?;
 
     let mut command = Command::new(executable);
     command
@@ -534,11 +546,13 @@ where
     }
 
     if cancelled.load(Ordering::Acquire) {
-        return Err(CapturedFailure::message_only("External preview cancelled".to_owned()));
+        return Err(CapturedFailure::message_only(
+            "External preview cancelled".to_owned(),
+        ));
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| CapturedFailure::message_only(format!("Could not start external preview: {error}")))?;
+    let mut child = command.spawn().map_err(|error| {
+        CapturedFailure::message_only(format!("Could not start external preview: {error}"))
+    })?;
     let _pid_guard = ChildPidGuard::new(runtime, child.id());
     let started_at = Instant::now();
     let status = loop {
@@ -585,7 +599,9 @@ where
     drop(_pid_guard);
 
     if cancelled.load(Ordering::Acquire) {
-        return Err(CapturedFailure::message_only("External preview cancelled".to_owned()));
+        return Err(CapturedFailure::message_only(
+            "External preview cancelled".to_owned(),
+        ));
     }
     if !status.success() {
         return Err(CapturedFailure::from_streams(
@@ -597,11 +613,21 @@ where
     let captured_stdout = capture_stream(&stdout_path);
     let captured_stderr = capture_stream(&stderr_path);
     if let Err(error) = validate_output_tree(&job.path, &job.canonical_path, cancelled) {
-        return Err(CapturedFailure::from_streams(error, captured_stdout, captured_stderr));
+        return Err(CapturedFailure::from_streams(
+            error,
+            captured_stdout,
+            captured_stderr,
+        ));
     }
     let output_path = match verify_output(&output_path, &job.canonical_path) {
         Ok(path) => path,
-        Err(error) => return Err(CapturedFailure::from_streams(error, captured_stdout, captured_stderr)),
+        Err(error) => {
+            return Err(CapturedFailure::from_streams(
+                error,
+                captured_stdout,
+                captured_stderr,
+            ))
+        }
     };
     for path in [&stdout_path, &stderr_path] {
         if let Err(error) = fs::remove_file(path) {
@@ -613,7 +639,9 @@ where
         }
     }
     if cancelled.load(Ordering::Acquire) {
-        return Err(CapturedFailure::message_only("External preview cancelled".to_owned()));
+        return Err(CapturedFailure::message_only(
+            "External preview cancelled".to_owned(),
+        ));
     }
     job.keep = true;
     Ok(ExternalPreviewResult { output_path })
@@ -687,7 +715,6 @@ pub(super) fn terminate_pid(pid: u32) {
 #[cfg(not(any(windows, unix)))]
 pub(super) fn terminate_pid(_pid: u32) {}
 
-
 #[cfg(windows)]
 pub(super) fn terminate_child(child: &mut Child) {
     terminate_pid(child.id());
@@ -698,4 +725,3 @@ pub(super) fn terminate_child(child: &mut Child) {
 pub(super) fn terminate_child(child: &mut Child) {
     let _ = child.kill();
 }
-

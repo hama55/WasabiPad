@@ -73,7 +73,9 @@ fn fill_bonuses(word: &[char], out: &mut Vec<i32>) {
 // 順序を保って全文字が現れるか。ここで落ちる候補が大半なので DP の前に済ませる
 fn is_subsequence(pattern: &[char], word: &[char], match_case: bool) -> bool {
     let mut chars = word.iter();
-    pattern.iter().all(|&p| chars.any(|&w| same(w, p, match_case)))
+    pattern
+        .iter()
+        .all(|&p| chars.any(|&w| same(w, p, match_case)))
 }
 
 fn fill_match_chars(pattern: &str, word: &str, pat: &mut Vec<char>, target: &mut Vec<char>) {
@@ -98,10 +100,7 @@ pub fn has_contiguous_match_with(
     word: &str,
     match_case: bool,
 ) -> bool {
-    if pattern.is_ascii()
-        && word.is_ascii()
-        && !pattern.bytes().any(|b| b.is_ascii_whitespace())
-    {
+    if pattern.is_ascii() && word.is_ascii() && !pattern.bytes().any(|b| b.is_ascii_whitespace()) {
         let pat = pattern.as_bytes();
         let target = word.as_bytes();
         if pat.is_empty() || pat.len() > target.len() {
@@ -168,7 +167,11 @@ pub fn fuzzy_match_with(
     let best = &mut scratch.best;
 
     for (i, &pat_char) in pat.iter().enumerate() {
-        let gap = if i == rows - 1 { SCORE_GAP_TRAILING } else { SCORE_GAP_INNER };
+        let gap = if i == rows - 1 {
+            SCORE_GAP_TRAILING
+        } else {
+            SCORE_GAP_INNER
+        };
         let mut carried = SCORE_MIN;
         for j in 0..cols {
             let at = i * cols + j;
@@ -212,7 +215,8 @@ fn backtrack(ends: &[i32], best: &[i32], rows: usize, cols: usize) -> Vec<usize>
             // 直前の文字と連続していたなら、そこも一致でなければ辻褄が合わない
             must_match = i > 0
                 && j > 0
-                && ends[at] == ends[(i - 1) * cols + (j - 1)].saturating_add(SCORE_MATCH_CONSECUTIVE);
+                && ends[at]
+                    == ends[(i - 1) * cols + (j - 1)].saturating_add(SCORE_MATCH_CONSECUTIVE);
             positions[i] = j;
             break;
         }
@@ -268,14 +272,22 @@ mod tests {
     use super::{fuzzy_match, match_path, to_ranges};
 
     fn positions(pattern: &str, word: &str) -> Vec<usize> {
-        fuzzy_match(pattern, word, false).expect("一致するはず").positions
+        fuzzy_match(pattern, word, false)
+            .expect("一致するはず")
+            .positions
     }
 
     #[test]
     fn picks_word_heads_over_the_earliest_placement() {
         // 貪欲に前から取ると "w-o-r-k" の o を拾ってしまう
-        assert_eq!(positions("wso", "workspace-search-options.ts"), vec![0, 10, 17]);
-        assert_eq!(positions("wsopt", "workspace-search-options.ts"), vec![0, 10, 17, 18, 19]);
+        assert_eq!(
+            positions("wso", "workspace-search-options.ts"),
+            vec![0, 10, 17]
+        );
+        assert_eq!(
+            positions("wsopt", "workspace-search-options.ts"),
+            vec![0, 10, 17, 18, 19]
+        );
     }
 
     #[test]
@@ -293,8 +305,12 @@ mod tests {
     #[test]
     fn contiguous_and_leading_matches_score_higher() {
         let exact = fuzzy_match("main", "main.ts", false).unwrap().score;
-        let scattered = fuzzy_match("main", "my-application-inner.ts", false).unwrap().score;
-        let late = fuzzy_match("main", "src/deep/main.ts", false).unwrap().score;
+        let scattered = fuzzy_match("main", "my-application-inner.ts", false)
+            .unwrap()
+            .score;
+        let late = fuzzy_match("main", "src/deep/main.ts", false)
+            .unwrap()
+            .score;
         assert!(exact > scattered, "連続かつ先頭の一致が強い");
         assert!(exact > late, "先頭に近いほうが強い");
     }
@@ -311,11 +327,21 @@ mod tests {
     // 落とす境目は連続性ではない (連続を求めると wsopt が当たらなくなる)。
     #[test]
     fn scattered_path_matches_are_dropped_but_deliberate_ones_survive() {
-        let noise = "Library/PackageCache/com.unity.xr.openxr@ef0033a586bf/Runtime/MockRuntime.meta";
-        assert!(match_path("@rtk", noise, false).is_none(), "@,r,t,k が順に出るだけの偶然");
+        let noise =
+            "Library/PackageCache/com.unity.xr.openxr@ef0033a586bf/Runtime/MockRuntime.meta";
+        assert!(
+            match_path("@rtk", noise, false).is_none(),
+            "@,r,t,k が順に出るだけの偶然"
+        );
         assert!(match_path("main", noise, false).is_none());
-        assert!(match_path("mockruntime", noise, false).is_some(), "ファイル名そのものは当たる");
-        assert!(match_path("xropenxr", noise, false).is_some(), "フォルダ名を跨ぐ指定は残る");
+        assert!(
+            match_path("mockruntime", noise, false).is_some(),
+            "ファイル名そのものは当たる"
+        );
+        assert!(
+            match_path("xropenxr", noise, false).is_some(),
+            "フォルダ名を跨ぐ指定は残る"
+        );
 
         assert!(match_path("ui/sidebar", "ui/sidebar.ts", false).is_some());
         assert!(match_path("srcmain", "src-tauri/src/main.rs", false).is_some());
@@ -327,8 +353,14 @@ mod tests {
     // スコアの高い "ab" が選ばれて "AB" を取りこぼす
     #[test]
     fn case_sensitivity_is_decided_inside_the_placement_search() {
-        assert_eq!(fuzzy_match("AB", "abAB", false).unwrap().positions, vec![0, 1]);
-        assert_eq!(fuzzy_match("AB", "abAB", true).unwrap().positions, vec![2, 3]);
+        assert_eq!(
+            fuzzy_match("AB", "abAB", false).unwrap().positions,
+            vec![0, 1]
+        );
+        assert_eq!(
+            fuzzy_match("AB", "abAB", true).unwrap().positions,
+            vec![2, 3]
+        );
         assert!(fuzzy_match("AB", "abab", true).is_none());
     }
 
@@ -357,13 +389,21 @@ mod tests {
             ("AB", "src/abAB.ts", false),
             ("日本語", "フォルダ/日本語ファイル.txt", false),
             ("ui/sidebar", "ui/sidebar.ts", false),
-            ("no_match", "a/b/c/very-long-file-name-for-scratch-reuse.rs", true),
+            (
+                "no_match",
+                "a/b/c/very-long-file-name-for-scratch-reuse.rs",
+                true,
+            ),
             ("s i d e", "ui/sidebar.ts", false),
         ];
         for (pattern, rel_path, match_case) in cases {
             let expected_contig = has_contiguous_match(pattern, rel_path, match_case);
-            let actual_contig = has_contiguous_match_with(&mut scratch, pattern, rel_path, match_case);
-            assert_eq!(actual_contig, expected_contig, "contiguous mismatch for {pattern}");
+            let actual_contig =
+                has_contiguous_match_with(&mut scratch, pattern, rel_path, match_case);
+            assert_eq!(
+                actual_contig, expected_contig,
+                "contiguous mismatch for {pattern}"
+            );
 
             let expected_fuzzy = fuzzy_match(pattern, rel_path, match_case);
             let actual_fuzzy = fuzzy_match_with(&mut scratch, pattern, rel_path, match_case);

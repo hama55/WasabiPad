@@ -303,6 +303,7 @@ export function checkIpcContract() {
   // Rust DTO から生成した型のフィールド集合を確認する。生成物のヘッダだけを確認すると、
   // 古い生成物を残したままでも通るため、追加・改名・削除の取りこぼしをここで止める。
   const settingsRs = read("core/src/settings.rs");
+  const externalCommand = read("core/src/external_command.rs");
   const externalPreviewTypes = read("external_preview_runner/src/types.rs");
   const wireStructs = [
     [settingsRs, "AuthorizedSettingsSnapshot", "AuthorizedSettingsSnapshot", true],
@@ -342,7 +343,7 @@ export function checkIpcContract() {
     [externalPreviewTypes, "ExternalPreviewResolveRequest", "ExternalPreviewResolveRequest", true],
     [externalPreviewTypes, "ExternalPreviewResolved", "ExternalPreviewResolved", true],
     [externalPreviewTypes, "ExternalPreviewRequest", "ExternalPreviewRequest", true],
-    [backendStructSource("ExternalCommandRequest"), "ExternalCommandRequest", "ExternalCommandRequest", true],
+    [externalCommand, "ExternalCommandRequest", "ExternalCommandRequest", true],
     [workspaceSearch, "SearchOptions", "WorkspaceSearchOptions"],
     [workspaceSearch, "WorkspaceSearchOutcome", "WorkspaceSearchOutcome"],
     [backendStructSource("ViewerPayload"), "ViewerPayload", "ViewerPayload"],
@@ -351,6 +352,8 @@ export function checkIpcContract() {
     [backendStructSource("EditorViewState"), "EditorViewState", "EditorViewState", true],
     [backendStructSource("WindowRequest"), "WindowRequest", "WindowRequest", true],
     [backendStructSource("WorkspaceSearchBatch"), "WorkspaceSearchBatch", "WorkspaceSearchBatch"],
+    [backendStructSource("PreviewCacheInfo"), "PreviewCacheInfo", "PreviewCacheInfo", true],
+    [backendStructSource("DocumentLoadProgress"), "DocumentLoadProgress", "DocumentLoadProgress", true],
     [officePreview, "OfficePreview", "OfficePreview", true],
     [officePreview, "WordPageLayout", "WordPageLayout", true],
     [officePreview, "OfficeWordDocument", "OfficeWordDocument", true],

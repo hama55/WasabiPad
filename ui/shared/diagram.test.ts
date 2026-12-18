@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { DiagramDocument, diagramElementSvg, editableCallout, diagramContentBounds, fitDiagramCanvas, readDiagramSvg, writeDiagramSvg, validateStandaloneSvg } from "./diagram";
-import { composeDiagramPreview } from "../editor/diagram-assets";
+import { composeDiagramPreview } from "./diagram-assets";
 
 describe("Feature: 編集図の保存と再編集", () => {
   // Given: 元画像を参照する画像部品

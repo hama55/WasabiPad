@@ -1,4 +1,4 @@
-import { VirtualEditor, type EditorPorts } from "./editor";
+import { VirtualEditor, type EditorPorts } from "../editor/editor";
 import { InlinePreview, type InlinePreviewPorts } from "../preview/inline-preview";
 import { EditingStatusBar, type StatusBarPorts } from "../document/statusbar";
 

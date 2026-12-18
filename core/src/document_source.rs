@@ -1,7 +1,6 @@
-use crate::document_types::OpenAs;
+use crate::document_types::{Entry, OpenAs};
 use crate::encoding::FileStamp;
 use crate::protocol;
-use crate::ziptext::Entry;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -145,7 +144,10 @@ pub(crate) fn is_binary_image_path(path: &Path) -> bool {
     is_binary_image_with_extension(path, None)
 }
 
-pub(crate) fn is_binary_image_with_extension(path: &Path, effective_extension: Option<&str>) -> bool {
+pub(crate) fn is_binary_image_with_extension(
+    path: &Path,
+    effective_extension: Option<&str>,
+) -> bool {
     effective_extension
         .or_else(|| path.extension().and_then(|ext| ext.to_str()))
         .is_some_and(|ext| !ext.eq_ignore_ascii_case("svg") && protocol::is_image_extension(ext))
@@ -182,7 +184,8 @@ pub(crate) fn is_pdf_classified_path(path: &Path, open_as: Option<OpenAs>) -> bo
 const IMAGE_DETECTION_HEADER_LIMIT: u64 = 1024 * 1024;
 
 fn detected_svg(bytes: &[u8]) -> bool {
-    let Ok(mut source) = std::str::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
+    let Ok(mut source) =
+        std::str::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
     else {
         return false;
     };
@@ -250,12 +253,8 @@ pub(crate) fn detect_image_open_as_bytes(bytes: &[u8]) -> io::Result<OpenAs> {
     } else {
         None
     };
-    detected.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "画像形式を判別できませんでした",
-        )
-    })
+    detected
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "画像形式を判別できませんでした"))
 }
 
 pub(crate) fn detect_image_open_as(path: &Path) -> io::Result<OpenAs> {
@@ -281,11 +280,23 @@ mod tests {
             classification_path(Path::new("memo.dat"), Some(OpenAs::Pdf)),
             PathBuf::from("memo.pdf")
         );
-        assert!(is_pdf_classified_path(Path::new("memo.dat"), Some(OpenAs::Pdf)));
-        assert!(!is_pdf_classified_path(Path::new("memo.dat"), Some(OpenAs::Txt)));
+        assert!(is_pdf_classified_path(
+            Path::new("memo.dat"),
+            Some(OpenAs::Pdf)
+        ));
+        assert!(!is_pdf_classified_path(
+            Path::new("memo.dat"),
+            Some(OpenAs::Txt)
+        ));
 
-        assert_eq!(detect_image_open_as_bytes(b"\x89PNG\r\n\x1a\n").unwrap(), OpenAs::Png);
-        assert_eq!(detect_image_open_as_bytes(b"<svg xmlns='x'></svg>").unwrap(), OpenAs::Svg);
+        assert_eq!(
+            detect_image_open_as_bytes(b"\x89PNG\r\n\x1a\n").unwrap(),
+            OpenAs::Png
+        );
+        assert_eq!(
+            detect_image_open_as_bytes(b"<svg xmlns='x'></svg>").unwrap(),
+            OpenAs::Svg
+        );
         assert_eq!(
             detect_image_open_as_bytes(b"unknown").unwrap_err().kind(),
             io::ErrorKind::InvalidData

@@ -96,7 +96,9 @@ fn read_sqlite_preview_with_timeout(
         return Err("SQLiteプレビューの対象ファイルではありません".to_string());
     }
     if limit == 0 || limit > MAX_PREVIEW_LIMIT {
-        return Err(format!("表示行数は1〜{MAX_PREVIEW_LIMIT}の範囲で指定してください"));
+        return Err(format!(
+            "表示行数は1〜{MAX_PREVIEW_LIMIT}の範囲で指定してください"
+        ));
     }
     if query_sql.is_some_and(|sql| sql.len() > MAX_QUERY_SQL_BYTES) {
         return Err("SQLが長すぎます".to_string());
@@ -113,16 +115,27 @@ fn read_sqlite_preview_with_timeout(
     let _ = connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
     let _ = connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
     for (limit, value) in [
-        (rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024),
-        (rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_QUERY_SQL_BYTES as i32),
+        (
+            rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+            16 * 1024 * 1024,
+        ),
+        (
+            rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH,
+            MAX_QUERY_SQL_BYTES as i32,
+        ),
         (rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH, 100),
         (rusqlite::limits::Limit::SQLITE_LIMIT_COMPOUND_SELECT, 50),
-        (rusqlite::limits::Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 1024),
+        (
+            rusqlite::limits::Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH,
+            1024,
+        ),
         (rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0),
         (rusqlite::limits::Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 0),
         (rusqlite::limits::Limit::SQLITE_LIMIT_WORKER_THREADS, 0),
     ] {
-        connection.set_limit(limit, value).map_err(map_sqlite_error)?;
+        connection
+            .set_limit(limit, value)
+            .map_err(map_sqlite_error)?;
     }
     connection
         .execute_batch("PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;")
@@ -228,9 +241,7 @@ fn read_sqlite_preview_with_timeout(
     let fetch_limit =
         i64::try_from(fetch_limit).map_err(|_| "表示行数が大きすぎます".to_string())?;
     let offset = i64::try_from(offset).map_err(|_| "表示位置が大きすぎます".to_string())?;
-    let mut statement = connection
-        .prepare(&sql)
-        .map_err(map_sqlite_error)?;
+    let mut statement = connection.prepare(&sql).map_err(map_sqlite_error)?;
     let columns = statement
         .column_names()
         .into_iter()
@@ -738,16 +749,38 @@ mod tests {
         drop(connection);
 
         let timeout = std::time::Duration::from_millis(50);
-        let view_err = super::read_sqlite_preview_with_timeout(&path, Some("endless"), 0, 10, true, None, timeout)
-            .err()
-            .expect("infinite view should time out");
-        assert!(view_err.contains("タイムアウト"), "unexpected error: {view_err}");
+        let view_err = super::read_sqlite_preview_with_timeout(
+            &path,
+            Some("endless"),
+            0,
+            10,
+            true,
+            None,
+            timeout,
+        )
+        .err()
+        .expect("infinite view should time out");
+        assert!(
+            view_err.contains("タイムアウト"),
+            "unexpected error: {view_err}"
+        );
 
         let query = "SELECT COUNT(*) FROM (WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT x FROM cnt)";
-        let query_err = super::read_sqlite_preview_with_timeout(&path, None, 0, 10, false, Some(query), timeout)
-            .err()
-            .expect("infinite query should time out");
-        assert!(query_err.contains("タイムアウト"), "unexpected error: {query_err}");
+        let query_err = super::read_sqlite_preview_with_timeout(
+            &path,
+            None,
+            0,
+            10,
+            false,
+            Some(query),
+            timeout,
+        )
+        .err()
+        .expect("infinite query should time out");
+        assert!(
+            query_err.contains("タイムアウト"),
+            "unexpected error: {query_err}"
+        );
 
         let _ = std::fs::remove_file(path);
     }
@@ -761,18 +794,17 @@ mod tests {
     fn oversized_zeroblob_query_is_rejected_by_sqlite_limit() {
         let path = test_path();
         let connection = Connection::open(&path).unwrap();
-        connection.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY);").unwrap();
+        connection
+            .execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY);")
+            .unwrap();
         drop(connection);
 
-        let result = read_sqlite_preview(
-            &path,
-            None,
-            0,
-            10,
-            false,
-            Some("SELECT zeroblob(33554432)"),
+        let result =
+            read_sqlite_preview(&path, None, 0, 10, false, Some("SELECT zeroblob(33554432)"));
+        assert!(
+            result.is_err(),
+            "oversized zeroblob should be rejected by SQLITE_LIMIT_LENGTH"
         );
-        assert!(result.is_err(), "oversized zeroblob should be rejected by SQLITE_LIMIT_LENGTH");
 
         let _ = std::fs::remove_file(path);
     }

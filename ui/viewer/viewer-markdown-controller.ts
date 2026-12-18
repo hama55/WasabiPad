@@ -1,18 +1,18 @@
 import { openExternalUrl, readArchiveAsset, readDiagramAsset } from "../api";
-import { createDiagramAssetReader, isDiagramSvgPath } from "../editor/diagram-asset-reader";
-import { composeDiagramPreview } from "../editor/diagram-assets";
-import { comparePos } from "../editor/editor-math";
-import { imageMimeType } from "./image-formats";
+import { createDiagramAssetReader, isDiagramSvgPath } from "../shared/diagram-asset-reader";
+import { composeDiagramPreview } from "../shared/diagram-assets";
+import { comparePos } from "../shared/pos";
+import { imageMimeType } from "../shared/image-formats";
 import {
   INLINE_PREVIEW_MESSAGES,
   type HostToViewerMessage,
   type PreviewEditCommand,
   type PreviewScrollMode,
   type ViewerToHostMessage,
-} from "../preview/inline-preview-protocol";
+} from "../shared/inline-preview-protocol";
 import { getSetting } from "../settings/settings";
 import { isValidMarkdownLineHeight } from "../settings/settings-schema";
-import { resolveArchiveAssetEntry, resolveAssetPath } from "./viewer-assets";
+import { resolveArchiveAssetEntry, resolveAssetPath } from "../shared/viewer-assets";
 import type { ViewerActiveSession, ViewerRenderState, ViewerSessionHost } from "./viewer-controller";
 import { markImageLoadFailure } from "./viewer-image";
 import {

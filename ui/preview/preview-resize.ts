@@ -1,4 +1,4 @@
-import { previewSizeFromPointer, type PreviewPlacement } from "./preview-layout";
+import { previewSizeFromPointer, type PreviewPlacement } from "../shared/preview-layout";
 
 export interface PreviewResizePorts {
   placement: () => PreviewPlacement;
