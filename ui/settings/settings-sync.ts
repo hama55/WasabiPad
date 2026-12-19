@@ -1,4 +1,4 @@
-import type { PrivacyMaskOptions } from "../editor/privacy-mode";
+import type { PrivacyMaskOptions } from "../shared/privacy-mode-config";
 import { resolvePreviewPlacement, type PreviewPlacement } from "../shared/preview-layout";
 import { getSetting, subscribeSetting } from "./settings";
 import type { EnabledStandardPreviews } from "../shared/viewer-formats";

@@ -37,7 +37,7 @@ import {
   MAX_PRIVACY_VISIBLE_RADIUS,
   MIN_PRIVACY_VISIBLE_RADIUS,
   PRIVACY_VISIBLE_RADIUS,
-} from "../editor/privacy-mode";
+} from "../shared/privacy-mode-config";
 
 export {
   isValidPrivacyMaskChar,
