@@ -70,6 +70,7 @@ interface TabPorts {
   defaultSaveDirectory?: () => Promise<string>;
   nextMemoPath?: (directory: string, stem: string, extension: string) => Promise<string>;
   onHistoryChange?: (state: NavigationState) => void;
+  onPrivacyModeChange?: (on: boolean) => void;
   revealInExplorer?: (path: string, isDir: boolean) => void | Promise<unknown>;
 }
 
@@ -219,6 +220,18 @@ export class TabManager {
     if (!tab || tab.kind !== "folder") return;
     if (tab.fileTreeSort?.column === sort.column && tab.fileTreeSort?.direction === sort.direction) return;
     tab.fileTreeSort = { ...sort };
+    this.persist();
+  }
+
+  syncPrivacyMode(on: boolean) {
+    const tab = this.active();
+    if (!tab) return;
+    if (Boolean(tab.privacyMode) === on) return;
+    if (on) {
+      tab.privacyMode = true;
+    } else {
+      delete tab.privacyMode;
+    }
     this.persist();
   }
 
@@ -799,6 +812,7 @@ export class TabManager {
         await this.commitTransition(async () => {
           this.tabs = [replacement];
           this.activeId = this.tabs[0].id;
+          this.ports.onPrivacyModeChange?.(false);
           await this.doc.newFile(false, replacement.draftDirectory ?? null);
           this.ports.findHighlight?.restore(null);
         });
@@ -984,6 +998,7 @@ export class TabManager {
     this.interruptedTabId = null;
     try {
       const tab = this.active()!;
+      this.ports.onPrivacyModeChange?.(Boolean(tab.privacyMode));
       const rememberedRelPath = tab.selectedRelPath;
       const rememberedOpenAs = this.openAsStates.get(tab.id);
       const rememberedFormatApplies = rememberedOpenAs
@@ -1363,6 +1378,7 @@ export class TabManager {
         const blank = this.link(null);
         this.tabs = [blank];
         this.activeId = blank.id;
+        this.ports.onPrivacyModeChange?.(false);
         await this.doc.newFile(false);
         this.ports.findHighlight?.restore(null);
       } else {

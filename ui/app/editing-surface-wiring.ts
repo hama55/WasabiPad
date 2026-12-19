@@ -78,6 +78,7 @@ export function createEditingSurfaceWiring(deps: EditingSurfaceWiringDeps): Edit
     onPrivacyMode: (on) => {
       deps.getEditor().setPrivacyMode(on);
       deps.preview.setPrivacyMode(on);
+      deps.getTabs().syncPrivacyMode(on);
     },
     onIndent: (size) => {
       setSetting("indentSize", size);

@@ -224,4 +224,20 @@ describe("Feature: registered commands", () => {
       expect(commandRequiresShellConfirmation("", `${exe} {file}`, "C:\\work\\a(b).txt", "file")).toBe(true);
     }
   });
+
+  // Feature: 登録コマンドの{string}末尾改行除去
+  // Scenario: 末尾に改行を含む選択文字列を{string}に展開し、シェル確認からも除外する
+  // Given: 末尾に\r\nを含むパス文字列と、途中に\nを含む複数行文字列
+  // When: commandLineForValue / commandRequiresShellConfirmation を呼ぶ
+  // Then: {string}は末尾改行のみ除去され、途中改行は維持されて確認対象となる
+  it("Scenario: {string}は末尾の連続改行のみ除去し、途中改行は保持する", () => {
+    expect(commandLineForValue("", 'powershell "{string}"', "C:\\work\\release.ps1\r\n", "string"))
+      .toBe('powershell "C:\\work\\release.ps1"');
+    expect(commandLineForValue("", "open {string}", "line1\nline2\r\n", "string"))
+      .toBe("open line1\nline2");
+    expect(commandRequiresShellConfirmation("powershell", '"{string}"', "C:\\work\\release.ps1\r\n", "string"))
+      .toBe(false);
+    expect(commandRequiresShellConfirmation("powershell", '"{string}"', "line1\nline2", "string"))
+      .toBe(true);
+  });
 });

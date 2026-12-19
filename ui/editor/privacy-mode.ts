@@ -1,6 +1,34 @@
 import type { Pos } from "../api";
 
 export const PRIVACY_VISIBLE_RADIUS = 10;
+export const MIN_PRIVACY_VISIBLE_RADIUS = 0;
+export const MAX_PRIVACY_VISIBLE_RADIUS = 50;
+export const DEFAULT_PRIVACY_MASK_FULL_WIDTH = "・";
+export const DEFAULT_PRIVACY_MASK_HALF_WIDTH = ":";
+
+export interface PrivacyMaskOptions {
+  visibleRadius?: number;
+  maskFullWidth?: string;
+  maskHalfWidth?: string;
+}
+
+export function isValidPrivacyVisibleRadius(value: unknown): value is number {
+  return typeof value === "number"
+    && Number.isInteger(value)
+    && value >= MIN_PRIVACY_VISIBLE_RADIUS
+    && value <= MAX_PRIVACY_VISIBLE_RADIUS;
+}
+
+export function isValidPrivacyMaskChar(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const chars = Array.from(value);
+  if (chars.length !== 1) return false;
+  const ch = chars[0];
+  if (/\s/.test(ch)) return false;
+  const cp = ch.codePointAt(0) ?? 0;
+  if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) return false;
+  return true;
+}
 
 export interface PrivacyMaskContext {
   carets: readonly Pos[];
@@ -26,12 +54,17 @@ function isFullWidthCodePoint(cp: number): boolean {
   );
 }
 
-function visibleRangesForLine(lineIndex: number, lineCharLen: number, ctx: PrivacyMaskContext): [number, number][] {
+function visibleRangesForLine(
+  lineIndex: number,
+  lineCharLen: number,
+  ctx: PrivacyMaskContext,
+  visibleRadius: number,
+): [number, number][] {
   const ranges: [number, number][] = [];
   for (const caret of ctx.carets) {
     if (caret.line !== lineIndex) continue;
-    const start = Math.max(0, caret.col - PRIVACY_VISIBLE_RADIUS);
-    const end = Math.min(lineCharLen, caret.col + PRIVACY_VISIBLE_RADIUS);
+    const start = Math.max(0, caret.col - visibleRadius);
+    const end = Math.min(lineCharLen, caret.col + visibleRadius);
     if (start < end) ranges.push([start, end]);
   }
   if (ctx.selection) {
@@ -50,10 +83,24 @@ function visibleRangesForLine(lineIndex: number, lineCharLen: number, ctx: Priva
   return ranges;
 }
 
-export function maskLineForPrivacy(text: string, lineIndex: number, ctx: PrivacyMaskContext): string {
+export function maskLineForPrivacy(
+  text: string,
+  lineIndex: number,
+  ctx: PrivacyMaskContext,
+  options: PrivacyMaskOptions = {},
+): string {
   if (!text) return text;
+  const visibleRadius = isValidPrivacyVisibleRadius(options.visibleRadius)
+    ? options.visibleRadius
+    : PRIVACY_VISIBLE_RADIUS;
+  const maskFullWidth = isValidPrivacyMaskChar(options.maskFullWidth)
+    ? options.maskFullWidth
+    : DEFAULT_PRIVACY_MASK_FULL_WIDTH;
+  const maskHalfWidth = isValidPrivacyMaskChar(options.maskHalfWidth)
+    ? options.maskHalfWidth
+    : DEFAULT_PRIVACY_MASK_HALF_WIDTH;
   const chars = Array.from(text);
-  const ranges = visibleRangesForLine(lineIndex, chars.length, ctx);
+  const ranges = visibleRangesForLine(lineIndex, chars.length, ctx, visibleRadius);
   let out = "";
   for (let col = 0; col < chars.length; col += 1) {
     const ch = chars[col];
@@ -72,7 +119,7 @@ export function maskLineForPrivacy(text: string, lineIndex: number, ctx: Privacy
       out += ch;
     } else {
       const cp = ch.codePointAt(0) ?? 0;
-      out += isFullWidthCodePoint(cp) ? "・" : ":";
+      out += isFullWidthCodePoint(cp) ? maskFullWidth : maskHalfWidth;
     }
   }
   return out;

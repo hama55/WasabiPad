@@ -96,4 +96,29 @@ describe("Feature: 保存タブの検証", () => {
     expect(isStoredTabs({ tabs: [tab({ id: 1 })], activeId: "tab-1" })).toBe(false);
     expect(isStoredTabs({ tabs: [tab()], activeId: 1 })).toBe(false);
   });
+
+  // Feature: プライバシーモードのタブ単位保存検証
+  // Scenario: 有効なbooleanのprivacyModeを受理し、不正な値だけを個別除去する
+  // Given: privacyMode が true / false / undefined / "invalid" のタブ
+  // When: isStoredTab と normalizeStoredTabs を呼ぶ
+  // Then: boolean と undefined のみ受理し、不正な privacyMode は除去して他項目を保持する
+  it("Scenario: privacyModeを検証し不正値のみを個別除去する", () => {
+    expect(isStoredTab(tab({ privacyMode: true }))).toBe(true);
+    expect(isStoredTab(tab({ privacyMode: false }))).toBe(true);
+    expect(isStoredTab(tab({ privacyMode: undefined }))).toBe(true);
+    expect(isStoredTab(tab({ privacyMode: "on" }))).toBe(false);
+    expect(normalizeStoredTabs({
+      tabs: [
+        tab({ privacyMode: "on" }),
+        tab({ id: "tab-2", privacyMode: true }),
+      ],
+      activeId: "tab-1",
+    })).toEqual({
+      tabs: [
+        tab(),
+        tab({ id: "tab-2", privacyMode: true }),
+      ],
+      activeId: "tab-1",
+    });
+  });
 });

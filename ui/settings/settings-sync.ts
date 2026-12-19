@@ -1,3 +1,4 @@
+import type { PrivacyMaskOptions } from "../editor/privacy-mode";
 import { resolvePreviewPlacement, type PreviewPlacement } from "../shared/preview-layout";
 import { getSetting, subscribeSetting } from "./settings";
 import type { EnabledStandardPreviews } from "../shared/viewer-formats";
@@ -6,6 +7,7 @@ export interface SettingsUiSyncPorts {
   setSidebarWidth: (width: number) => void;
   restoreEditorFont: (family: string, size: number, changed?: "family" | "size" | "both") => void;
   setIndent: (size: number) => void;
+  setPrivacyMaskOptions?: (options: PrivacyMaskOptions) => void;
   setPreviewFontFamily: (family: string) => void;
   setPreviewFontSize: (size: number) => void;
   setMarkdownSoftBreaks: (enabled: boolean) => void;
@@ -22,6 +24,14 @@ export interface SettingsUiSyncPorts {
     verticalRatio: number;
   }) => void;
   updatePreviewVisibility: () => void;
+}
+
+function syncPrivacyMaskOptions(ports: SettingsUiSyncPorts): void {
+  ports.setPrivacyMaskOptions?.({
+    visibleRadius: getSetting("privacyVisibleRadius"),
+    maskFullWidth: getSetting("privacyMaskFullWidth"),
+    maskHalfWidth: getSetting("privacyMaskHalfWidth"),
+  });
 }
 
 function syncPreviewLayout(ports: SettingsUiSyncPorts): void {
@@ -44,6 +54,7 @@ export function applyUserSettingsToUi(ports: SettingsUiSyncPorts): void {
   ports.setSidebarWidth(getSetting("sidebarWidth"));
   ports.restoreEditorFont(getSetting("fontFamily"), getSetting("fontSize"), "both");
   ports.setIndent(getSetting("indentSize"));
+  syncPrivacyMaskOptions(ports);
   ports.setPreviewFontFamily(getSetting("fontFamily"));
   ports.setPreviewFontSize(getSetting("previewFontSize"));
   ports.setMarkdownSoftBreaks(getSetting("markdownSoftBreaks"));
@@ -71,6 +82,9 @@ export function bindUserSettingsToUi(ports: SettingsUiSyncPorts): () => void {
       ports.restoreEditorFont(getSetting("fontFamily"), size, "size");
     }),
     subscribeSetting("indentSize", (size) => ports.setIndent(size)),
+    subscribeSetting("privacyVisibleRadius", () => syncPrivacyMaskOptions(ports)),
+    subscribeSetting("privacyMaskFullWidth", () => syncPrivacyMaskOptions(ports)),
+    subscribeSetting("privacyMaskHalfWidth", () => syncPrivacyMaskOptions(ports)),
     subscribeSetting("previewFontSize", (size) => ports.setPreviewFontSize(size)),
     subscribeSetting("markdownSoftBreaks", (enabled) => ports.setMarkdownSoftBreaks(enabled)),
     subscribeSetting("markdownLineHeight", (value) => ports.setMarkdownLineHeight(value)),

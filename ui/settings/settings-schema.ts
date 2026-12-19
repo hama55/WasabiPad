@@ -29,6 +29,23 @@ import {
   type AutoOpenStandardPreviewFormat,
 } from "../shared/viewer-formats";
 
+import {
+  DEFAULT_PRIVACY_MASK_FULL_WIDTH,
+  DEFAULT_PRIVACY_MASK_HALF_WIDTH,
+  isValidPrivacyMaskChar,
+  isValidPrivacyVisibleRadius,
+  MAX_PRIVACY_VISIBLE_RADIUS,
+  MIN_PRIVACY_VISIBLE_RADIUS,
+  PRIVACY_VISIBLE_RADIUS,
+} from "../editor/privacy-mode";
+
+export {
+  isValidPrivacyMaskChar,
+  isValidPrivacyVisibleRadius,
+  MAX_PRIVACY_VISIBLE_RADIUS,
+  MIN_PRIVACY_VISIBLE_RADIUS,
+};
+
 export const DEFAULT_MARKDOWN_LINE_HEIGHT = 1.65;
 export const MIN_MARKDOWN_LINE_HEIGHT = 1.4;
 export const MAX_MARKDOWN_LINE_HEIGHT = 2;
@@ -58,6 +75,9 @@ export interface Settings {
   fontSize: number;
   pastedImageWidthEnabled: boolean;
   pastedImageWidth: number;
+  privacyVisibleRadius: number;
+  privacyMaskFullWidth: string;
+  privacyMaskHalfWidth: string;
   previewFontSize: number;
   previewOpenPlacement: PreviewOpenPlacement;
   previewLastPlacement: PreviewPlacement;
@@ -107,6 +127,9 @@ export const DEFAULT_USER_SETTINGS: Pick<Settings, UserSettingKey> = {
   fontSize: DEFAULT_EDITOR_CONFIG.fontSize,
   pastedImageWidthEnabled: true,
   pastedImageWidth: 900,
+  privacyVisibleRadius: PRIVACY_VISIBLE_RADIUS,
+  privacyMaskFullWidth: DEFAULT_PRIVACY_MASK_FULL_WIDTH,
+  privacyMaskHalfWidth: DEFAULT_PRIVACY_MASK_HALF_WIDTH,
   previewFontSize: DEFAULT_EDITOR_CONFIG.fontSize,
   previewOpenPlacement: "right",
   previewLastPlacement: "right",
@@ -211,6 +234,12 @@ export function parseSettingsResult(text: string): SettingsParseResult {
       ? value.pastedImageWidthEnabled : DEFAULTS.pastedImageWidthEnabled,
     pastedImageWidth: isValidPastedImageWidth(value.pastedImageWidth)
       ? value.pastedImageWidth : DEFAULTS.pastedImageWidth,
+    privacyVisibleRadius: isValidPrivacyVisibleRadius(value.privacyVisibleRadius)
+      ? value.privacyVisibleRadius : DEFAULTS.privacyVisibleRadius,
+    privacyMaskFullWidth: isValidPrivacyMaskChar(value.privacyMaskFullWidth)
+      ? value.privacyMaskFullWidth : DEFAULTS.privacyMaskFullWidth,
+    privacyMaskHalfWidth: isValidPrivacyMaskChar(value.privacyMaskHalfWidth)
+      ? value.privacyMaskHalfWidth : DEFAULTS.privacyMaskHalfWidth,
     markdownSoftBreaks: typeof value.markdownSoftBreaks === "boolean"
       ? value.markdownSoftBreaks
       : DEFAULTS.markdownSoftBreaks,

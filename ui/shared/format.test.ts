@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APP_NAME, formatByteSize, formatModifiedAt } from "./format";
+import { APP_NAME, formatByteSize, formatCursor, formatModifiedAt } from "./format";
 import { formatWindowTitle, initialSession } from "../document/session";
 
 describe("Feature: display formatting", () => {
@@ -46,5 +46,21 @@ describe("Feature: display formatting", () => {
   ])("Scenario: %sの保存日時を相対表示する", (_label, elapsed, expected) => {
     const now = Date.UTC(2026, 0, 1, 0, 0, 0);
     expect(formatModifiedAt(now - elapsed, now)).toBe(expected);
+  });
+
+  // Feature: ステータスバーのキャレット位置表示
+  // Scenario: 行数と列数を3桁カンマ区切りで表示する
+  // Given: 行数と列数が与えられている
+  // When: `formatCursor`へ渡す
+  // Then: 最終行表示と同様に3桁ごとのカンマ区切りで返す
+  // Examples:
+  // | 行 | 列 | 表示 |
+  // | 12 | 5 | 12行 5列 |
+  // | 1234 | 56789 | 1,234行 56,789列 |
+  it.each([
+    [12, 5, "12行 5列"],
+    [1234, 56789, "1,234行 56,789列"],
+  ])("Scenario: %i行 %i列をカンマ区切りでフォーマットする", (line, column, expected) => {
+    expect(formatCursor(line, column)).toBe(expected);
   });
 });

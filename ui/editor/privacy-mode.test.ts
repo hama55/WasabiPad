@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { maskLineForPrivacy, PRIVACY_VISIBLE_RADIUS } from "./privacy-mode";
+import {
+  DEFAULT_PRIVACY_MASK_FULL_WIDTH,
+  DEFAULT_PRIVACY_MASK_HALF_WIDTH,
+  isValidPrivacyMaskChar,
+  isValidPrivacyVisibleRadius,
+  maskLineForPrivacy,
+  PRIVACY_VISIBLE_RADIUS,
+} from "./privacy-mode";
 
 describe("Feature: プライバシーモード", () => {
   // Feature: カーソル付近以外のマスク表示
@@ -45,5 +52,37 @@ describe("Feature: プライバシーモード", () => {
       block: null,
     });
     expect(masked).toBe("::秘密のメモ");
+  });
+
+  // Feature: プライバシーモードの表示文字数と隠蔽文字の設定
+  // Scenario: カスタムの表示文字数と全角・半角の隠蔽文字を適用し、範囲外・不正文字を検証する
+  // Given: visibleRadius=2、全角マスク='■'、半角マスク='*' を指定する
+  // When: maskLineForPrivacy とバリデーション関数を呼ぶ
+  // Then: カーソル前後2文字だけ残り、他は指定文字で置換され、不正な設定値は拒否される
+  it("Scenario: 表示文字数と全角・半角マスク文字を設定値で変更し、不正値を拒否する", () => {
+    expect(DEFAULT_PRIVACY_MASK_FULL_WIDTH).toBe("・");
+    expect(DEFAULT_PRIVACY_MASK_HALF_WIDTH).toBe(":");
+
+    const masked = maskLineForPrivacy(
+      "あいうabcdefえお",
+      0,
+      { carets: [{ line: 0, col: 6 }], selection: null, block: null },
+      { visibleRadius: 2, maskFullWidth: "■", maskHalfWidth: "*" },
+    );
+    // col=6 -> 可視は [4, 8) -> "bcde"
+    expect(masked).toBe("■■■*bcde*■■");
+
+    expect(isValidPrivacyVisibleRadius(0)).toBe(true);
+    expect(isValidPrivacyVisibleRadius(50)).toBe(true);
+    expect(isValidPrivacyVisibleRadius(-1)).toBe(false);
+    expect(isValidPrivacyVisibleRadius(51)).toBe(false);
+    expect(isValidPrivacyVisibleRadius(10.5)).toBe(false);
+
+    expect(isValidPrivacyMaskChar("・")).toBe(true);
+    expect(isValidPrivacyMaskChar("*")).toBe(true);
+    expect(isValidPrivacyMaskChar("")).toBe(false);
+    expect(isValidPrivacyMaskChar("ab")).toBe(false);
+    expect(isValidPrivacyMaskChar(" ")).toBe(false);
+    expect(isValidPrivacyMaskChar("\n")).toBe(false);
   });
 });

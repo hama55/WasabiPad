@@ -94,6 +94,10 @@ export function isShellCommandTemplate(prefix: string, command: string): boolean
     || SHELL_SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext));
 }
 
+function trimTrailingNewlines(value: string): string {
+  return value.replace(/[\r\n]+$/, "");
+}
+
 export function commandRequiresShellConfirmation(
   prefix: string,
   command: string,
@@ -108,7 +112,7 @@ export function commandRequiresShellConfirmation(
   const usesRawString = combined.includes(COMMAND_VALUE_TARGETS.string.placeholder);
   const usesOneLine = combined.includes(STRING_ONE_LINE_PLACEHOLDER);
   const usesInUrl = combined.includes(STRING_IN_URL_PLACEHOLDER);
-  if (usesRawString && SHELL_METACHAR_PATTERN.test(value)) return true;
+  if (usesRawString && SHELL_METACHAR_PATTERN.test(trimTrailingNewlines(value))) return true;
   if (usesOneLine && SHELL_METACHAR_PATTERN.test(value.replace(/\r\n|\r|\n/g, " "))) return true;
   if (usesInUrl && (SHELL_METACHAR_PATTERN.test(value) || SHELL_METACHAR_PATTERN.test(encodeURIComponent(value)))) {
     return true;
@@ -128,7 +132,7 @@ export function commandLineForValue(
       if (token === STRING_IN_URL_PLACEHOLDER) return encodeURIComponent(value);
       if (token === STRING_ONE_LINE_PLACEHOLDER) return value.replace(/\r\n|\r|\n/g, " ");
       if (token === COPY_STRING_CLIPBOARD_PLACEHOLDER) return "";
-      return value;
+      return trimTrailingNewlines(value);
     })
     : trimmed.replaceAll(COMMAND_VALUE_TARGETS.file.placeholder, () => value);
   return [prefix.trim(), commandWithValue].filter(Boolean).join(" ");

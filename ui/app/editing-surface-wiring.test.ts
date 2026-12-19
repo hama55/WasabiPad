@@ -144,13 +144,14 @@ describe("Feature: editing-surface-wiring", () => {
   });
 
   // Feature: プライバシーモードと文字コード再読込ガード
-  // Scenario: プライバシーモード切替をエディタとプレビュー両方へ同期し、未保存確認キャンセル時は再読込しない
+  // Scenario: プライバシーモード切替をエディタ・プレビュー・タブ状態へ同期し、未保存確認キャンセル時は再読込しない
   // Given: 未保存変更のある文書と confirmReloadDiscardingEdits が false を返す配線
   // When: onPrivacyMode(true) と onReadEncoding("sjis") を呼ぶ
-  // Then: editor/preview 両方の setPrivacyMode(true) が呼ばれ、reloadWithEncoding は呼ばれない
+  // Then: editor/preview の setPrivacyMode(true) と tabs.syncPrivacyMode(true) が呼ばれ、reloadWithEncoding は呼ばれない
   it("Scenario: プライバシーモードを両方へ反映し未保存確認キャンセル時は再読込しない", async () => {
     const setEditorPrivacy = vi.fn();
     const setPreviewPrivacy = vi.fn();
+    const syncPrivacyMode = vi.fn();
     const reloadWithEncoding = vi.fn();
 
     const wiring = createEditingSurfaceWiring({
@@ -158,7 +159,7 @@ describe("Feature: editing-surface-wiring", () => {
         current: { dirty: true, readOnly: false },
         reloadWithEncoding,
       }) as never,
-      getTabs: () => ({ state: { activeId: "t1" } }) as never,
+      getTabs: () => ({ state: { activeId: "t1" }, syncPrivacyMode }) as never,
       getEditor: () => ({ setPrivacyMode: setEditorPrivacy }) as never,
       getInlinePreview: () => ({}) as never,
       getEditingStatusbar: () => ({}) as never,
@@ -176,6 +177,7 @@ describe("Feature: editing-surface-wiring", () => {
     wiring.hostPorts.statusbar.onPrivacyMode?.(true);
     expect(setEditorPrivacy).toHaveBeenCalledWith(true);
     expect(setPreviewPrivacy).toHaveBeenCalledWith(true);
+    expect(syncPrivacyMode).toHaveBeenCalledWith(true);
 
     await expect(wiring.hostPorts.statusbar.onReadEncoding?.("sjis")).resolves.toBe(false);
     expect(reloadWithEncoding).not.toHaveBeenCalled();

@@ -22,7 +22,7 @@ import { DEFAULT_EDITOR_CONFIG, EditorConfig } from "../shared/editor-config";
 import type { RegisteredCommandMenuPorts } from "../settings/registered-command-menu";
 import { isStandardPreviewAutoOpenEnabled, viewerFormatForPath } from "../shared/viewer-formats";
 import { LineCache, MAX_TEXT_IN_RANGE_BYTES } from "./line-cache";
-import { maskLineForPrivacy, type PrivacyMaskContext } from "./privacy-mode";
+import { maskLineForPrivacy, type PrivacyMaskContext, type PrivacyMaskOptions } from "./privacy-mode";
 import { EditorMutationController } from "./editor-mutation";
 import { LiveViewers } from "./live-viewers";
 import { lineNumberGroups, lineNumberWidth } from "./line-number";
@@ -158,6 +158,7 @@ export class VirtualEditor {
   private lastFindMatch: api.FindResult & SearchHighlightQuery | null = null; // 置換が対象にしてよい直前の一致
   private busy = false; // 全置換チャンク実行中は入力を無効化 (レジューム状態の破損防止)
   private privacyMode = false;
+  private privacyMaskOptions: PrivacyMaskOptions = {};
 
   private onDocChange: (lineCount: number, edits?: api.EditManyItem[]) => void;
   private onCursor: (line: number, col: number) => void;
@@ -1323,6 +1324,11 @@ export class VirtualEditor {
     this.render();
   }
 
+  setPrivacyMaskOptions(options: PrivacyMaskOptions) {
+    this.privacyMaskOptions = { ...options };
+    if (this.privacyMode) this.render();
+  }
+
   private privacyMaskContext(): PrivacyMaskContext {
     const block = this.sel.blockBounds();
     const selection = !block && this.sel.hasSel()
@@ -1341,7 +1347,9 @@ export class VirtualEditor {
   private displayLineText(lineIndex: number, fallback = ""): string {
     const raw = this.lineCache.peek(lineIndex);
     if (raw === undefined) return fallback;
-    return this.privacyMode ? maskLineForPrivacy(raw, lineIndex, this.privacyMaskContext()) : raw;
+    return this.privacyMode
+      ? maskLineForPrivacy(raw, lineIndex, this.privacyMaskContext(), this.privacyMaskOptions)
+      : raw;
   }
 
   private renderVisibleLines(first: number, last: number) {

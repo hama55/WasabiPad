@@ -58,11 +58,22 @@ function clearContextMenus(state: MenuState) {
   }
 }
 
+const SUBMENU_HOVER_DELAY_MS = 250;
+
 export function createMenuController(getRoot: HTMLElement | (() => HTMLElement | null)): MenuController {
   const resolveRoot = typeof getRoot === "function" ? getRoot : () => getRoot;
   let activeMenu: MenuState | null = null;
+  let hoverTimer: number | null = null;
+
+  const clearHoverTimer = () => {
+    if (hoverTimer !== null) {
+      window.clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+  };
 
   const hideMenu = () => {
+    clearHoverTimer();
     const el = resolveRoot();
     if (!el) return;
     el.hidden = true;
@@ -93,23 +104,31 @@ export function createMenuController(getRoot: HTMLElement | (() => HTMLElement |
     positionMenu(panel, x, y);
   };
 
-  const showSubmenu = (state: MenuState, parent: HTMLElement, x: number, y: number, items: MenuItem[]) => {
-    if (activeMenu !== state) return;
+  const closeChildPanels = (state: MenuState, parent: HTMLElement): "context" | "panel" | null => {
     const contextIndex = state.contextPanels.indexOf(parent);
     if (contextIndex >= 0) {
       for (const menu of state.contextPanels.splice(contextIndex + 1)) {
         menu.remove();
       }
-      openOverlayPanel(state, "dd-menu dd-submenu dd-context-menu", state.contextPanels, x, y, items);
-      return;
+      return "context";
     }
     const parentIndex = state.panels.indexOf(parent);
-    if (parentIndex < 0) return;
+    if (parentIndex < 0) return null;
     clearContextMenus(state);
     for (const menu of state.panels.splice(parentIndex + 1)) {
       menu.remove();
     }
-    openOverlayPanel(state, "dd-menu dd-submenu", state.panels, x, y, items);
+    return "panel";
+  };
+
+  const showSubmenu = (state: MenuState, parent: HTMLElement, x: number, y: number, items: MenuItem[]) => {
+    if (activeMenu !== state) return;
+    const layer = closeChildPanels(state, parent);
+    if (layer === "context") {
+      openOverlayPanel(state, "dd-menu dd-submenu dd-context-menu", state.contextPanels, x, y, items);
+    } else if (layer === "panel") {
+      openOverlayPanel(state, "dd-menu dd-submenu", state.panels, x, y, items);
+    }
   };
 
   const renderItems = (state: MenuState, el: HTMLElement, items: MenuItem[]) => {
@@ -156,8 +175,27 @@ export function createMenuController(getRoot: HTMLElement | (() => HTMLElement |
         }
         div.appendChild(trailingGroup);
       }
+      div.addEventListener("mouseenter", () => {
+        if (activeMenu !== state) return;
+        clearHoverTimer();
+        if (hasSubmenu(item)) {
+          hoverTimer = window.setTimeout(() => {
+            hoverTimer = null;
+            const r = div.getBoundingClientRect();
+            showSubmenu(state, el, r.right, r.top, item.sub);
+          }, SUBMENU_HOVER_DELAY_MS);
+        } else {
+          closeChildPanels(state, el);
+        }
+      });
+      if (hasSubmenu(item)) {
+        div.addEventListener("mouseleave", () => {
+          clearHoverTimer();
+        });
+      }
       div.addEventListener("click", (e) => {
         e.stopPropagation();
+        clearHoverTimer();
         if (hasSubmenu(item)) {
           const r = div.getBoundingClientRect();
           showSubmenu(state, el, r.right, r.top, item.sub);

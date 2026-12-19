@@ -52,6 +52,10 @@ fn one_line_value(value: &str) -> String {
     out
 }
 
+fn trim_trailing_newlines(value: &str) -> &str {
+    value.trim_end_matches(['\r', '\n'])
+}
+
 pub fn expand_registered_template(template: &str, value: &str, value_kind: &str) -> String {
     let mut result = String::with_capacity(template.len());
     let mut rest = template;
@@ -72,7 +76,7 @@ pub fn expand_registered_template(template: &str, value: &str, value_kind: &str)
                 continue;
             }
             if let Some(after) = rest.strip_prefix("{string}") {
-                result.push_str(value);
+                result.push_str(trim_trailing_newlines(value));
                 rest = after;
                 continue;
             }
@@ -164,32 +168,64 @@ fn is_shell_executable(executable: &str) -> bool {
     )
 }
 
+fn is_shell_metachar(ch: char) -> bool {
+    matches!(
+        ch,
+        '&' | '|'
+            | '<'
+            | '>'
+            | '^'
+            | '%'
+            | '!'
+            | '"'
+            | '\''
+            | '`'
+            | '$'
+            | ';'
+            | '('
+            | ')'
+            | '{'
+            | '}'
+            | '#'
+            | '@'
+            | '\r'
+            | '\n'
+            | '\0'
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn contains_shell_metachar(value: &str) -> bool {
-    value.chars().any(|ch| {
-        matches!(
-            ch,
-            '&' | '|'
-                | '<'
-                | '>'
-                | '^'
-                | '%'
-                | '!'
-                | '"'
-                | '\''
-                | '`'
-                | '$'
-                | ';'
-                | '('
-                | ')'
-                | '{'
-                | '}'
-                | '#'
-                | '@'
-                | '\r'
-                | '\n'
-                | '\0'
-        )
-    })
+    value.chars().any(is_shell_metachar)
+}
+
+fn shell_metachar_error(subject: &str, value: &str) -> Option<String> {
+    if value.chars().any(|ch| ch == '\r' || ch == '\n') {
+        return Some(format!("シェル実行コマンドには改行を含む{subject}を渡せません"));
+    }
+    let mut found: Vec<char> = Vec::new();
+    for ch in value.chars() {
+        if is_shell_metachar(ch) && !found.contains(&ch) {
+            found.push(ch);
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let symbols: String = found
+        .into_iter()
+        .map(|ch| {
+            if ch == '\0' {
+                "\\0".to_string()
+            } else {
+                ch.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "シェル実行コマンドには安全でない記号（{symbols}）を含む{subject}を渡せません"
+    ))
 }
 
 fn validate_shell_template_value(
@@ -198,23 +234,26 @@ fn validate_shell_template_value(
     effective_value: &str,
 ) -> Result<(), String> {
     if value_kind == "string" {
-        if command.contains("{string}") && contains_shell_metachar(effective_value) {
-            return Err("シェル実行コマンドには安全でない記号を含む文字列を渡せません".to_string());
+        if command.contains("{string}") {
+            if let Some(err) = shell_metachar_error("文字列", trim_trailing_newlines(effective_value))
+            {
+                return Err(err);
+            }
         }
-        if command.contains("{string_one_line}")
-            && contains_shell_metachar(&one_line_value(effective_value))
-        {
-            return Err("シェル実行コマンドには安全でない記号を含む文字列を渡せません".to_string());
+        if command.contains("{string_one_line}") {
+            if let Some(err) = shell_metachar_error("文字列", &one_line_value(effective_value)) {
+                return Err(err);
+            }
         }
-        if command.contains("{string_in_url}") && contains_shell_metachar(effective_value) {
-            return Err(
-                "シェル実行コマンドには安全でない記号を含むURL文字列を渡せません".to_string(),
-            );
+        if command.contains("{string_in_url}") {
+            if let Some(err) = shell_metachar_error("URL文字列", effective_value) {
+                return Err(err);
+            }
         }
-    } else if command.contains("{file}") && contains_shell_metachar(effective_value) {
-        return Err(
-            "シェル実行コマンドには安全でない記号を含むファイルパスを渡せません".to_string(),
-        );
+    } else if command.contains("{file}") {
+        if let Some(err) = shell_metachar_error("ファイルパス", effective_value) {
+            return Err(err);
+        }
     }
     Ok(())
 }
@@ -456,5 +495,51 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    // Feature: 登録コマンドの{string}末尾改行除去とシェル拒否エラーの原因明示
+    // Scenario: 末尾改行付きパスは許可して除去し、途中改行や禁止記号は原因別にエラーを返す
+    // Given: powershell "{string}" および powershell {string} のテンプレート
+    // When: 末尾改行付きパス・途中改行付き文字列・禁止記号付き文字列で prepare_external_command を呼ぶ
+    // Then: 末尾改行付きは除去されて通過し、途中改行は「改行」、禁止記号は該当記号を含むエラーを返す
+    #[test]
+    fn trims_trailing_newlines_for_string_and_reports_specific_shell_error() {
+        let prepared = prepare_external_command(&ExternalCommandRequest {
+            prefix: String::new(),
+            command: r#"powershell "{string}""#.into(),
+            value: "C:\\Work\\scripts\\release.ps1\r\n".into(),
+            value_kind: "string".into(),
+            path: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            prepared,
+            PreparedExternalCommand::ShellCommandLine(
+                r#"powershell "C:\Work\scripts\release.ps1""#.into()
+            )
+        );
+
+        let nl_err = prepare_external_command(&ExternalCommandRequest {
+            prefix: String::new(),
+            command: "powershell {string}".into(),
+            value: "line1\nline2".into(),
+            value_kind: "string".into(),
+            path: String::new(),
+        })
+        .unwrap_err();
+        assert_eq!(nl_err, "シェル実行コマンドには改行を含む文字列を渡せません");
+
+        let sym_err = prepare_external_command(&ExternalCommandRequest {
+            prefix: String::new(),
+            command: "powershell {string}".into(),
+            value: "a & b; & c".into(),
+            value_kind: "string".into(),
+            path: String::new(),
+        })
+        .unwrap_err();
+        assert!(
+            sym_err.contains('&') && sym_err.contains(';') && sym_err.contains("安全でない記号"),
+            "unexpected error message: {sym_err}"
+        );
     }
 }

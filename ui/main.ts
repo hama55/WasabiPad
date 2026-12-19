@@ -379,6 +379,11 @@ export async function bootstrapApp(): Promise<void> {
           preview.onTabsChanged(state.tabs.map((tab) => tab.id));
           if (!secondaryInstance) setSetting("openTabs", state);
         },
+        onPrivacyModeChange: (on) => {
+          editingStatusbar.setPrivacyMode(on);
+          editor.setPrivacyMode(on);
+          preview.setPrivacyMode(on);
+        },
         workspace: {
           capture: () => ({ ...sidebar.captureViewState(), fileTreeWidth: paneLayout.getManualSidebarWidth(), gitPreviewPath: preview.getGitPreviewPath() }),
           reset: () => { preview.resetGitPreview(); sidebar.resetViewState(); },

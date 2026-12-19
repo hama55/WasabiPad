@@ -3223,4 +3223,45 @@ describe("Feature: TabManager", () => {
     await manager.reopenLastClosed();
     expect(manager.state.tabs.find((t) => t.id === "b")?.fileTreeSort).toBeUndefined();
   });
+
+  // Feature: プライバシーモードのタブ単位保持と再起動復元
+  // Scenario: タブごとにプライバシーモード状態を保存・復元し、タブ切替時に通知する
+  // Given: tab-a (privacyMode: true) と tab-b (未指定) の保存済みセッションがある
+  // When: 初期化後に tab-b へ切り替え、tab-b で privacyMode を有効化して再び tab-a を経て tab-b に戻る
+  // Then: 各タブの状態が StoredTabs に保存され、切替時に onPrivacyModeChange が対応値で呼ばれる
+  it("Scenario: タブごとにプライバシーモードを記憶・復元し、切替時に同期通知する", async () => {
+    const { doc, host } = fixture();
+    const changes: StoredTabs[] = [];
+    const privacyChanges: boolean[] = [];
+    const manager = new TabManager(host, doc, {
+      onChange: (state) => changes.push(state),
+      onPrivacyModeChange: (on) => privacyChanges.push(on),
+    }, registeredCommandPorts);
+
+    await manager.init({
+      tabs: [
+        { id: "a", path: "C:\\work\\a.txt", kind: "file", label: "a.txt", privacyMode: true },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+      ],
+      activeId: "a",
+    }, null);
+    expect(privacyChanges).toEqual([true]);
+
+    await manager.activate("b");
+    expect(privacyChanges).toEqual([true, false]);
+
+    manager.syncPrivacyMode(true);
+    expect(changes.at(-1)?.tabs.find((t) => t.id === "b")?.privacyMode).toBe(true);
+
+    manager.syncPrivacyMode(false);
+    expect(changes.at(-1)?.tabs.find((t) => t.id === "b")?.privacyMode).toBeUndefined();
+    expect(changes.at(-1)?.tabs.find((t) => t.id === "a")?.privacyMode).toBe(true);
+
+    // 最後の1タブ（ON）を閉じて新規空タブへ置き換わる際に OFF を通知する
+    await manager.close("b");
+    await manager.activate("a");
+    privacyChanges.length = 0;
+    await manager.close("a");
+    expect(privacyChanges).toEqual([false]);
+  });
 });

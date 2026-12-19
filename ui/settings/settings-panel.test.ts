@@ -28,6 +28,9 @@ function makePorts(
     fontSize: 14,
     pastedImageWidthEnabled: true,
     pastedImageWidth: 900,
+    privacyVisibleRadius: 10,
+    privacyMaskFullWidth: "・",
+    privacyMaskHalfWidth: ":",
     previewFontSize: 14,
     previewOpenPlacement: "right",
     previewLastPlacement: "right",
@@ -1100,5 +1103,42 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
     aiBox.checked = false;
     aiBox.dispatchEvent(new Event("change"));
     expect(ports.setSetting).toHaveBeenCalledWith("markdownMathAiCopyRecoveryEnabled", false);
+  });
+
+  // Feature: プライバシーモード設定UI
+  // Scenario: エディタカテゴリで表示文字数と全角・半角隠蔽文字を変更し、不正な隠蔽文字は拒否して直前値を維持する
+  // Given: 初期値 (radius=10, fullWidth='・', halfWidth=':') で設定モーダルを開く
+  // When: 表示文字数に 5、全角に 'ab' (不正)、全角に '■' (有効)、半角に '*' (有効) を入力して change を発火する
+  // Then: 有効値のみ setSetting に渡され、不正値時は直前の有効値へ戻る
+  it("Scenario: エディタ設定でプライバシーモードの表示文字数と隠蔽文字を検証・保存する", () => {
+    const ports = makePorts();
+    openSettingsModal(ports);
+    const editorSection = document.getElementById("settings-editor")!;
+    const radiusInput = editorSection.querySelector<HTMLInputElement>('[data-setting="privacy-visible-radius"]')!;
+    const fullInput = editorSection.querySelector<HTMLInputElement>('[data-setting="privacy-mask-full-width"]')!;
+    const halfInput = editorSection.querySelector<HTMLInputElement>('[data-setting="privacy-mask-half-width"]')!;
+
+    radiusInput.value = "";
+    radiusInput.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).not.toHaveBeenCalledWith("privacyVisibleRadius", 0);
+    expect(radiusInput.value).toBe("10");
+
+    radiusInput.value = "5";
+    radiusInput.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).toHaveBeenCalledWith("privacyVisibleRadius", 5);
+
+    fullInput.value = "ab";
+    fullInput.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).not.toHaveBeenCalledWith("privacyMaskFullWidth", "ab");
+    expect(fullInput.value).toBe("・");
+    expect(fullInput.validity.customError).toBe(false);
+
+    fullInput.value = "■";
+    fullInput.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).toHaveBeenCalledWith("privacyMaskFullWidth", "■");
+
+    halfInput.value = "*";
+    halfInput.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).toHaveBeenCalledWith("privacyMaskHalfWidth", "*");
   });
 });

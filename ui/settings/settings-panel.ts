@@ -16,7 +16,11 @@ import { registeredStringLabel } from "./registered-strings";
 import { confirmMessage, showMessage } from "../shared/prompt";
 import {
   isValidPastedImageWidth,
+  isValidPrivacyMaskChar,
+  isValidPrivacyVisibleRadius,
   MAX_PASTED_IMAGE_WIDTH,
+  MAX_PRIVACY_VISIBLE_RADIUS,
+  MIN_PRIVACY_VISIBLE_RADIUS,
   isValidSqlitePreviewRows,
   isValidMarkdownLineHeight,
   MAX_MARKDOWN_LINE_HEIGHT,
@@ -194,6 +198,7 @@ export function openSettingsModal(
       build: () => [
         ...buildCommonSettingFields(ports, EDITOR_SETTING_KEYS),
         pastedImageWidthField(ports),
+        privacyModeSettingsField(ports),
       ],
     },
     {
@@ -867,6 +872,66 @@ function pastedImageWidthField(ports: SettingsPanelPorts): HTMLElement {
   return group;
 }
 
+function privacyMaskCharField(
+  labelText: string,
+  setting: string,
+  getCurrent: () => string,
+  onChange: (value: string) => void,
+): HTMLElement {
+  const row = document.createElement("label");
+  row.className = "settings-field";
+  const label = document.createElement("span");
+  label.textContent = labelText;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.dataset.setting = setting;
+  input.spellcheck = false;
+  input.value = getCurrent();
+  input.addEventListener("change", () => {
+    const candidate = input.value;
+    if (!isValidPrivacyMaskChar(candidate)) {
+      input.setCustomValidity("空白・改行・制御文字を除く1文字を入力してください");
+      input.reportValidity();
+      input.value = getCurrent();
+      input.setCustomValidity("");
+      return;
+    }
+    input.setCustomValidity("");
+    onChange(candidate);
+  });
+  row.append(label, input);
+  return row;
+}
+
+function privacyModeSettingsField(ports: SettingsPanelPorts): HTMLElement {
+  const group = document.createElement("div");
+  const radiusRow = numberField(
+    "プライバシーモード表示文字数（前後）",
+    "privacy-visible-radius",
+    ports.getSetting("privacyVisibleRadius"),
+    (value) => ports.setSetting("privacyVisibleRadius", value),
+    {
+      min: MIN_PRIVACY_VISIBLE_RADIUS,
+      max: MAX_PRIVACY_VISIBLE_RADIUS,
+      isValid: isValidPrivacyVisibleRadius,
+    },
+  );
+  const fullWidthRow = privacyMaskCharField(
+    "プライバシーモード隠蔽文字（全角）",
+    "privacy-mask-full-width",
+    () => ports.getSetting("privacyMaskFullWidth"),
+    (value) => ports.setSetting("privacyMaskFullWidth", value),
+  );
+  const halfWidthRow = privacyMaskCharField(
+    "プライバシーモード隠蔽文字（半角）",
+    "privacy-mask-half-width",
+    () => ports.getSetting("privacyMaskHalfWidth"),
+    (value) => ports.setSetting("privacyMaskHalfWidth", value),
+  );
+  group.append(radiusRow, fullWidthRow, halfWidthRow);
+  return group;
+}
+
 function markdownMathField(ports: SettingsPanelPorts): HTMLElement {
   const group = document.createElement("div");
   const aiRow = checkboxField(
@@ -1130,8 +1195,9 @@ function numberField(
   input.step = String(options.step ?? 1);
   input.value = String(current);
   input.addEventListener("change", () => {
-    const value = Number(input.value);
-    if (!(options.isValid ?? isValidFontSize)(value)) {
+    const raw = input.value.trim();
+    const value = Number(raw);
+    if (raw === "" || !(options.isValid ?? isValidFontSize)(value)) {
       input.value = String(current);
       return;
     }

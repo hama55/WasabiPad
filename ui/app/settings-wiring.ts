@@ -67,6 +67,9 @@ export function createSettingsWiring(deps: SettingsWiringDeps): SettingsWiring {
     setIndent: (size) => {
       deps.getEditor().setTabSize(deps.getEditingStatusbar().setIndent(size));
     },
+    setPrivacyMaskOptions: (options) => {
+      deps.getEditor().setPrivacyMaskOptions(options);
+    },
     setPreviewFontFamily: (family) => deps.getInlinePreview().setFontFamily(family),
     setPreviewFontSize: (size) => deps.getInlinePreview().setFontSize(size),
     setMarkdownSoftBreaks: (enabled) => deps.getInlinePreview().setMarkdownSoftBreaks(enabled),

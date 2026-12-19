@@ -21,7 +21,8 @@ export function formatFileSize(bytes: number): string {
 }
 
 export const formatLineCount = (count: number) => `${count.toLocaleString("ja-JP")} 行`;
-export const formatCursor = (line: number, column: number) => `${line}行 ${column}列`;
+export const formatCursor = (line: number, column: number) =>
+  `${line.toLocaleString("ja-JP")}行 ${column.toLocaleString("ja-JP")}列`;
 export function formatModifiedAt(timestamp: number | null, now = Date.now()): string {
   if (timestamp === null) return "";
   const date = new Date(timestamp);

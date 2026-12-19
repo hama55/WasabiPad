@@ -169,4 +169,64 @@ describe("Feature: menu", () => {
     expect(customRoot.hidden).toBe(true);
     expect(customRoot.childElementCount).toBe(0);
   });
+
+  // Feature: 右クリックメニューのサブメニュー自動展開
+  // Scenario: サブメニュー項目へ一定時間マウスを乗せるとクリックせずに自動展開される
+  // Given: 親「その他」(サブメニュー「削除」)と通常項目「開く」が表示されている
+  // When: 「その他」に mouseenter し、250ms 経過させる
+  // Then: クリックしていなくてもサブメニュー「削除」が表示され、その後「開く」に mouseenter すると閉じる
+  it("Scenario: ホバー遅延後にサブメニューを自動展開し、別通常項目ホバーで閉じる", () => {
+    vi.useFakeTimers();
+    try {
+      const dropdown = document.getElementById("dropdown")!;
+      showMenu(0, 0, [
+        {
+          label: "その他",
+          iconClass: MENU_ICON.more,
+          sub: [{ label: "削除", iconClass: MENU_ICON.delete, action: vi.fn() }],
+        },
+        { label: "開く", iconClass: MENU_ICON.more, action: vi.fn() },
+      ]);
+
+      const items = dropdown.querySelectorAll<HTMLElement>(":scope > .dd-item");
+      items[0].dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+      vi.advanceTimersByTime(249);
+      expect(dropdown.querySelector(".dd-submenu")).toBeNull();
+
+      vi.advanceTimersByTime(1);
+      expect(dropdown.querySelector(".dd-submenu .dd-item")?.textContent).toBe("削除");
+
+      items[1].dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+      expect(dropdown.querySelector(".dd-submenu")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Feature: 右クリックメニューのサブメニュー自動展開
+  // Scenario: 遅延時間前にマウスが離れた場合はサブメニューを開かない
+  // Given: 親「その他」(サブメニュー「削除」)が表示されている
+  // When: 「その他」に mouseenter し、100ms 後に mouseleave してから 300ms 経過させる
+  // Then: サブメニューは開かない
+  it("Scenario: 遅延時間前にmouseleaveしたら自動展開をキャンセルする", () => {
+    vi.useFakeTimers();
+    try {
+      const dropdown = document.getElementById("dropdown")!;
+      showMenu(0, 0, [{
+        label: "その他",
+        iconClass: MENU_ICON.more,
+        sub: [{ label: "削除", iconClass: MENU_ICON.delete, action: vi.fn() }],
+      }]);
+
+      const item = dropdown.querySelector<HTMLElement>(":scope > .dd-item")!;
+      item.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+      vi.advanceTimersByTime(100);
+      item.dispatchEvent(new MouseEvent("mouseleave", { bubbles: false }));
+      vi.advanceTimersByTime(300);
+
+      expect(dropdown.querySelector(".dd-submenu")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -152,10 +152,9 @@ export class EditingStatusBar {
     const privacyButton = this.host.querySelector<HTMLButtonElement>("#st-privacy");
     privacyButton?.addEventListener("click", () => {
       this.run("プライバシーモードを切り替えられませんでした", () => {
-        this.privacyMode = !this.privacyMode;
-        privacyButton.textContent = `プライバシー: ${this.privacyMode ? "オン" : "オフ"}`;
-        privacyButton.setAttribute("aria-pressed", String(this.privacyMode));
-        this.ports.onPrivacyMode?.(this.privacyMode);
+        const next = !this.privacyMode;
+        this.setPrivacyMode(next);
+        this.ports.onPrivacyMode?.(next);
       });
     });
     this.indentSelect.addEventListener("change", () => {
@@ -246,6 +245,14 @@ export class EditingStatusBar {
     this.fontSizeSelect.value = String(this.committedFontSize);
     this.run("文字サイズをプレビューできませんでした", () =>
       this.ports.onPreviewFontSize?.(this.committedFontSize));
+  }
+
+  setPrivacyMode(on: boolean) {
+    this.privacyMode = on;
+    const privacyButton = this.host.querySelector<HTMLButtonElement>("#st-privacy");
+    if (!privacyButton) return;
+    privacyButton.textContent = `プライバシー: ${on ? "オン" : "オフ"}`;
+    privacyButton.setAttribute("aria-pressed", String(on));
   }
 
   setCursor(line: number, col: number) {

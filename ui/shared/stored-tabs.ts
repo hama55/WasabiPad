@@ -16,6 +16,7 @@ export interface StoredTab {
   selectedLine?: number;
   fileTreeWidth?: number;
   fileTreeSort?: TreeSortState;
+  privacyMode?: boolean;
 }
 
 export interface StoredTabs {
@@ -51,6 +52,7 @@ export function isStoredTab(value: unknown): value is StoredTab {
     && (!("fileTreeWidth" in candidate) || candidate.fileTreeWidth === undefined
       || (typeof candidate.fileTreeWidth === "number" && Number.isFinite(candidate.fileTreeWidth)))
     && (!("fileTreeSort" in candidate) || candidate.fileTreeSort === undefined || isTreeSortState(candidate.fileTreeSort))
+    && (!("privacyMode" in candidate) || candidate.privacyMode === undefined || typeof candidate.privacyMode === "boolean")
     && (!("viewState" in candidate) || candidate.viewState === undefined || isEditorViewState(candidate.viewState));
 }
 
@@ -78,6 +80,9 @@ export function normalizeStoredTabs(value: unknown): StoredTabs | null {
     }
     if ("fileTreeSort" in cleaned && cleaned.fileTreeSort !== undefined && !isTreeSortState(cleaned.fileTreeSort)) {
       delete cleaned.fileTreeSort;
+    }
+    if ("privacyMode" in cleaned && cleaned.privacyMode !== undefined && typeof cleaned.privacyMode !== "boolean") {
+      delete cleaned.privacyMode;
     }
     return isStoredTab(cleaned) ? cleaned : null;
   });
