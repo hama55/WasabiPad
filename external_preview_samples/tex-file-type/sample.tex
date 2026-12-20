@@ -1,0 +1,26 @@
+\documentclass[a4paper]{ltjsarticle}
+\usepackage{amsmath,amssymb}
+
+\title{WasabiPad 外部プレビュー サンプル（TeX）}
+\author{WasabiPad Sample}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{概要}
+この文書は、WasabiPad の外部プレビュー（ファイル出力方式）で \texttt{.tex} ファイルをプレビューするためのサンプルです。
+\texttt{lualatex} で PDF を生成し、\texttt{dvisvgm} で各ページを SVG へ変換して \texttt{index.html} に並べて表示します。
+
+\section{数式の例}
+ラプラス変換の定義は次のとおりです。
+\[
+  \mathcal{L}\{f(t)\}(s) = \int_0^\infty f(t)\,e^{-st}\,dt
+\]
+
+RC 回路の微分方程式 $RC\frac{dV}{dt} + V = 0$ の解は次式で表されます。
+\[
+  V(t) = V_0 e^{-t / RC}
+\]
+
+\end{document}

@@ -109,7 +109,6 @@ export interface ViewerSettingsPatch {
   markdownLineHeight?: number;
   markdownHeadingUnderlines?: boolean;
   markdownMathEnabled?: boolean;
-  markdownMathAiCopyRecoveryEnabled?: boolean;
   enabledStandardPreviews?: Partial<EnabledStandardPreviews>;
   previewCacheDirectory?: string | null;
 }
@@ -274,7 +273,6 @@ function isViewerSettingsPatch(value: unknown): value is ViewerSettingsPatch {
   if (p.markdownLineHeight !== undefined && (typeof p.markdownLineHeight !== "number" || !Number.isFinite(p.markdownLineHeight))) return false;
   if (p.markdownHeadingUnderlines !== undefined && typeof p.markdownHeadingUnderlines !== "boolean") return false;
   if (p.markdownMathEnabled !== undefined && typeof p.markdownMathEnabled !== "boolean") return false;
-  if (p.markdownMathAiCopyRecoveryEnabled !== undefined && typeof p.markdownMathAiCopyRecoveryEnabled !== "boolean") return false;
   if (p.enabledStandardPreviews !== undefined && (typeof p.enabledStandardPreviews !== "object" || p.enabledStandardPreviews === null || Array.isArray(p.enabledStandardPreviews))) return false;
   if (p.previewCacheDirectory !== undefined && p.previewCacheDirectory !== null && typeof p.previewCacheDirectory !== "string") return false;
   return true;

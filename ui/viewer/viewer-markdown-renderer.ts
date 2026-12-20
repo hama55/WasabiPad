@@ -42,7 +42,6 @@ export interface MarkdownRenderOptions {
   isInlineViewer?: boolean;
   inlineEditable?: boolean;
   mathEnabled?: boolean;
-  aiCopyRecoveryEnabled?: boolean;
 }
 
 export const MARKDOWN_IMAGE_SOURCE_ATTRIBUTE = "data-wasabipad-src";
@@ -469,9 +468,8 @@ export function renderMarkdownDocument(
   const article = document.createElement("article");
   article.dataset.markdownSource = text;
   const mathEnabled = options.mathEnabled === true;
-  const aiCopyRecoveryEnabled = mathEnabled && options.aiCopyRecoveryEnabled !== false;
   const mathSpans = mathEnabled
-    ? extractMarkdownMathFromSource(text, { mathEnabled, aiCopyRecoveryEnabled })
+    ? extractMarkdownMathFromSource(text, { mathEnabled })
     : [];
   const parseSource = mathSpans.length > 0 ? buildMaskedMarkdownSource(text, mathSpans) : text;
   const processor = remark().use(remarkGfm, { singleTilde: false });

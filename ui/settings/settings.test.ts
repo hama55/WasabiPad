@@ -275,29 +275,25 @@ describe("Feature: settings", () => {
     expect(parseSettings(JSON.stringify({ markdownHeadingUnderlines: "true" })).markdownHeadingUnderlines).toBe(false);
   });
 
-  // Feature: Markdown数式表示とAIコピペ数式の自動復元
-  // Scenario: 数式表示とAIコピペ自動復元設定の既定値・明示値・不正値を安全に復元する
-  // Given: markdownMathEnabledとmarkdownMathAiCopyRecoveryEnabledが未設定・false・不正値として保存されている
+  // Feature: Markdown数式表示
+  // Scenario: 数式表示設定の既定値・明示値・不正値を安全に復元する
+  // Given: markdownMathEnabledが未設定・false・不正値として保存されている
   // When: `parseSettings`を呼ぶ
-  // Then: 既定値は両方true、明示したbooleanだけ復元し、不正値はtrueへ戻す
-  it("Scenario: Markdown数式表示とAIコピペ自動復元設定を安全に復元する", () => {
+  // Then: 既定値はtrue、明示したbooleanだけ復元し、不正値はtrueへ戻す
+  it("Scenario: Markdown数式表示設定を安全に復元する", () => {
     const defaults = parseSettings("{}");
     expect(defaults.markdownMathEnabled).toBe(true);
-    expect(defaults.markdownMathAiCopyRecoveryEnabled).toBe(true);
+    expect("markdownMathAiCopyRecoveryEnabled" in defaults).toBe(false);
 
     const disabled = parseSettings(JSON.stringify({
       markdownMathEnabled: false,
-      markdownMathAiCopyRecoveryEnabled: false,
     }));
     expect(disabled.markdownMathEnabled).toBe(false);
-    expect(disabled.markdownMathAiCopyRecoveryEnabled).toBe(false);
 
     const invalid = parseSettings(JSON.stringify({
       markdownMathEnabled: "false",
-      markdownMathAiCopyRecoveryEnabled: 0,
     }));
     expect(invalid.markdownMathEnabled).toBe(true);
-    expect(invalid.markdownMathAiCopyRecoveryEnabled).toBe(true);
   });
 
   // Given: SQLiteプレビュー行数が未設定・大きな正整数・0・小数として保存されている

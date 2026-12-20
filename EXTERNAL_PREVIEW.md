@@ -35,12 +35,12 @@ WasabiPad本体に組み込まれた標準プレビュー以外は、配布元�
 
 ## サンプル
 
-リポジトリ直下の `external_preview/` に、Windows PowerShell で動作する最小サンプルを用意しています。
+リポジトリ直下の `external_preview_samples/` に、Windows PowerShell で動作する実用サンプルを用意しています。
 
-- `external_preview/file-aaa/`: ファイル出力（`{output}`）のサンプル
-- `external_preview/memory-aaa/`: メモリ出力（標準出力）のサンプル
+- `external_preview_samples/tex-file-type/`: **ファイル出力（`{output}`）** のサンプル（`.tex` → `lualatex` ＋ `dvisvgm` で全ページ SVG 生成し `index.html` に表示。TeX Live / MiKTeX の導入が必要）
+- `external_preview_samples/dll-memory-type/`: **メモリ出力（標準出力）** のサンプル（`.dll` の PE ヘッダ・バージョン情報・エクスポート関数一覧・インポート DLL 一覧を PowerShell 単体で単一 HTML 出力。追加ツール不要）
 
-登録手順と動作確認方法は各フォルダの `README.md` を参照してください。
+前提ツールの導入方法、登録コマンド、動作確認方法は各フォルダの `README.md` を参照してください。
 
 ## 管理と注意
 

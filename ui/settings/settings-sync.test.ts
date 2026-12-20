@@ -85,7 +85,6 @@ describe("Feature: 設定初期化のUI同期", () => {
       setMarkdownLineHeight: vi.fn(),
       setMarkdownHeadingUnderlines: vi.fn(),
       setMarkdownMathEnabled: vi.fn(),
-      setMarkdownMathAiCopyRecoveryEnabled: vi.fn(),
       setEnabledStandardPreviews: vi.fn(),
       setPreviewCacheDirectory: vi.fn(),
       syncSidebar: vi.fn(),

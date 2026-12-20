@@ -7,7 +7,6 @@ export interface MarkdownMathSpan {
   end: number;
   latex: string;
   displayMode: boolean;
-  source: "standard" | "ai-recovery";
 }
 
 export interface ProtectedRange {
@@ -18,14 +17,12 @@ export interface ProtectedRange {
 export interface LeafBlock {
   start: number;
   end: number;
-  isParagraph: boolean;
   inBlockquote: boolean;
   protectedRanges: ProtectedRange[];
 }
 
 export interface MarkdownMathExtractOptions {
   mathEnabled: boolean;
-  aiCopyRecoveryEnabled: boolean;
 }
 
 type MdastNode = {
@@ -38,220 +35,8 @@ type MdastNode = {
   children?: MdastNode[];
 };
 
-const LATEX_SYMBOL_MAP: Record<string, readonly string[]> = {
-  // Greek lowercase
-  alpha: ["α"],
-  beta: ["β"],
-  gamma: ["γ"],
-  delta: ["δ"],
-  epsilon: ["ϵ", "ε"],
-  varepsilon: ["ε", "ϵ"],
-  zeta: ["ζ"],
-  eta: ["η"],
-  theta: ["θ"],
-  vartheta: ["ϑ", "θ"],
-  iota: ["ι"],
-  kappa: ["κ"],
-  lambda: ["λ"],
-  mu: ["μ"],
-  nu: ["ν"],
-  xi: ["ξ"],
-  pi: ["π"],
-  varpi: ["ϖ", "π"],
-  rho: ["ρ"],
-  varrho: ["ϱ", "ρ"],
-  sigma: ["σ"],
-  varsigma: ["ς", "σ"],
-  tau: ["τ"],
-  upsilon: ["υ"],
-  phi: ["ϕ", "φ"],
-  varphi: ["φ", "ϕ"],
-  chi: ["χ"],
-  psi: ["ψ"],
-  omega: ["ω"],
-  // Greek uppercase
-  Gamma: ["Γ"],
-  Delta: ["Δ"],
-  Theta: ["Θ"],
-  Lambda: ["Λ"],
-  Xi: ["Ξ"],
-  Pi: ["Π"],
-  Sigma: ["Σ"],
-  Upsilon: ["Υ"],
-  Phi: ["Φ"],
-  Psi: ["Ψ"],
-  Omega: ["Ω"],
-  // Dots & operators & relations
-  cdots: ["⋯", "...", "…"],
-  ldots: ["…", "..."],
-  dots: ["…", "⋯", "..."],
-  vdots: ["⋮"],
-  ddots: ["⋱"],
-  times: ["×"],
-  cdot: ["⋅", "·"],
-  div: ["÷"],
-  pm: ["±"],
-  mp: ["∓"],
-  le: ["≤"],
-  leq: ["≤"],
-  ge: ["≥"],
-  geq: ["≥"],
-  ne: ["≠"],
-  neq: ["≠"],
-  approx: ["≈"],
-  equiv: ["≡"],
-  sim: ["∼", "~"],
-  simeq: ["≃"],
-  cong: ["≅"],
-  propto: ["∝"],
-  to: ["→"],
-  rightarrow: ["→"],
-  leftarrow: ["←"],
-  leftrightarrow: ["↔"],
-  Rightarrow: ["⇒"],
-  Leftarrow: ["⇐"],
-  Leftrightarrow: ["⇔"],
-  mapsto: ["↦"],
-  infty: ["∞"],
-  int: ["∫"],
-  iint: ["∬"],
-  iiint: ["∭"],
-  oint: ["∮"],
-  sum: ["∑"],
-  prod: ["∏"],
-  partial: ["∂"],
-  nabla: ["∇"],
-  in: ["∈"],
-  notin: ["∉"],
-  subset: ["⊂"],
-  subseteq: ["⊆"],
-  supset: ["⊃"],
-  supseteq: ["⊇"],
-  cup: ["∪"],
-  cap: ["∩"],
-  emptyset: ["∅"],
-  varnothing: ["∅"],
-  forall: ["∀"],
-  exists: ["∃"],
-  neg: ["¬"],
-  land: ["∧"],
-  lor: ["∨"],
-  angle: ["∠"],
-  perp: ["⊥"],
-  parallel: ["∥"],
-  circ: ["∘"],
-  deg: ["°"],
-  hbar: ["ℏ"],
-  ell: ["ℓ"],
-  Re: ["ℜ", "Re"],
-  Im: ["ℑ", "Im"],
-  // Standard functions
-  sin: ["sin"],
-  cos: ["cos"],
-  tan: ["tan"],
-  cot: ["cot"],
-  sec: ["sec"],
-  csc: ["csc"],
-  arcsin: ["arcsin"],
-  arccos: ["arccos"],
-  arctan: ["arctan"],
-  sinh: ["sinh"],
-  cosh: ["cosh"],
-  tanh: ["tanh"],
-  log: ["log"],
-  ln: ["ln"],
-  exp: ["exp"],
-  lim: ["lim"],
-  sup: ["sup"],
-  inf: ["inf"],
-  max: ["max"],
-  min: ["min"],
-  det: ["det"],
-  dim: ["dim"],
-  ker: ["ker"],
-  arg: ["arg"],
-  gcd: ["gcd"],
-  mod: ["mod"],
-  // Spacing commands (consume nothing in visual)
-  quad: [""],
-  qquad: [""],
-  enspace: [""],
-  thinspace: [""],
-  medspace: [""],
-  thickspace: [""],
-  negthinspace: [""],
-  nonumber: [""],
-  notag: [""],
-  limits: [""],
-  nolimits: [""],
-  displaystyle: [""],
-  textstyle: [""],
-  scriptstyle: [""],
-};
-
-const FRAC_COMMANDS = new Set(["frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom"]);
-const UNARY_WRAPPER_COMMANDS = new Set([
-  "mathcal",
-  "mathbb",
-  "mathbf",
-  "mathrm",
-  "mathit",
-  "mathsf",
-  "mathtt",
-  "mathfrak",
-  "mathscr",
-  "boldsymbol",
-  "bm",
-  "text",
-  "textbf",
-  "textit",
-  "textrm",
-  "operatorname",
-  "hat",
-  "widehat",
-  "bar",
-  "tilde",
-  "widetilde",
-  "vec",
-  "dot",
-  "ddot",
-  "overline",
-  "underline",
-  "overbrace",
-  "underbrace",
-  "boxed",
-  "cancel",
-  "phantom",
-]);
-const DELIM_SIZING_COMMANDS = new Set([
-  "left",
-  "right",
-  "big",
-  "Big",
-  "bigg",
-  "Bigg",
-  "bigl",
-  "bigr",
-  "Bigl",
-  "Bigr",
-  "biggl",
-  "biggr",
-  "Biggl",
-  "Biggr",
-]);
-
-const SINGLE_LETTER_BOUNDARY_RE = /[\s、。，．「『（【([<」』）】)\]>,.;:!?！？・：；\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-
 function isAsciiDigit(ch: string | undefined): boolean {
   return ch !== undefined && ch >= "0" && ch <= "9";
-}
-
-function isAsciiLetter(ch: string | undefined): boolean {
-  return ch !== undefined && ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z"));
-}
-
-function isAsciiAlnum(ch: string | undefined): boolean {
-  return isAsciiLetter(ch) || isAsciiDigit(ch);
 }
 
 function isWhitespace(ch: string | undefined): boolean {
@@ -349,7 +134,6 @@ export function collectMarkdownMathTargets(source: string): LeafBlock[] {
         blocks.push({
           start,
           end,
-          isParagraph: node.type === "paragraph",
           inBlockquote,
           protectedRanges: mergeRanges(protectedRanges),
         });
@@ -427,7 +211,6 @@ function extractStandardMathInSegment(
             end: close + 2,
             latex: rawInner,
             displayMode: true,
-            source: "standard",
           });
           i = close + 2;
           continue;
@@ -447,7 +230,6 @@ function extractStandardMathInSegment(
             end: close + 2,
             latex: rawInner,
             displayMode: true,
-            source: "standard",
           });
           i = close + 2;
           continue;
@@ -467,7 +249,6 @@ function extractStandardMathInSegment(
             end: close + 2,
             latex: rawInner,
             displayMode: false,
-            source: "standard",
           });
           i = close + 2;
           continue;
@@ -493,7 +274,6 @@ function extractStandardMathInSegment(
                 end: close + 1,
                 latex: rawInner,
                 displayMode: false,
-                source: "standard",
               });
               i = close + 1;
               continue;
@@ -509,346 +289,6 @@ function extractStandardMathInSegment(
   return spans;
 }
 
-// --- AI Copy-Paste Duplicated Math Recovery ---
-
-interface MatchResult {
-  latexEnd: number;
-  hasTexSyntax: boolean;
-  hasVisualNormalization: boolean;
-}
-
-function matchLatexToVisual(
-  text: string,
-  visStart: number,
-  latexStart: number,
-  segEnd: number,
-): MatchResult | null {
-  const visual = text.slice(visStart, latexStart);
-  if (visual.length === 0) return null;
-  if (isWhitespace(visual[0]) || isWhitespace(visual[visual.length - 1])) return null;
-
-  let hasTexSyntax = false;
-  let hasVisualNormalization = false;
-  let vIdx = 0;
-  let p = latexStart;
-
-  const consumeVisualLiteral = (expected: string): boolean => {
-    if (expected.length === 0) return true;
-    if (visual.startsWith(expected, vIdx)) {
-      vIdx += expected.length;
-      return true;
-    }
-    return false;
-  };
-
-  const consumeVisualChar = (latexChar: string): boolean => {
-    if (vIdx >= visual.length) return false;
-    const vc = visual[vIdx];
-    if (vc === latexChar) {
-      vIdx += 1;
-      return true;
-    }
-    if (latexChar === "-" && vc === "\u2212") {
-      vIdx += 1;
-      hasVisualNormalization = true;
-      return true;
-    }
-    if (latexChar === "'" && vc === "\u2032") {
-      vIdx += 1;
-      hasVisualNormalization = true;
-      return true;
-    }
-    return false;
-  };
-
-  const skipLatexSpaces = () => {
-    while (p < segEnd && (text[p] === " " || text[p] === "\t")) p += 1;
-  };
-
-  const consumeGroupOrAtom = (depth: number): boolean => {
-    if (depth > 16) return false;
-    skipLatexSpaces();
-    if (p >= segEnd) return false;
-    if (text[p] === "{") {
-      p += 1;
-      while (p < segEnd && text[p] !== "}") {
-        if (!consumeOneToken(depth + 1)) return false;
-      }
-      if (p >= segEnd || text[p] !== "}") return false;
-      p += 1;
-      return true;
-    }
-    return consumeOneToken(depth + 1);
-  };
-
-  const readBracedText = (): string | null => {
-    skipLatexSpaces();
-    if (p >= segEnd || text[p] !== "{") return null;
-    const start = p + 1;
-    let close = start;
-    while (close < segEnd && text[close] !== "}") close += 1;
-    if (close >= segEnd) return null;
-    const content = text.slice(start, close);
-    p = close + 1;
-    return content;
-  };
-
-  const consumeOneToken = (depth: number): boolean => {
-    if (depth > 16 || p >= segEnd) return false;
-    const ch = text[p];
-
-    if (ch === " " || ch === "\t") {
-      p += 1;
-      return true;
-    }
-    if (ch === "\r" || ch === "\n") return false;
-
-    if (ch === "_" || ch === "^") {
-      hasTexSyntax = true;
-      p += 1;
-      return consumeGroupOrAtom(depth + 1);
-    }
-
-    if (ch === "{") {
-      hasTexSyntax = true;
-      p += 1;
-      while (p < segEnd && text[p] !== "}") {
-        if (!consumeOneToken(depth + 1)) return false;
-      }
-      if (p >= segEnd || text[p] !== "}") return false;
-      p += 1;
-      return true;
-    }
-
-    if (ch === "}") return false;
-
-    if (ch === "\\") {
-      if (p + 1 >= segEnd) return false;
-      const next = text[p + 1];
-      if (!isAsciiLetter(next)) {
-        // Escaped symbol or spacing command like \, \; \! \{ \} \\
-        hasTexSyntax = true;
-        p += 2;
-        if (next === "," || next === ";" || next === ":" || next === "!" || next === " " || next === "\\") {
-          return true;
-        }
-        if (next === "|") {
-          return consumeVisualLiteral("∥") || consumeVisualLiteral("|");
-        }
-        return consumeVisualChar(next);
-      }
-      let cmdEnd = p + 1;
-      while (cmdEnd < segEnd && isAsciiLetter(text[cmdEnd])) cmdEnd += 1;
-      const cmd = text.slice(p + 1, cmdEnd);
-      p = cmdEnd;
-      hasTexSyntax = true;
-
-      if (cmd === "begin") {
-        const env = readBracedText();
-        if (!env) return false;
-        const endToken = `\\end{${env}}`;
-        while (p < segEnd && !text.startsWith(endToken, p)) {
-          if (text[p] === "&") {
-            p += 1;
-            continue;
-          }
-          if (text.startsWith("\\\\", p)) {
-            p += 2;
-            continue;
-          }
-          if (!consumeOneToken(depth + 1)) return false;
-        }
-        if (!text.startsWith(endToken, p)) return false;
-        p += endToken.length;
-        return true;
-      }
-
-      if (FRAC_COMMANDS.has(cmd)) {
-        return consumeGroupOrAtom(depth + 1) && consumeGroupOrAtom(depth + 1);
-      }
-
-      if (cmd === "sqrt") {
-        skipLatexSpaces();
-        if (p < segEnd && text[p] === "[") {
-          p += 1;
-          while (p < segEnd && text[p] !== "]") {
-            if (!consumeOneToken(depth + 1)) return false;
-          }
-          if (p >= segEnd || text[p] !== "]") return false;
-          p += 1;
-        }
-        if (vIdx < visual.length && visual[vIdx] === "√") {
-          vIdx += 1;
-        }
-        return consumeGroupOrAtom(depth + 1);
-      }
-
-      if (UNARY_WRAPPER_COMMANDS.has(cmd)) {
-        return consumeGroupOrAtom(depth + 1);
-      }
-
-      if (DELIM_SIZING_COMMANDS.has(cmd)) {
-        skipLatexSpaces();
-        if (p >= segEnd) return false;
-        if (text[p] === ".") {
-          p += 1;
-          return true;
-        }
-        return consumeOneToken(depth + 1);
-      }
-
-      const mapped = LATEX_SYMBOL_MAP[cmd];
-      if (mapped) {
-        for (const candidate of mapped) {
-          if (consumeVisualLiteral(candidate)) return true;
-        }
-        return false;
-      }
-      return false;
-    }
-
-    p += 1;
-    return consumeVisualChar(ch);
-  };
-
-  while (vIdx < visual.length && p < segEnd) {
-    if (!consumeOneToken(0)) return null;
-  }
-
-  if (vIdx !== visual.length) return null;
-
-  // Consume any trailing zero-width LaTeX closing/sizing tokens only if they don't consume visual.
-  return { latexEnd: p, hasTexSyntax, hasVisualNormalization };
-}
-
-interface AiCandidate {
-  start: number;
-  end: number;
-  latex: string;
-  tier: "clear" | "simple-expr" | "single-letter";
-  blockIndex: number;
-}
-
-function isSimpleExpr(latex: string): boolean {
-  if (latex.length < 3) return false;
-  const hasLetter = /[A-Za-zα-ωΑ-Ω]/.test(latex);
-  if (!hasLetter) return false;
-  const hasOperator = /[=<>+\-*/≤≥≠≈→×]/.test(latex);
-  const hasCall = /[A-Za-z]\([^)]+\)/.test(latex);
-  return hasOperator || hasCall;
-}
-
-function isSingleLetterBoundary(ch: string | undefined): boolean {
-  if (ch === undefined) return true;
-  return SINGLE_LETTER_BOUNDARY_RE.test(ch);
-}
-
-function scanAiRecoveryInSegment(
-  source: string,
-  segStart: number,
-  segEnd: number,
-  blockIndex: number,
-  out: AiCandidate[],
-): void {
-  // Split by newlines so visual duplication never crosses lines.
-  let lineStart = segStart;
-  while (lineStart < segEnd) {
-    let lineEnd = lineStart;
-    while (lineEnd < segEnd && source[lineEnd] !== "\n" && source[lineEnd] !== "\r") {
-      lineEnd += 1;
-    }
-
-    let pos = lineStart;
-    while (pos < lineEnd) {
-      if (isWhitespace(source[pos])) {
-        pos += 1;
-        continue;
-      }
-
-      // Check ASCII word/alnum boundary on left for non-whitespace starts.
-      const prevChar = pos > lineStart ? source[pos - 1] : undefined;
-      if (isAsciiAlnum(prevChar)) {
-        pos += 1;
-        continue;
-      }
-
-      // 1) Try clear / simple-expr duplicated LaTeX starting at `pos`.
-      let bestMatch: { end: number; latex: string; tier: "clear" | "simple-expr" } | null = null;
-      const firstChar = source[pos];
-      // Visual prefix cannot contain whitespace (prevents cross-equation runaway on same line).
-      let maxVisEnd = pos + 1;
-      while (maxVisEnd < lineEnd && !isWhitespace(source[maxVisEnd])) {
-        maxVisEnd += 1;
-      }
-
-      for (let split = pos + 1; split < maxVisEnd; split += 1) {
-        const sc = source[split];
-        if (sc !== "\\" && sc !== "{" && sc !== firstChar && !(firstChar === "\u2212" && sc === "-")) {
-          continue;
-        }
-        const matched = matchLatexToVisual(source, pos, split, lineEnd);
-        if (!matched) continue;
-        const afterChar = matched.latexEnd < lineEnd ? source[matched.latexEnd] : undefined;
-        if (isAsciiAlnum(afterChar)) continue;
-        const latex = source.slice(split, matched.latexEnd).trim();
-        if (latex.length === 0) continue;
-
-        if (matched.hasTexSyntax || matched.hasVisualNormalization) {
-          if (!bestMatch || matched.latexEnd > bestMatch.end) {
-            bestMatch = { end: matched.latexEnd, latex, tier: "clear" };
-          }
-        } else if (isSimpleExpr(latex)) {
-          if (!bestMatch || (bestMatch.tier !== "clear" && matched.latexEnd > bestMatch.end)) {
-            bestMatch = { end: matched.latexEnd, latex, tier: "simple-expr" };
-          }
-        }
-      }
-
-      if (bestMatch) {
-        out.push({
-          start: pos,
-          end: bestMatch.end,
-          latex: bestMatch.latex,
-          tier: bestMatch.tier,
-          blockIndex,
-        });
-        pos = bestMatch.end;
-        continue;
-      }
-
-      // 2) Try Tier 3 single-letter duplication (e.g. `抵抗 RR`, `固有値 ss で`)
-      if (
-        pos + 1 < lineEnd
-        && isAsciiLetter(source[pos])
-        && source[pos + 1] === source[pos]
-        && source[pos - 1] !== source[pos]
-        && source[pos + 2] !== source[pos]
-        && isSingleLetterBoundary(prevChar)
-        && isSingleLetterBoundary(pos + 2 < lineEnd ? source[pos + 2] : undefined)
-      ) {
-        out.push({
-          start: pos,
-          end: pos + 2,
-          latex: source[pos],
-          tier: "single-letter",
-          blockIndex,
-        });
-        pos += 2;
-        continue;
-      }
-
-      pos += 1;
-    }
-
-    // Advance past newline
-    if (lineEnd < segEnd && source[lineEnd] === "\r" && lineEnd + 1 < segEnd && source[lineEnd + 1] === "\n") {
-      lineStart = lineEnd + 2;
-    } else {
-      lineStart = lineEnd + 1;
-    }
-  }
-}
-
 export function extractMarkdownMathSpans(
   source: string,
   leafBlocks: readonly LeafBlock[],
@@ -856,61 +296,15 @@ export function extractMarkdownMathSpans(
 ): MarkdownMathSpan[] {
   if (!options.mathEnabled) return [];
 
-  const standardSpans: MarkdownMathSpan[] = [];
-  const aiCandidates: AiCandidate[] = [];
-
-  for (let blockIndex = 0; blockIndex < leafBlocks.length; blockIndex += 1) {
-    const block = leafBlocks[blockIndex];
+  const spans: MarkdownMathSpan[] = [];
+  for (const block of leafBlocks) {
     const unprotected = subtractProtectedRanges(block.start, block.end, block.protectedRanges);
-
-    const blockStandard: MarkdownMathSpan[] = [];
     for (const seg of unprotected) {
-      blockStandard.push(...extractStandardMathInSegment(source, seg.start, seg.end, block.inBlockquote));
-    }
-    standardSpans.push(...blockStandard);
-
-    if (options.aiCopyRecoveryEnabled) {
-      const remaining = subtractProtectedRanges(
-        block.start,
-        block.end,
-        [...block.protectedRanges, ...blockStandard.map((s) => ({ start: s.start, end: s.end }))],
-      );
-      for (const seg of remaining) {
-        scanAiRecoveryInSegment(source, seg.start, seg.end, blockIndex, aiCandidates);
-      }
+      spans.push(...extractStandardMathInSegment(source, seg.start, seg.end, block.inBlockquote));
     }
   }
 
-  const clearCount = aiCandidates.filter((c) => c.tier === "clear").length;
-  const acceptedAi = aiCandidates.filter((c) => c.tier !== "single-letter" || clearCount >= 1);
-
-  // Determine displayMode for accepted AI-recovered spans:
-  // If a paragraph contains only a single AI-recovered span (and whitespace), treat as displayMode: true.
-  const aiCountByBlock = new Map<number, number>();
-  for (const cand of acceptedAi) {
-    aiCountByBlock.set(cand.blockIndex, (aiCountByBlock.get(cand.blockIndex) ?? 0) + 1);
-  }
-
-  const aiSpans: MarkdownMathSpan[] = acceptedAi.map((cand) => {
-    const block = leafBlocks[cand.blockIndex];
-    let displayMode = false;
-    if (block.isParagraph && aiCountByBlock.get(cand.blockIndex) === 1) {
-      const before = source.slice(block.start, cand.start).trim();
-      const after = source.slice(cand.end, block.end).trim();
-      if (before.length === 0 && after.length === 0) {
-        displayMode = true;
-      }
-    }
-    return {
-      start: cand.start,
-      end: cand.end,
-      latex: cand.latex,
-      displayMode,
-      source: "ai-recovery",
-    };
-  });
-
-  return [...standardSpans, ...aiSpans].sort((a, b) => a.start - b.start);
+  return spans.sort((a, b) => a.start - b.start);
 }
 
 export function extractMarkdownMathFromSource(

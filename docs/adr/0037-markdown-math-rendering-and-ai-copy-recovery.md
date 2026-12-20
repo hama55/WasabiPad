@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by ADR-0041
 ---
 
 # 標準MarkdownプレビューにKaTeX数式表示とAIコピペ数式の非破壊自動復元を組み込む
+
+この方針は[ADR-0041](0041-markdown-math-standard-delimiters-only.md)で置き換えた。以下は当時の決定記録。
 
 WasabiPadの標準MarkdownプレビューはGFMを互換基準とする（ADR-0004）が、AIとの会話ログ等のMarkdown文書を手間なく読むために数式組版を標準プレビューへ組み込む。元の文書は一切書き換えず、表示時のみ非破壊で数式へ変換する。レンダラにはインラインMarkdownプレビュー編集（ADR-0036）の即時再描画とオフライン動作を満たすKaTeXを採用し、WebView2向けに`.woff2`フォントのみを同梱（`.woff`・`.ttf`を除外）してexeサイズ増加を約340KBに抑える。
 

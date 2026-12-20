@@ -14,7 +14,6 @@ export interface SettingsUiSyncPorts {
   setMarkdownLineHeight: (value: number) => void;
   setMarkdownHeadingUnderlines: (enabled: boolean) => void;
   setMarkdownMathEnabled?: (enabled: boolean) => void;
-  setMarkdownMathAiCopyRecoveryEnabled?: (enabled: boolean) => void;
   setEnabledStandardPreviews?: (enabled: EnabledStandardPreviews) => void;
   setPreviewCacheDirectory: (directory: string | null) => void;
   syncSidebar?: () => void;
@@ -61,7 +60,6 @@ export function applyUserSettingsToUi(ports: SettingsUiSyncPorts): void {
   ports.setMarkdownLineHeight(getSetting("markdownLineHeight"));
   ports.setMarkdownHeadingUnderlines(getSetting("markdownHeadingUnderlines"));
   ports.setMarkdownMathEnabled?.(getSetting("markdownMathEnabled"));
-  ports.setMarkdownMathAiCopyRecoveryEnabled?.(getSetting("markdownMathAiCopyRecoveryEnabled"));
   ports.setEnabledStandardPreviews?.(getSetting("enabledStandardPreviews"));
   ports.setPreviewCacheDirectory(getSetting("previewCacheDirectory"));
   ports.syncSidebar?.();
@@ -90,7 +88,6 @@ export function bindUserSettingsToUi(ports: SettingsUiSyncPorts): () => void {
     subscribeSetting("markdownLineHeight", (value) => ports.setMarkdownLineHeight(value)),
     subscribeSetting("markdownHeadingUnderlines", (enabled) => ports.setMarkdownHeadingUnderlines(enabled)),
     subscribeSetting("markdownMathEnabled", (enabled) => ports.setMarkdownMathEnabled?.(enabled)),
-    subscribeSetting("markdownMathAiCopyRecoveryEnabled", (enabled) => ports.setMarkdownMathAiCopyRecoveryEnabled?.(enabled)),
     subscribeSetting("enabledStandardPreviews", (enabled) => ports.setEnabledStandardPreviews?.(enabled)),
     subscribeSetting("previewCacheDirectory", (directory) => ports.setPreviewCacheDirectory(directory)),
     subscribeSetting("sidebarWidth", (width) => ports.setSidebarWidth(width)),

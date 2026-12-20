@@ -40,7 +40,6 @@ function makePorts(
     markdownLineHeight: 1.65,
     markdownHeadingUnderlines: false,
     markdownMathEnabled: true,
-    markdownMathAiCopyRecoveryEnabled: true,
     sqlitePreviewRows: 100,
     gitPreviewRatio: 0.4,
     enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
@@ -1075,34 +1074,27 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
     expect(gitAuto.disabled).toBe(true);
   });
 
-  // Feature: Markdown数式表示とAIコピペ数式の自動復元
-  // Scenario: プレビュー設定でMarkdown数式表示とAIコピペ自動復元を親子連動で切り替える
-  // Given: 初期設定でmarkdownMathEnabledとmarkdownMathAiCopyRecoveryEnabledが両方true
-  // When: 親チェックボックスをオフ→オンにし、さらに子チェックボックスをオフにする
-  // Then: 親オフ時は子がdisabledになり、子の保存値は維持され、各変更がsetSettingとapplyコールバックへ通知される
-  it("Scenario: プレビュー設定でMarkdown数式表示とAIコピペ自動復元を親子連動で切り替える", () => {
+  // Feature: Markdown数式表示
+  // Scenario: プレビュー設定でMarkdown数式表示を切り替え、AIコピペ自動復元チェックボックスは表示しない
+  // Given: 初期設定でmarkdownMathEnabledがtrue
+  // When: チェックボックスをオフ→オンにする
+  // Then: 各変更がsetSettingへ通知され、AIコピペ自動復元チェックボックスは存在しない
+  it("Scenario: プレビュー設定でMarkdown数式表示を切り替える", () => {
     const ports = makePorts();
     openSettingsModal(ports);
     const previewSection = document.querySelector<HTMLElement>("[data-settings-section=プレビュー]")!;
     const mathBox = previewSection.querySelector<HTMLInputElement>('[data-setting="markdown-math-enabled"]')!;
-    const aiBox = previewSection.querySelector<HTMLInputElement>('[data-setting="markdown-math-ai-copy-recovery-enabled"]')!;
+    const aiBox = previewSection.querySelector<HTMLInputElement>('[data-setting="markdown-math-ai-copy-recovery-enabled"]');
     expect(mathBox.checked).toBe(true);
-    expect(aiBox.checked).toBe(true);
-    expect(aiBox.disabled).toBe(false);
+    expect(aiBox).toBeNull();
 
     mathBox.checked = false;
     mathBox.dispatchEvent(new Event("change"));
     expect(ports.setSetting).toHaveBeenCalledWith("markdownMathEnabled", false);
-    expect(aiBox.disabled).toBe(true);
-    expect(aiBox.checked).toBe(true);
 
     mathBox.checked = true;
     mathBox.dispatchEvent(new Event("change"));
-    expect(aiBox.disabled).toBe(false);
-
-    aiBox.checked = false;
-    aiBox.dispatchEvent(new Event("change"));
-    expect(ports.setSetting).toHaveBeenCalledWith("markdownMathAiCopyRecoveryEnabled", false);
+    expect(ports.setSetting).toHaveBeenCalledWith("markdownMathEnabled", true);
   });
 
   // Feature: プライバシーモード設定UI

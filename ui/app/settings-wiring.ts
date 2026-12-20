@@ -76,8 +76,6 @@ export function createSettingsWiring(deps: SettingsWiringDeps): SettingsWiring {
     setMarkdownLineHeight: (value) => deps.getInlinePreview().setMarkdownLineHeight(value),
     setMarkdownHeadingUnderlines: (enabled) => deps.getInlinePreview().setMarkdownHeadingUnderlines(enabled),
     setMarkdownMathEnabled: (enabled) => deps.getInlinePreview().setMarkdownMathEnabled(enabled),
-    setMarkdownMathAiCopyRecoveryEnabled: (enabled) =>
-      deps.getInlinePreview().setMarkdownMathAiCopyRecoveryEnabled(enabled),
     setEnabledStandardPreviews: deps.preview.handleEnabledStandardPreviewsChange,
     setPreviewCacheDirectory: (directory) => deps.getInlinePreview().setPreviewCacheDirectory(directory),
     syncSidebar: () => {

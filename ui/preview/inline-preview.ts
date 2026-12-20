@@ -117,7 +117,6 @@ export class InlinePreview {
   private markdownLineHeight: number | null = null;
   private markdownHeadingUnderlines: boolean | null = null;
   private markdownMathEnabled = true;
-  private markdownMathAiCopyRecoveryEnabled = true;
   private enabledStandardPreviews: EnabledStandardPreviews | null = null;
   private previewCacheDirectory: string | null | undefined = undefined;
   private readonly ackTimeoutMs: number;
@@ -494,18 +493,7 @@ export class InlinePreview {
 
   setMarkdownMathEnabled(enabled: boolean) {
     this.markdownMathEnabled = enabled;
-    this.sendSettingsPatch({
-      markdownMathEnabled: this.markdownMathEnabled,
-      markdownMathAiCopyRecoveryEnabled: this.markdownMathAiCopyRecoveryEnabled,
-    });
-  }
-
-  setMarkdownMathAiCopyRecoveryEnabled(enabled: boolean) {
-    this.markdownMathAiCopyRecoveryEnabled = enabled;
-    this.sendSettingsPatch({
-      markdownMathEnabled: this.markdownMathEnabled,
-      markdownMathAiCopyRecoveryEnabled: this.markdownMathAiCopyRecoveryEnabled,
-    });
+    this.sendSettingsPatch({ markdownMathEnabled: this.markdownMathEnabled });
   }
 
   setEnabledStandardPreviews(enabled: EnabledStandardPreviews) {
@@ -770,7 +758,6 @@ export class InlinePreview {
     const patch: ViewerSettingsPatch = {
       markdownSoftBreaks: this.markdownSoftBreaks,
       markdownMathEnabled: this.markdownMathEnabled,
-      markdownMathAiCopyRecoveryEnabled: this.markdownMathAiCopyRecoveryEnabled,
       ...(this.fontFamily !== null ? { fontFamily: this.fontFamily } : {}),
       ...(this.fontSize !== null ? { fontSize: this.fontSize } : {}),
       ...(this.markdownLineHeight !== null ? { markdownLineHeight: this.markdownLineHeight } : {}),

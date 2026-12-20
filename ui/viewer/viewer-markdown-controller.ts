@@ -80,7 +80,6 @@ export function createViewerMarkdownController(host: ViewerMarkdownControllerHos
   let lineHeight = getSetting("markdownLineHeight");
   let headingUnderlines = getSetting("markdownHeadingUnderlines");
   let mathEnabled = getSetting("markdownMathEnabled");
-  let mathAiCopyRecoveryEnabled = getSetting("markdownMathAiCopyRecoveryEnabled");
   let editable = false;
   let editToken: number | undefined;
   let pendingFragment: string | null = null;
@@ -563,7 +562,6 @@ export function createViewerMarkdownController(host: ViewerMarkdownControllerHos
           isInlineViewer: host.isInlineViewer,
           inlineEditable: host.isInlineViewer && editable,
           mathEnabled,
-          aiCopyRecoveryEnabled: mathEnabled && mathAiCopyRecoveryEnabled,
         });
         if (generation !== host.getRenderGeneration()) {
           article.remove();
@@ -653,10 +651,8 @@ export function createViewerMarkdownController(host: ViewerMarkdownControllerHos
           );
         }
         const nextMath = patch.markdownMathEnabled ?? mathEnabled;
-        const nextAi = patch.markdownMathAiCopyRecoveryEnabled ?? mathAiCopyRecoveryEnabled;
-        if (mathEnabled !== nextMath || mathAiCopyRecoveryEnabled !== nextAi) {
+        if (mathEnabled !== nextMath) {
           mathEnabled = nextMath;
-          mathAiCopyRecoveryEnabled = nextAi;
           if (state.format === "markdown" && !state.externalOutputPath) needsRerender = true;
         }
         if (needsRerender) {

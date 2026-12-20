@@ -933,28 +933,14 @@ function privacyModeSettingsField(ports: SettingsPanelPorts): HTMLElement {
 }
 
 function markdownMathField(ports: SettingsPanelPorts): HTMLElement {
-  const group = document.createElement("div");
-  const aiRow = checkboxField(
-    "AIコピペ数式を自動復元",
-    "markdown-math-ai-copy-recovery-enabled",
-    ports.getSetting("markdownMathAiCopyRecoveryEnabled"),
-    (enabled) => {
-      ports.setSetting("markdownMathAiCopyRecoveryEnabled", enabled);
-    },
-  );
-  const aiInput = aiRow.querySelector("input")!;
-  aiInput.disabled = !ports.getSetting("markdownMathEnabled");
-  const mathRow = checkboxField(
+  return checkboxField(
     "Markdownの数式を表示",
     "markdown-math-enabled",
     ports.getSetting("markdownMathEnabled"),
     (enabled) => {
       ports.setSetting("markdownMathEnabled", enabled);
-      aiInput.disabled = !enabled;
     },
   );
-  group.append(mathRow, aiRow);
-  return group;
 }
 
 function checkboxField(
