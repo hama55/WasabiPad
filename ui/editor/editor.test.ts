@@ -147,6 +147,34 @@ describe("Feature: エディタ全て検索", () => {
     await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(0));
     expect(editor.captureFindHighlightQuery()).toBeNull();
   });
+
+  // Feature: エディタ全て検索パネルのフォーカス維持
+  // Scenario: 検索結果行をマウスクリックした直後に ArrowDown を押すと、エディタではなく結果一覧が下へ移動する
+  // Given: 2行にそれぞれ一致がある文書で結果パネルを開いている
+  // When: 1行目の結果行をマウスクリックし、続いてフォーカス中要素へ ArrowDown を送る
+  // Then: フォーカスは結果一覧に留まり、2行目の結果行が選択され、エディタのカーソルは1行目のまま動かない
+  it("Scenario: 結果行をマウスクリックした直後の下キーでエディタではなく結果一覧が移動する", async () => {
+    const { editor, host } = mount("foo one\nfoo two");
+    editor.open(2, false);
+    editor.openSearch();
+    const search = host.querySelector<HTMLInputElement>(".ve-find-in")!;
+    search.value = "foo";
+    search.dispatchEvent(new Event("input"));
+    host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(2));
+
+    const list = document.querySelector<HTMLElement>(".editor-search-results-list")!;
+    const rows = document.querySelectorAll<HTMLButtonElement>(".editor-search-result");
+    rows[0].click();
+
+    expect(document.activeElement).toBe(list);
+    expect(editor.captureViewState().caret).toEqual({ line: 0, col: 3 });
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"] .editor-search-result-position')?.textContent).toBe("2"));
+    expect(document.activeElement).toBe(list);
+    expect(editor.captureViewState().caret).toEqual({ line: 0, col: 3 });
+  });
 });
 
 function mount(

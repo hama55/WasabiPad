@@ -304,7 +304,6 @@ export class VirtualEditor {
         this.setFindHighlightQuery(query.pat, query.matchCase, query.useRegex, query.wholeWord);
         this.selectAndCenter(match.start, match.end, false);
         this.lastFindMatch = { ...match, ...query };
-        this.focus();
       },
       onSelectionChange: () => this.syncSelectionReplaceAvailability(),
     });

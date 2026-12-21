@@ -577,8 +577,8 @@ export class EditorSearchResults {
           this.anchorRowIndex = rowIndex;
           this.notifySelectionChange();
           this.syncRenderedRowSelection();
+          this.panel.list.focus({ preventScroll: true });
           if (displayRow.kind === "group") {
-            this.panel.list.focus({ preventScroll: true });
             this.toggleGroup(displayRow.line);
             return;
           }
