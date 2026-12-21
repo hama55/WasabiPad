@@ -148,12 +148,12 @@ describe("Feature: エディタ全て検索", () => {
     expect(editor.captureFindHighlightQuery()).toBeNull();
   });
 
-  // Feature: エディタ全て検索パネルのフォーカス維持
-  // Scenario: 検索結果行をマウスクリックした直後に ArrowDown を押すと、エディタではなく結果一覧が下へ移動する
+  // Feature: エディタ全て検索パネルのフォーカス維持とエディタ追従
+  // Scenario: 検索結果行をマウスクリック後に上下キーでエディタ表示が連動し、上下以外のキーでエディタへフォーカスが移る
   // Given: 2行にそれぞれ一致がある文書で結果パネルを開いている
-  // When: 1行目の結果行をマウスクリックし、続いてフォーカス中要素へ ArrowDown を送る
-  // Then: フォーカスは結果一覧に留まり、2行目の結果行が選択され、エディタのカーソルは1行目のまま動かない
-  it("Scenario: 結果行をマウスクリックした直後の下キーでエディタではなく結果一覧が移動する", async () => {
+  // When: 1行目の結果行をマウスクリックし、ArrowDown を送り、続けて文字キーを送る
+  // Then: ArrowDown で結果一覧フォーカスを維持したままエディタも2行目へ移動し、文字キー押下でエディタへフォーカスが移る
+  it("Scenario: 結果一覧の上下移動にエディタ表示が連動し、上下以外のキーでエディタへフォーカスが移る", async () => {
     const { editor, host } = mount("foo one\nfoo two");
     editor.open(2, false);
     editor.openSearch();
@@ -164,16 +164,22 @@ describe("Feature: エディタ全て検索", () => {
     await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(2));
 
     const list = document.querySelector<HTMLElement>(".editor-search-results-list")!;
+    const editorInput = host.querySelector<HTMLTextAreaElement>(".ve-input")!;
     const rows = document.querySelectorAll<HTMLButtonElement>(".editor-search-result");
     rows[0].click();
 
     expect(document.activeElement).toBe(list);
     expect(editor.captureViewState().caret).toEqual({ line: 0, col: 3 });
 
+    // ArrowDown: 結果一覧の選択とエディタ表示の両方が2行目へ移動し、フォーカスは一覧に留まる
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"] .editor-search-result-position')?.textContent).toBe("2"));
     expect(document.activeElement).toBe(list);
-    expect(editor.captureViewState().caret).toEqual({ line: 0, col: 3 });
+    expect(editor.captureViewState().caret).toEqual({ line: 1, col: 3 });
+
+    // 上下以外のキー: エディタへフォーカスが移動する
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(editorInput);
   });
 });
 

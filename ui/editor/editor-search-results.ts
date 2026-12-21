@@ -101,6 +101,7 @@ export class EditorSearchResults {
     line: (line: number) => Promise<string>;
     select: (match: FindResult, query: SearchHighlightQuery) => void;
     onSelectionChange?: (count: number) => void;
+    onFocusEditor?: () => void;
   }) {
     this.panel = new FloatingSearchResultsPanel({
       classPrefix: "editor-search-results",
@@ -284,6 +285,9 @@ export class EditorSearchResults {
   }
 
   private handleKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape" || event.key === "Tab" || ["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+      return;
+    }
     if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "a") {
       event.preventDefault();
       event.stopPropagation();
@@ -299,20 +303,22 @@ export class EditorSearchResults {
     if (!this.displayRows.length || event.altKey || event.metaKey) return;
     if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && !event.shiftKey && !event.ctrlKey) {
       const rowIndex = this.validRowIndex(this.activeRowIndex);
-      if (rowIndex === null) return;
-      const row = this.displayRows[rowIndex];
-      if (row.kind === "group") {
-        if (event.key === "ArrowRight" && !row.expanded) {
-          event.preventDefault();
-          this.toggleGroup(row.line);
-          return;
-        }
-        if (event.key === "ArrowLeft" && row.expanded) {
-          event.preventDefault();
-          this.toggleGroup(row.line);
-          return;
+      if (rowIndex !== null) {
+        const row = this.displayRows[rowIndex];
+        if (row.kind === "group") {
+          if (event.key === "ArrowRight" && !row.expanded) {
+            event.preventDefault();
+            this.toggleGroup(row.line);
+            return;
+          }
+          if (event.key === "ArrowLeft" && row.expanded) {
+            event.preventDefault();
+            this.toggleGroup(row.line);
+            return;
+          }
         }
       }
+      this.ports.onFocusEditor?.();
       return;
     }
     if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey) {
@@ -331,9 +337,13 @@ export class EditorSearchResults {
       this.syncRenderedRowSelection();
       void this.renderRows();
       this.ports.select(this.matches[indices[0]], this.query);
+      this.ports.onFocusEditor?.();
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      this.ports.onFocusEditor?.();
+      return;
+    }
     if (event.ctrlKey && !event.shiftKey) return;
     event.preventDefault();
     const nextRowIndex = event.key === "Home" ? 0
@@ -344,11 +354,13 @@ export class EditorSearchResults {
       this.selectRowRangeTo(nextRowIndex, event.ctrlKey);
     } else {
       const nextRow = this.displayRows[nextRowIndex];
-      this.selectedIndices = new Set(rowMatchIndices(nextRow));
+      const indices = rowMatchIndices(nextRow);
+      this.selectedIndices = new Set(indices);
       this.activeRowIndex = nextRowIndex;
       this.anchorRowIndex = nextRowIndex;
       this.notifySelectionChange();
       this.syncRenderedRowSelection();
+      if (this.query) this.ports.select(this.matches[indices[0]], this.query);
     }
     this.scrollRowIntoView(nextRowIndex);
     void this.renderRows();

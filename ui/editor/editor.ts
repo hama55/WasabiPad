@@ -306,6 +306,7 @@ export class VirtualEditor {
         this.lastFindMatch = { ...match, ...query };
       },
       onSelectionChange: () => this.syncSelectionReplaceAvailability(),
+      onFocusEditor: () => this.focus(),
     });
     this.findBar = new FindBar(
       this.host,
