@@ -886,11 +886,12 @@ function privacyMaskCharField(
   input.type = "text";
   input.dataset.setting = setting;
   input.spellcheck = false;
+  input.title = "複数文字を入力すると、その中からランダムに選ばれます";
   input.value = getCurrent();
   input.addEventListener("change", () => {
     const candidate = input.value;
     if (!isValidPrivacyMaskChar(candidate)) {
-      input.setCustomValidity("空白・改行・制御文字を除く1文字を入力してください");
+      input.setCustomValidity("空白・改行・制御文字を除く1文字以上を入力してください");
       input.reportValidity();
       input.value = getCurrent();
       input.setCustomValidity("");

@@ -1,17 +1,45 @@
 use std::path::{Path, PathBuf};
 
-pub fn explorer_args(path: &str, is_dir: bool) -> Result<Vec<String>, String> {
-    let target = PathBuf::from(path);
+fn normalize_explorer_path(path: &str) -> Result<String, String> {
+    if path.contains('"') {
+        return Err("対象パスに不正な文字が含まれています".to_string());
+    }
+    let stripped = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    };
+    Ok(stripped.replace('/', "\\"))
+}
+
+fn is_windows_drive_root(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+}
+
+pub fn explorer_raw_arg(path: &str, is_dir: bool) -> Result<String, String> {
+    let normalized = normalize_explorer_path(path)?;
+    let target = PathBuf::from(&normalized);
     if is_dir {
         if !target.is_dir() {
             return Err("対象フォルダが見つかりません".to_string());
         }
-        return Ok(vec![path.to_string()]);
+        let trimmed = if is_windows_drive_root(&normalized) {
+            normalized.as_str()
+        } else {
+            normalized.trim_end_matches('\\')
+        };
+        if is_windows_drive_root(trimmed) {
+            return Ok(trimmed.to_string());
+        }
+        return Ok(format!("\"{trimmed}\""));
     }
     if !target.is_file() {
         return Err("対象ファイルが見つかりません".to_string());
     }
-    Ok(vec![format!("/select,{path}")])
+    Ok(format!("/select,\"{normalized}\""))
 }
 
 #[cfg(target_os = "windows")]
@@ -117,54 +145,89 @@ mod tests {
     // Feature: Explorer引数の生成
     // Scenario: 空白を含むファイルを選択する
     // Given: 空白を含む実ファイルが存在する
-    // When: ファイル用のExplorer引数を生成する
-    // Then: /select,と実ファイルパスが1引数になる
+    // When: ファイル用のExplorer生引数を生成する
+    // Then: /select, はクォート外に置き、パス部分だけをダブルクォートで囲む
     #[test]
-    fn builds_one_select_argument_for_a_file_with_spaces() {
+    fn builds_quoted_select_raw_arg_for_a_file_with_spaces() {
         let root = std::env::temp_dir().join(format!("wasabipad_explorer_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("battery report.bat");
+        fs::write(&file, "@echo off\r\n").unwrap();
+
+        let raw = explorer_raw_arg(&file.to_string_lossy(), false).unwrap();
+
+        assert_eq!(raw, format!("/select,\"{}\"", file.to_string_lossy()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Feature: Explorer引数の生成
+    // Scenario: スラッシュ区切りとverbatimプレフィックスを正規化してファイルを選択する
+    // Given: 空白を含む実ファイルを `/` 区切りおよび `\\?\` 付きで指定する
+    // When: ファイル用のExplorer生引数を生成する
+    // Then: バックスラッシュ正規化かつプレフィックス除去された `/select,"..."` を返す
+    #[test]
+    fn normalizes_slashes_and_verbatim_prefix_for_explorer_raw_arg() {
+        let root =
+            std::env::temp_dir().join(format!("wasabipad_explorer_norm_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let file = root.join("memo with space.txt");
         fs::write(&file, "memo").unwrap();
+        let expected = format!("/select,\"{}\"", file.to_string_lossy());
 
-        let args = explorer_args(&file.to_string_lossy(), false).unwrap();
+        let slash_path = file.to_string_lossy().replace('\\', "/");
+        assert_eq!(explorer_raw_arg(&slash_path, false).unwrap(), expected);
 
-        assert_eq!(args, vec![format!("/select,{}", file.to_string_lossy())]);
+        let verbatim_path = format!(r"\\?\{}", file.to_string_lossy());
+        assert_eq!(explorer_raw_arg(&verbatim_path, false).unwrap(), expected);
+
+        assert_eq!(
+            normalize_explorer_path(r"\\?\UNC\server\share/dir/a.txt").unwrap(),
+            r"\\server\share\dir\a.txt"
+        );
+        assert!(is_windows_drive_root(r"C:\"));
+        assert!(!is_windows_drive_root(r"C:\Work"));
+
         fs::remove_dir_all(root).unwrap();
     }
 
     // Feature: Explorer引数の生成
     // Scenario: フォルダを開く
-    // Given: 実フォルダが存在する
-    // When: フォルダ用のExplorer引数を生成する
-    // Then: フォルダパスだけを1引数として返す
+    // Given: 空白を含む実フォルダが存在する
+    // When: フォルダ用のExplorer生引数を生成する
+    // Then: 末尾バックスラッシュを除いてダブルクォートで囲んだパスを返す
     #[test]
-    fn builds_a_directory_argument_for_a_folder() {
-        let root =
-            std::env::temp_dir().join(format!("wasabipad_explorer_dir_{}", std::process::id()));
+    fn builds_a_quoted_directory_raw_arg_for_a_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad explorer dir {}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
 
-        let args = explorer_args(&root.to_string_lossy(), true).unwrap();
+        let with_trailing = format!("{}\\", root.to_string_lossy());
+        let raw = explorer_raw_arg(&with_trailing, true).unwrap();
 
-        assert_eq!(args, vec![root.to_string_lossy().to_string()]);
+        assert_eq!(raw, format!("\"{}\"", root.to_string_lossy()));
         fs::remove_dir_all(root).unwrap();
     }
 
     // Feature: Explorer引数の生成
-    // Scenario: 存在しない対象を指定する
-    // Given: ファイルもフォルダも存在しないパスがある
-    // When: Explorer引数を生成する
+    // Scenario: 存在しない対象や引用符を含む不正パスを指定する
+    // Given: 存在しないパスとダブルクォートを含むパスがある
+    // When: Explorer生引数を生成する
     // Then: フォールバック起動せずエラーを返す
     #[test]
-    fn rejects_a_missing_explorer_target() {
+    fn rejects_a_missing_or_quoted_explorer_target() {
         let path = std::env::temp_dir()
             .join(format!("wasabipad_missing_explorer_{}", std::process::id()))
             .to_string_lossy()
             .to_string();
 
-        assert!(explorer_args(&path, false).is_err());
-        assert!(explorer_args(&path, true).is_err());
+        assert!(explorer_raw_arg(&path, false).is_err());
+        assert!(explorer_raw_arg(&path, true).is_err());
+        assert!(explorer_raw_arg(r#"C:\Work\"bad.txt"#, false).is_err());
     }
 
     // Feature: Markdown外部URLの既定ブラウザ起動

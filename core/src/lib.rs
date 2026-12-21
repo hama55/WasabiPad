@@ -85,7 +85,7 @@ pub use git_preview::{
 };
 pub use huge_search::{find_all_in_range_snapshot, find_in_snapshot, search_all_in_snapshot};
 pub use hugebuf::BackgroundIndexer;
-pub use launcher::{explorer_args, is_external_url, open_external_url_with};
+pub use launcher::{explorer_raw_arg, is_external_url, open_external_url_with};
 #[cfg(target_os = "windows")]
 pub use launcher::{prepare_browser_launch, BrowserLaunchPlan};
 pub use link::{resolve_workspace_entry_path, resolve_workspace_path_string};

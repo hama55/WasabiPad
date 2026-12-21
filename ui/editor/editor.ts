@@ -158,7 +158,8 @@ export class VirtualEditor {
   private lastFindMatch: api.FindResult & SearchHighlightQuery | null = null; // 置換が対象にしてよい直前の一致
   private busy = false; // 全置換チャンク実行中は入力を無効化 (レジューム状態の破損防止)
   private privacyMode = false;
-  private privacyMaskOptions: PrivacyMaskOptions = {};
+  private readonly privacyRandomSeed = Math.floor(Math.random() * 0x7fffffff);
+  private privacyMaskOptions: PrivacyMaskOptions = { randomSeed: this.privacyRandomSeed };
 
   private onDocChange: (lineCount: number, edits?: api.EditManyItem[]) => void;
   private onCursor: (line: number, col: number) => void;
@@ -1325,7 +1326,10 @@ export class VirtualEditor {
   }
 
   setPrivacyMaskOptions(options: PrivacyMaskOptions) {
-    this.privacyMaskOptions = { ...options };
+    this.privacyMaskOptions = {
+      ...options,
+      randomSeed: options.randomSeed ?? this.privacyRandomSeed,
+    };
     if (this.privacyMode) this.render();
   }
 

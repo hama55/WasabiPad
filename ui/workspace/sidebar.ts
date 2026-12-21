@@ -189,6 +189,9 @@ export class Sidebar {
       },
       onContextMenu: (x, y, target) => this.onContextMenu(x, y, target, [target]),
       getModified: (relPath) => this.metadata.get(relPath)?.modified ?? null,
+      getSize: (relPath) => this.metadata.get(relPath)?.size ?? null,
+      getShowModified: () => this.showModified,
+      getShowSize: () => this.showSize,
       onViewChange: () => this.render(),
     });
     this.tree = document.createElement("div");
@@ -737,7 +740,10 @@ export class Sidebar {
 
 
   async expandAllFolder(relDir: string) {
-    if (this.panel.showing) return;
+    if (this.panel.showing) {
+      if (!relDir) this.panel.expandAllGroups();
+      return;
+    }
     const row = relDir
       ? this.rows.find((candidate) => candidate.kind === "dir" && candidate.relPath === relDir)
       : undefined;
@@ -940,7 +946,7 @@ export class Sidebar {
     this.searchToggleButton.setAttribute("aria-expanded", String(searchOpen));
     const scrollTop = this.tree.scrollTop;
     const scrollLeft = this.tree.scrollLeft;
-    this.createActions.hidden = this.panel.showing;
+    this.createActions.hidden = false;
     this.tree.replaceChildren(this.panel.showing ? this.panel.renderTree() : this.folderTree());
     if (this.panel.showing) void this.loadSearchMetadata();
     this.tree.scrollTop = scrollTop;
@@ -1024,8 +1030,8 @@ export class Sidebar {
   }
 
   fitWidth() {
-    if (!this.autoFit || this.panel.showing) return;
-    const rows = this.tree.querySelector<HTMLElement>(".fv-folder-rows");
+    if (!this.autoFit) return;
+    const rows = this.tree.querySelector<HTMLElement>(this.panel.showing ? ".ws-results" : ".fv-folder-rows");
     if (!rows) return;
     const previous = rows.style.minWidth;
     this.tree.classList.remove("fv-auto-fit");

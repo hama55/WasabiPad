@@ -4,17 +4,17 @@ import { comparePos } from "../shared/pos";
 import { isMiddleClick } from "../shared/interaction-constants";
 import { CHEVRON_DOWN, CHEVRON_RIGHT, iconButton } from "../shared/icon-button";
 import {
-  compareRelPath,
-  compareSearchResults,
-  groupResults,
   highlightedPreview,
   isScoreOrderMode,
   searchResultGoto,
-  sortResults,
+  sectionSearchResults,
+  type FileNameGroupEntry,
+  type FileNameSingleEntry,
   type ResultGroup,
+  type SectionedSearchResults,
 } from "./search-results";
 import { openSearchSettings } from "./search-settings-dialog";
-import { formatTreeModified } from "../shared/format";
+import { formatFileSize, formatTreeModified } from "../shared/format";
 import { addSearchInputActions } from "../shared/search-input-actions";
 import {
   clampSearchOptions,
@@ -55,6 +55,9 @@ export interface WorkspaceSearchPorts {
   onClose?: (hadFocus: boolean) => void;
   onFocusResults?: () => void;
   getModified?: (relPath: string) => number | null | undefined;
+  getSize?: (relPath: string) => number | null | undefined;
+  getShowModified?: () => boolean;
+  getShowSize?: () => boolean;
   // 出すべき中身が変わった → 器の描き替えを頼む
   onViewChange: () => void;
 }
@@ -114,18 +117,19 @@ export class WorkspaceSearchPanel {
   private replacementInProgress = false;
   private replaceVisible = false;
   private ports: WorkspaceSearchPorts;
-  private sortedGroupsCache: {
+  private sectionedCache: {
     mode: "partial" | "outcome";
     sourceRef: WorkspaceSearchResult[];
     processedCount: number;
     scoreOrder: boolean;
-    groups: ResultGroup[];
-    groupByPath: Map<string, ResultGroup>;
+    sectioned: SectionedSearchResults;
   } | null = null;
   private groupRowCache = new Map<string, {
     row: HTMLElement;
     twisty: HTMLElement;
     count: HTMLElement;
+    modified: HTMLElement;
+    size: HTMLElement;
     firstMatch: WorkspaceSearchResult;
   }>();
   private matchRowCache = new WeakMap<WorkspaceSearchResult, {
@@ -568,7 +572,7 @@ export class WorkspaceSearchPanel {
   }
 
   private clearRenderCache() {
-    this.sortedGroupsCache = null;
+    this.sectionedCache = null;
     this.groupRowCache.clear();
   }
 
@@ -579,7 +583,7 @@ export class WorkspaceSearchPanel {
     if (outcome === null) this.summary.hidden = true;
     if (outcome === "searching") this.state.collapseTouched = false; // 新しい検索の始まり
     if (outcome === "searching" || outcome === null) this.clearRenderCache();
-    else if (outcome !== "stopped") this.sortedGroupsCache = null;
+    else if (outcome !== "stopped") this.sectionedCache = null;
     if (outcome && outcome !== "searching" && outcome !== "stopped") this.autoCollapse(outcome.results);
     this.ports.onViewChange();
   }
@@ -588,6 +592,14 @@ export class WorkspaceSearchPanel {
     if (!this.shownResults().length) return;
     this.state.collapseTouched = true;
     this.state.collapseByDefault = true;
+    this.state.collapsed.clear();
+    this.ports.onViewChange();
+  }
+
+  expandAllGroups() {
+    if (!this.shownResults().length) return;
+    this.state.collapseTouched = true;
+    this.state.collapseByDefault = false;
     this.state.collapsed.clear();
     this.ports.onViewChange();
   }
@@ -653,27 +665,51 @@ export class WorkspaceSearchPanel {
     return true;
   }
 
-  private currentGroups(): ResultGroup[] {
+  private currentSectioned(): SectionedSearchResults | null {
     if (this.state.outcome === "searching" || this.state.outcome === "stopped") {
-      return this.state.partial.length ? this.groupedResults("partial", this.state.partial) : [];
+      return this.state.partial.length ? this.sectionedResults("partial", this.state.partial) : null;
     }
-    if (!this.state.outcome || this.state.outcome.pattern_error) return [];
-    return this.groupedResults("outcome", this.state.outcome.results);
+    if (!this.state.outcome || this.state.outcome.pattern_error) return null;
+    return this.sectionedResults("outcome", this.state.outcome.results);
   }
 
   private visibleMatches(): WorkspaceSearchResult[] {
-    const groups = this.currentGroups();
-    if (!groups.length) return [];
+    const sectioned = this.currentSectioned();
+    if (!sectioned) return [];
     const matches: WorkspaceSearchResult[] = [];
     let rendered = 0;
-    for (const group of groups) {
-      if (rendered >= MAX_RENDERED_ROWS) break;
-      rendered++;
-      if (this.isCollapsed(group.relPath)) continue;
-      for (const match of group.matches) {
+
+    if (sectioned.fileNameEntries.length) {
+      rendered++; // セクション見出し
+      for (const entry of sectioned.fileNameEntries) {
         if (rendered >= MAX_RENDERED_ROWS) return matches;
-        matches.push(match);
+        if (entry.kind === "single") {
+          matches.push(entry.match);
+          rendered++;
+          continue;
+        }
+        rendered++; // グループ親行
+        if (this.isCollapsed(fileNameGroupKey(entry.dirPath))) continue;
+        for (const match of entry.matches) {
+          if (rendered >= MAX_RENDERED_ROWS) return matches;
+          matches.push(match);
+          rendered++;
+        }
+      }
+    }
+
+    if (sectioned.contentGroups.length) {
+      if (rendered >= MAX_RENDERED_ROWS) return matches;
+      rendered++; // セクション見出し
+      for (const group of sectioned.contentGroups) {
+        if (rendered >= MAX_RENDERED_ROWS) break;
         rendered++;
+        if (this.isCollapsed(group.relPath)) continue;
+        for (const match of group.matches) {
+          if (rendered >= MAX_RENDERED_ROWS) return matches;
+          matches.push(match);
+          rendered++;
+        }
       }
     }
     return matches;
@@ -691,21 +727,24 @@ export class WorkspaceSearchPanel {
       frag.appendChild(searchingRow(this.state.outcome === "stopped"));
       return frag;
     }
-    const groups = this.groupedResults("partial", this.state.partial);
+    const sectioned = this.sectionedResults("partial", this.state.partial);
     this.summary.hidden = false;
     this.summary.replaceChildren(
-      countRow(`${groups.length.toLocaleString()} 個のファイルに ${this.state.partial.length.toLocaleString()} 件 (${this.state.outcome === "stopped" ? "検索を中止" : "検索中"})`)
+      countRow(`${sectioned.uniqueFileCount.toLocaleString()} 個のファイルに ${this.state.partial.length.toLocaleString()} 件 (${this.state.outcome === "stopped" ? "検索を中止" : "検索中"})`)
     );
-    this.appendGroups(frag, groups);
-    frag.appendChild(searchingRow(this.state.outcome === "stopped"));
+    const container = document.createElement("div");
+    container.className = "ws-results";
+    this.appendSections(container, sectioned);
+    container.appendChild(searchingRow(this.state.outcome === "stopped"));
+    frag.appendChild(container);
     return frag;
   }
 
   private resultTree(): DocumentFragment {
     const outcome = this.state.outcome as WorkspaceSearchOutcome;
     // 確定結果も途中経過と同じ関数に通す。backend の返す順は走査順で、並びは表示の都合
-    const groups = this.groupedResults("outcome", outcome.results);
-    this.renderSummary(outcome, groups.length);
+    const sectioned = this.sectionedResults("outcome", outcome.results);
+    this.renderSummary(outcome, sectioned.uniqueFileCount);
 
     const frag = document.createDocumentFragment();
     if (outcome.pattern_error) {
@@ -713,102 +752,102 @@ export class WorkspaceSearchPanel {
       frag.appendChild(warning(outcome.pattern_error));
       return frag;
     }
-    if (!groups.length) {
+    if (!sectioned.fileNameEntries.length && !sectioned.contentGroups.length) {
       frag.appendChild(emptyNotice(searchScopeSummary(this.options, outcome.file_name_match_mode)));
       return frag;
     }
-    this.appendGroups(frag, groups);
+    const container = document.createElement("div");
+    container.className = "ws-results";
+    this.appendSections(container, sectioned);
+    frag.appendChild(container);
     return frag;
   }
 
-  // 同一ソースの開閉・選択変更では再ソートを省き、検索中の追加バッチは差分だけ組み込む
-  private groupedResults(mode: "partial" | "outcome", source: WorkspaceSearchResult[]): ResultGroup[] {
+  // 同一ソースの開閉・選択変更では再計算を省き、検索中の追加バッチは Trie で O(N * L) 更新する
+  private sectionedResults(mode: "partial" | "outcome", source: WorkspaceSearchResult[]): SectionedSearchResults {
     const scoreOrder = isScoreOrderMode(this.options);
-    const cache = this.sortedGroupsCache;
+    const cache = this.sectionedCache;
     if (
       cache &&
       cache.mode === mode &&
       cache.sourceRef === source &&
-      cache.scoreOrder === scoreOrder
+      cache.scoreOrder === scoreOrder &&
+      cache.processedCount === source.length
     ) {
-      if (cache.processedCount === source.length) {
-        return cache.groups;
-      }
-      if (mode === "partial" && cache.processedCount < source.length) {
-        let groupsOrderDirty = false;
-        const dirtyGroups = new Set<ResultGroup>();
-        for (let i = cache.processedCount; i < source.length; i++) {
-          const item = source[i];
-          let group = cache.groupByPath.get(item.rel_path);
-          if (!group) {
-            const cut = item.rel_path.lastIndexOf("/");
-            group = {
-              relPath: item.rel_path,
-              fileName: item.rel_path.slice(cut + 1),
-              dirPath: cut < 0 ? "" : item.rel_path.slice(0, cut),
-              matches: [item],
-            };
-            cache.groupByPath.set(item.rel_path, group);
-            cache.groups.push(group);
-            groupsOrderDirty = true;
-          } else {
-            group.matches.push(item);
-            dirtyGroups.add(group);
-            if (scoreOrder) groupsOrderDirty = true;
-          }
-        }
-        for (const group of dirtyGroups) {
-          group.matches.sort((a, b) => compareSearchResults(a, b, scoreOrder));
-        }
-        if (groupsOrderDirty) {
-          cache.groups.sort((a, b) =>
-            scoreOrder
-              ? (b.matches[0]?.score ?? 0) - (a.matches[0]?.score ?? 0) || compareRelPath(a.relPath, b.relPath)
-              : compareRelPath(a.relPath, b.relPath)
-          );
-        }
-        cache.processedCount = source.length;
-        return cache.groups;
-      }
+      return cache.sectioned;
     }
-
-    const groups = groupResults(sortResults(source, this.options));
-    const groupByPath = new Map<string, ResultGroup>();
-    for (const group of groups) groupByPath.set(group.relPath, group);
-    this.sortedGroupsCache = {
+    const sectioned = sectionSearchResults(source, this.options);
+    this.sectionedCache = {
       mode,
       sourceRef: source,
       processedCount: source.length,
       scoreOrder,
-      groups,
-      groupByPath,
+      sectioned,
     };
-    return groups;
+    return sectioned;
   }
 
-  private appendGroups(frag: DocumentFragment, groups: ResultGroup[]) {
+  private appendSections(parent: HTMLElement, sectioned: SectionedSearchResults) {
     let rendered = 0;
     let truncated = false;
-    for (const group of groups) {
-      if (rendered >= MAX_RENDERED_ROWS) {
-        truncated = true;
-        break;
-      }
-      frag.appendChild(this.groupRow(group));
+
+    if (sectioned.fileNameEntries.length) {
+      parent.appendChild(sectionHeader(`ファイル名一致 (${sectioned.fileNameCount.toLocaleString()}件)`));
       rendered++;
-      if (this.isCollapsed(group.relPath)) continue;
-      for (const match of group.matches) {
+      for (const entry of sectioned.fileNameEntries) {
         if (rendered >= MAX_RENDERED_ROWS) {
           truncated = true;
           break;
         }
-        frag.appendChild(this.matchRow(match));
+        if (entry.kind === "single") {
+          parent.appendChild(this.fileNameSingleRow(entry));
+          rendered++;
+          continue;
+        }
+        parent.appendChild(this.fileNameGroupRow(entry));
         rendered++;
+        if (this.isCollapsed(fileNameGroupKey(entry.dirPath))) continue;
+        for (const match of entry.matches) {
+          if (rendered >= MAX_RENDERED_ROWS) {
+            truncated = true;
+            break;
+          }
+          parent.appendChild(this.fileNameChildRow(entry.dirPath, match));
+          rendered++;
+        }
+        if (truncated) break;
       }
-      if (truncated) break;
     }
+
+    if (!truncated && sectioned.contentGroups.length) {
+      if (rendered >= MAX_RENDERED_ROWS) {
+        truncated = true;
+      } else {
+        parent.appendChild(sectionHeader(`文章内一致 (${sectioned.contentMatchCount.toLocaleString()}件)`));
+        rendered++;
+        for (const group of sectioned.contentGroups) {
+          if (rendered >= MAX_RENDERED_ROWS) {
+            truncated = true;
+            break;
+          }
+          parent.appendChild(this.groupRow(group));
+          rendered++;
+          if (this.isCollapsed(group.relPath)) continue;
+          for (const match of group.matches) {
+            if (rendered >= MAX_RENDERED_ROWS) {
+              truncated = true;
+              break;
+            }
+            parent.appendChild(this.matchRow(match));
+            rendered++;
+          }
+          if (truncated) break;
+        }
+      }
+    }
+
     if (truncated) {
-      frag.appendChild(warning(
+      parent.appendChild(warning(
         `画面に出せるのはここまで (${rendered.toLocaleString()} 行)。折りたたむか条件を絞れば残りも見られる`
       ));
     }
@@ -835,12 +874,138 @@ export class WorkspaceSearchPanel {
   }
 
   resultFilePaths(): string[] {
-    return this.sortedGroupsCache?.groups.map((g) => g.relPath) ?? [];
+    const sectioned = this.sectionedCache?.sectioned;
+    if (!sectioned) return [];
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    const add = (relPath: string) => {
+      if (!seen.has(relPath)) {
+        seen.add(relPath);
+        paths.push(relPath);
+      }
+    };
+    for (const entry of sectioned.fileNameEntries) {
+      if (entry.kind === "single") add(entry.relPath);
+      else for (const match of entry.matches) add(match.rel_path);
+    }
+    for (const group of sectioned.contentGroups) add(group.relPath);
+    return paths;
   }
 
   private groupTitle(relPath: string): string {
     const modified = this.ports.getModified?.(relPath);
     return modified != null ? `${relPath}\n更新日時: ${formatTreeModified(modified)}` : relPath;
+  }
+
+  private syncMetadataSpans(relPath: string, modifiedEl: HTMLElement, sizeEl: HTMLElement) {
+    const showModified = this.ports.getShowModified?.() ?? false;
+    const showSize = this.ports.getShowSize?.() ?? false;
+    modifiedEl.hidden = !showModified;
+    sizeEl.hidden = !showSize;
+    if (showModified) {
+      const modified = this.ports.getModified?.(relPath);
+      modifiedEl.textContent = modified != null ? formatTreeModified(modified) : "";
+    } else {
+      modifiedEl.textContent = "";
+    }
+    if (showSize) {
+      const size = this.ports.getSize?.(relPath);
+      sizeEl.textContent = size != null ? formatFileSize(size) : "";
+    } else {
+      sizeEl.textContent = "";
+    }
+  }
+
+  private toggleCollapse(key: string) {
+    this.state.collapseTouched = true;
+    // 集合が持つのは「既定と逆にするキー」。既定へ戻すなら取り除く
+    if (this.state.collapsed.has(key)) this.state.collapsed.delete(key);
+    else this.state.collapsed.add(key);
+    this.ports.onViewChange();
+    this.ports.onFocusResults?.();
+  }
+
+  private createMetadataSpans(relPath: string): [HTMLElement, HTMLElement] {
+    const modified = document.createElement("span");
+    modified.className = "ws-meta ws-meta-modified";
+    const size = document.createElement("span");
+    size.className = "ws-meta ws-meta-size";
+    this.syncMetadataSpans(relPath, modified, size);
+    return [modified, size];
+  }
+
+  private fileNameGroupRow(entry: FileNameGroupEntry): HTMLElement {
+    const key = fileNameGroupKey(entry.dirPath);
+    const collapsed = this.isCollapsed(key);
+    const div = document.createElement("div");
+    div.className = "ws-group ws-filename-group";
+    const twisty = document.createElement("span");
+    twisty.className = "ws-twisty";
+    twisty.textContent = collapsed ? "›" : "⌄";
+    const dir = document.createElement("span");
+    dir.className = "ws-file";
+    dir.textContent = `${entry.dirPath}/`;
+    const spacer = document.createElement("span");
+    spacer.className = "ws-dir";
+    const count = document.createElement("span");
+    count.className = "ws-count";
+    count.textContent = String(entry.matches.length);
+    div.append(twisty, dir, spacer, count);
+    div.title = `${entry.dirPath}/ (${entry.matches.length}件)`;
+    div.addEventListener("click", () => this.toggleCollapse(key));
+    return div;
+  }
+
+  private fileNameSingleRow(entry: FileNameSingleEntry): HTMLElement {
+    const selected = this.state.selected === searchResultKey(entry.match);
+    const div = document.createElement("div");
+    div.className = `ws-match ws-filename-single${selected ? " sel" : ""}`;
+    const prefixLen = filenamePreviewPrefixLength(entry.match);
+    const fileStart = entry.dirPath ? entry.dirPath.length + 1 : 0;
+    const name = document.createElement("span");
+    name.className = "ws-file";
+    name.appendChild(highlightedPreview(
+      entry.fileName,
+      shiftHighlights(entry.match.highlights, prefixLen + fileStart, [...entry.fileName].length)
+    ));
+    const dir = document.createElement("span");
+    dir.className = "ws-dir";
+    if (entry.dirPath) {
+      dir.appendChild(highlightedPreview(
+        entry.dirPath,
+        shiftHighlights(entry.match.highlights, prefixLen, [...entry.dirPath].length)
+      ));
+    }
+    const [modified, size] = this.createMetadataSpans(entry.relPath);
+    div.append(name, dir, modified, size);
+    div.title = this.groupTitle(entry.relPath);
+    div.addEventListener("click", () => this.invokeOpen(entry.match, false));
+    this.bindOpen(div, () => entry.match);
+    return div;
+  }
+
+  private fileNameChildRow(groupDirPath: string, match: WorkspaceSearchResult): HTMLElement {
+    const selected = this.state.selected === searchResultKey(match);
+    const div = document.createElement("div");
+    div.className = `ws-match ws-filename-child${selected ? " sel" : ""}`;
+    const prefixLen = filenamePreviewPrefixLength(match);
+    const trimPrefix = `${groupDirPath}/`;
+    const subPath = match.rel_path.startsWith(trimPrefix) ? match.rel_path.slice(trimPrefix.length) : match.rel_path;
+    const subStart = match.rel_path.startsWith(trimPrefix) ? trimPrefix.length : 0;
+    const name = document.createElement("span");
+    name.className = "ws-file";
+    name.appendChild(highlightedPreview(
+      subPath,
+      shiftHighlights(match.highlights, prefixLen + subStart, [...subPath].length)
+    ));
+    const spacer = document.createElement("span");
+    spacer.className = "ws-dir";
+    const [modified, size] = this.createMetadataSpans(match.rel_path);
+    div.append(name, spacer, modified, size);
+    div.title = this.groupTitle(match.rel_path);
+    div.addEventListener("click", () => this.invokeOpen(match, false));
+    this.bindOpen(div, () => match);
+    return div;
   }
 
   private groupRow(group: ResultGroup): HTMLElement {
@@ -852,6 +1017,7 @@ export class WorkspaceSearchPanel {
       cached.twisty.textContent = collapsed ? "›" : "⌄";
       cached.count.textContent = String(group.matches.length);
       cached.row.title = title;
+      this.syncMetadataSpans(group.relPath, cached.modified, cached.size);
       return cached.row;
     }
     const div = document.createElement("div");
@@ -865,20 +1031,14 @@ export class WorkspaceSearchPanel {
     const dir = document.createElement("span");
     dir.className = "ws-dir";
     dir.textContent = group.dirPath;
+    const [modified, size] = this.createMetadataSpans(group.relPath);
     const count = document.createElement("span");
     count.className = "ws-count";
     count.textContent = String(group.matches.length);
-    div.append(twisty, name, dir, count);
+    div.append(twisty, name, dir, modified, size, count);
     div.title = title;
-    const entry = { row: div, twisty, count, firstMatch: group.matches[0] };
-    div.addEventListener("click", () => {
-      this.state.collapseTouched = true;
-      // 集合が持つのは「既定と逆にするファイル」。既定へ戻すなら取り除く
-      if (this.state.collapsed.has(group.relPath)) this.state.collapsed.delete(group.relPath);
-      else this.state.collapsed.add(group.relPath);
-      this.ports.onViewChange();
-      this.ports.onFocusResults?.();
-    });
+    const entry = { row: div, twisty, count, modified, size, firstMatch: group.matches[0] };
+    div.addEventListener("click", () => this.toggleCollapse(group.relPath));
     this.bindOpen(div, () => entry.firstMatch);
     this.groupRowCache.set(group.relPath, entry);
     return div;
@@ -1043,6 +1203,34 @@ function cloneSearchOutcome(outcome: SearchState): WorkspaceSearchOutcome | "sto
     ...outcome,
     results: outcome.results.map(cloneSearchResult),
   };
+}
+
+const FILENAME_PREVIEW_PREFIX = "ファイル名: ";
+
+function filenamePreviewPrefixLength(match: Pick<WorkspaceSearchResult, "preview">): number {
+  return match.preview.startsWith(FILENAME_PREVIEW_PREFIX) ? FILENAME_PREVIEW_PREFIX.length : 0;
+}
+
+function fileNameGroupKey(dirPath: string): string {
+  return `fn-group:${dirPath}`;
+}
+
+function sectionHeader(text: string): HTMLElement {
+  const div = document.createElement("div");
+  div.className = "ws-section-header";
+  div.textContent = text;
+  return div;
+}
+
+function shiftHighlights(highlights: [number, number][], offset: number, maxLen: number): [number, number][] {
+  if (!highlights.length || maxLen <= 0) return [];
+  const out: [number, number][] = [];
+  for (const [start, length] of highlights) {
+    const s = Math.max(0, start - offset);
+    const e = Math.min(maxLen, start + length - offset);
+    if (e > s) out.push([s, e - s]);
+  }
+  return out;
 }
 
 function searchResultKey(result: Pick<WorkspaceSearchResult, "rel_path" | "line" | "col" | "is_filename">): string {

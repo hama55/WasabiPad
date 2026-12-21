@@ -1100,7 +1100,7 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
   // Feature: プライバシーモード設定UI
   // Scenario: エディタカテゴリで表示文字数と全角・半角隠蔽文字を変更し、不正な隠蔽文字は拒否して直前値を維持する
   // Given: 初期値 (radius=10, fullWidth='・', halfWidth=':') で設定モーダルを開く
-  // When: 表示文字数に 5、全角に 'ab' (不正)、全角に '■' (有効)、半角に '*' (有効) を入力して change を発火する
+  // When: 表示文字数に 5、全角に 'a b' (不正)、全角に '■●' (有効)、半角に '*#' (有効) を入力して change を発火する
   // Then: 有効値のみ setSetting に渡され、不正値時は直前の有効値へ戻る
   it("Scenario: エディタ設定でプライバシーモードの表示文字数と隠蔽文字を検証・保存する", () => {
     const ports = makePorts();
@@ -1119,18 +1119,18 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
     radiusInput.dispatchEvent(new Event("change"));
     expect(ports.setSetting).toHaveBeenCalledWith("privacyVisibleRadius", 5);
 
-    fullInput.value = "ab";
+    fullInput.value = "a b";
     fullInput.dispatchEvent(new Event("change"));
-    expect(ports.setSetting).not.toHaveBeenCalledWith("privacyMaskFullWidth", "ab");
+    expect(ports.setSetting).not.toHaveBeenCalledWith("privacyMaskFullWidth", "a b");
     expect(fullInput.value).toBe("・");
     expect(fullInput.validity.customError).toBe(false);
 
-    fullInput.value = "■";
+    fullInput.value = "■●";
     fullInput.dispatchEvent(new Event("change"));
-    expect(ports.setSetting).toHaveBeenCalledWith("privacyMaskFullWidth", "■");
+    expect(ports.setSetting).toHaveBeenCalledWith("privacyMaskFullWidth", "■●");
 
-    halfInput.value = "*";
+    halfInput.value = "*#";
     halfInput.dispatchEvent(new Event("change"));
-    expect(ports.setSetting).toHaveBeenCalledWith("privacyMaskHalfWidth", "*");
+    expect(ports.setSetting).toHaveBeenCalledWith("privacyMaskHalfWidth", "*#");
   });
 });

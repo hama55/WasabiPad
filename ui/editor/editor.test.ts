@@ -110,10 +110,13 @@ describe("Feature: エディタ全て検索", () => {
     search.value = "foo";
     search.dispatchEvent(new Event("input"));
     host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
-    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(3));
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(2));
+    // 1行目のグループを展開して2件目の子行（列 7）を選ぶ
+    document.querySelector<HTMLButtonElement>(".editor-search-result-group")!.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(4));
     const rows = document.querySelectorAll<HTMLButtonElement>(".editor-search-result");
-    expect(rows[1].textContent).toContain("1:7");
-    rows[1].click();
+    expect(rows[2].textContent).toContain("列 7");
+    rows[2].click();
     expect(editor.captureViewState()).toMatchObject({ anchor: { line: 0, col: 6 }, caret: { line: 0, col: 9 } });
     type("bar");
     await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(2));
@@ -132,11 +135,12 @@ describe("Feature: エディタ全て検索", () => {
     search.value = "foo";
     search.dispatchEvent(new Event("input"));
     host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
-    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(2));
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(1));
+    expect(document.querySelector(".editor-search-result-count")?.textContent).toBe("(2)");
     await doc.client.edit({ line: 0, col: 0 }, { line: 0, col: 7 }, { line: 0, col: 0 }, "別文書 foo", false);
     editor.open(1, false);
-    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(1));
-    expect(document.querySelector(".editor-search-result")!.textContent).toContain("別文書");
+    await vi.waitFor(() => expect(document.querySelector(".editor-search-result")?.textContent).toContain("別文書"));
+    expect(document.querySelectorAll(".editor-search-result")).toHaveLength(1);
     host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
     expect(document.querySelectorAll(".editor-search-results")).toHaveLength(1);
     host.querySelector<HTMLButtonElement>(".ve-find-field .search-input-clear")!.click();
@@ -2842,11 +2846,13 @@ describe("Feature: VirtualEditor", () => {
     await settle();
 
     host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
-    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(4));
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(1));
+    document.querySelector<HTMLButtonElement>(".editor-search-results-expand-all")!.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result-child")).toHaveLength(4));
 
-    const rows = [...document.querySelectorAll<HTMLButtonElement>(".editor-search-result")];
-    rows[1].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
-    rows[3].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    const childRows = [...document.querySelectorAll<HTMLButtonElement>(".editor-search-result-child")];
+    childRows[1].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    childRows[3].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
 
     const replaceButton = host.querySelector<HTMLButtonElement>(".ve-rep-selection")!;
     expect(replaceButton.disabled).toBe(false);
@@ -2878,11 +2884,10 @@ describe("Feature: VirtualEditor", () => {
     await settle();
 
     host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
-    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(2));
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(1));
 
-    const rows = [...document.querySelectorAll<HTMLButtonElement>(".editor-search-result")];
-    rows[0].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
-    rows[1].dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    const groupRow = document.querySelector<HTMLButtonElement>(".editor-search-result-group")!;
+    groupRow.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
 
     const replaceButton = host.querySelector<HTMLButtonElement>(".ve-rep-selection")!;
     expect(replaceButton.disabled).toBe(true);

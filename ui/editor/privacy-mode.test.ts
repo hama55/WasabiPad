@@ -80,9 +80,37 @@ describe("Feature: プライバシーモード", () => {
 
     expect(isValidPrivacyMaskChar("・")).toBe(true);
     expect(isValidPrivacyMaskChar("*")).toBe(true);
+    expect(isValidPrivacyMaskChar("ab")).toBe(true);
+    expect(isValidPrivacyMaskChar("・。●")).toBe(true);
     expect(isValidPrivacyMaskChar("")).toBe(false);
-    expect(isValidPrivacyMaskChar("ab")).toBe(false);
     expect(isValidPrivacyMaskChar(" ")).toBe(false);
+    expect(isValidPrivacyMaskChar("a b")).toBe(false);
     expect(isValidPrivacyMaskChar("\n")).toBe(false);
+    expect(isValidPrivacyMaskChar("a\x00b")).toBe(false);
+  });
+
+  // Feature: プライバシーモードの複数隠蔽文字ランダム置換
+  // Scenario: 全角・半角の隠蔽文字に複数文字を指定すると候補から位置ベースで決定論的に選ばれる
+  // Given: 全角マスク='・。●'、半角マスク=':*#'、固定シードを指定する
+  // When: 同じ行を2回マスク変換する
+  // Then: 出力の各文字は指定候補のみで構成され、複数種類の候補が現れ、再呼び出しでも同一結果になる
+  it("Scenario: 複数文字を指定すると候補から決定論的にランダム選択して置換する", () => {
+    const ctx = { carets: [{ line: 1, col: 0 }], selection: null, block: null };
+    const options = {
+      visibleRadius: 0,
+      maskFullWidth: "・。●",
+      maskHalfWidth: ":*#",
+      randomSeed: 42,
+    };
+    const raw = "あいうえおかきくけこさしすせそ abcdefghijklmno";
+    const masked1 = maskLineForPrivacy(raw, 0, ctx, options);
+    const masked2 = maskLineForPrivacy(raw, 0, ctx, options);
+
+    expect(masked1).toBe(masked2);
+    const [fullPart, halfPart] = masked1.split(" ");
+    expect(Array.from(fullPart).every((ch) => "・。●".includes(ch))).toBe(true);
+    expect(Array.from(halfPart).every((ch) => ":*#".includes(ch))).toBe(true);
+    expect(new Set(Array.from(fullPart)).size).toBeGreaterThan(1);
+    expect(new Set(Array.from(halfPart)).size).toBeGreaterThan(1);
   });
 });

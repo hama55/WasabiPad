@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::ipc_error::IpcError;
-use wasabipad_core::{explorer_args, open_external_url_with};
+use wasabipad_core::{explorer_raw_arg, open_external_url_with};
 #[cfg(target_os = "windows")]
 use wasabipad_core::{prepare_browser_launch, BrowserLaunchPlan};
 
@@ -51,15 +51,23 @@ pub(crate) fn reveal_in_explorer(
     window: tauri::WebviewWindow,
 ) -> Result<(), IpcError> {
     crate::access::require_main_window(&window)?;
-    let args = explorer_args(&path, is_dir)?;
+    let raw_arg = explorer_raw_arg(&path, is_dir)?;
     #[cfg(windows)]
-    let program = crate::external_preview_runner::system_root_executable("explorer.exe");
+    {
+        use std::os::windows::process::CommandExt;
+
+        let program = crate::external_preview_runner::system_root_executable("explorer.exe");
+        let mut cmd = std::process::Command::new(program);
+        cmd.raw_arg(raw_arg);
+        // explorer は既存ウィンドウへ委譲した場合など正常時でも非0を返すことがあるため終了コードは見ない
+        cmd.spawn()?;
+    }
     #[cfg(not(windows))]
-    let program = PathBuf::from("explorer");
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(args);
-    // explorer は既存ウィンドウへ委譲した場合など正常時でも非0を返すことがあるため終了コードは見ない
-    cmd.spawn()?;
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        cmd.arg(raw_arg);
+        cmd.spawn()?;
+    }
     Ok(())
 }
 

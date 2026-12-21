@@ -54,7 +54,15 @@ describe("Feature: WorkspaceSearchPanel", () => {
     onCancelError: WorkspaceSearchPorts["onCancelError"] = undefined,
     onReplace: WorkspaceSearchPorts["onReplace"] = () => {},
     onClear: () => void = () => {},
-    options: { open?: boolean; onClose?: (hadFocus: boolean) => void; onFocusResults?: () => void } = {},
+    options: {
+      open?: boolean;
+      onClose?: (hadFocus: boolean) => void;
+      onFocusResults?: () => void;
+      getModified?: WorkspaceSearchPorts["getModified"];
+      getSize?: WorkspaceSearchPorts["getSize"];
+      getShowModified?: WorkspaceSearchPorts["getShowModified"];
+      getShowSize?: WorkspaceSearchPorts["getShowSize"];
+    } = {},
   ) {
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -69,6 +77,10 @@ describe("Feature: WorkspaceSearchPanel", () => {
       onClear,
       onClose: options.onClose,
       onFocusResults: options.onFocusResults,
+      getModified: options.getModified,
+      getSize: options.getSize,
+      getShowModified: options.getShowModified,
+      getShowSize: options.getShowSize,
       onContextMenu: () => {},
       onOptionsChange: () => {},
       onViewChange: () => {
@@ -1160,5 +1172,80 @@ describe("Feature: WorkspaceSearchPanel", () => {
     expect(mounted!.moveSelection(1)).toBe(true);
     await Promise.resolve();
     expect(onOpen).toHaveBeenCalledTimes(callsBeforeBoundary);
+  });
+
+  // Feature: ファイル名一致と文章内一致の分離・グループ化・メタデータ表示
+  // Scenario: 上にファイル名一致（単独は1行・共通フォルダはグループ）、下に文章内一致を表示し、上下キーで連続移動でき、ファイル名行にのみ更新日時・サイズを表示する
+  // Given: ファイル名一致3件（docs/spec/a.md, docs/spec/b.md, readme.md）と文章内一致1件（src/app.ts）およびメタデータ表示ON
+  // When: 検索を実行し、ArrowDown で連続移動する
+  // Then: セクション見出しが2つ表示され、単独ファイル名一致はネストなし、共通フォルダはグループ化され、ファイル名行にだけメタデータが出て、上下キーで全4件を連続移動できる
+  it("Scenario: ファイル名一致を上・文章内一致を下へ分離し、連続移動とファイル名行へのメタデータ表示ができる", async () => {
+    vi.useFakeTimers();
+    const fnA: WorkspaceSearchResult = {
+      rel_path: "docs/spec/a.md",
+      line: 0,
+      col: 0,
+      preview: "ファイル名: docs/spec/a.md",
+      highlights: [[17, 1]],
+      is_filename: true,
+      score: 10,
+    };
+    const fnB: WorkspaceSearchResult = {
+      rel_path: "docs/spec/b.md",
+      line: 0,
+      col: 0,
+      preview: "ファイル名: docs/spec/b.md",
+      highlights: [[17, 1]],
+      is_filename: true,
+      score: 10,
+    };
+    const fnRoot: WorkspaceSearchResult = {
+      rel_path: "readme.md",
+      line: 0,
+      col: 0,
+      preview: "ファイル名: readme.md",
+      highlights: [[7, 6]],
+      is_filename: true,
+      score: 10,
+    };
+    const bodyHit = hit("src/app.ts", 4, "hello readme");
+    const onOpen = vi.fn();
+    const host = mount(
+      async () => outcome([bodyHit, fnB, fnRoot, fnA]),
+      onOpen,
+      () => {},
+      async () => {},
+      undefined,
+      () => {},
+      () => {},
+      {
+        getModified: () => Date.UTC(2026, 0, 2, 3, 4),
+        getSize: () => 2048,
+        getShowModified: () => true,
+        getShowSize: () => true,
+      },
+    );
+    await search(host, "readme");
+
+    const headers = [...host.querySelectorAll<HTMLElement>(".ws-section-header")].map((el) => el.textContent);
+    expect(headers).toEqual(["ファイル名一致 (3件)", "文章内一致 (1件)"]);
+
+    // グループ親行（フォルダ）にはメタデータなし、単独行・子行・文章内一致のファイル見出しにはメタデータあり
+    expect(host.querySelectorAll(".ws-filename-group .ws-meta")).toHaveLength(0);
+    expect(host.querySelectorAll(".ws-filename-single .ws-meta-size")[0]?.textContent).toBe("2 KB");
+    expect(host.querySelectorAll(".ws-filename-child .ws-meta-size")[0]?.textContent).toBe("2 KB");
+    expect(host.querySelectorAll(".ws-group:not(.ws-filename-group) .ws-meta-size")[0]?.textContent).toBe("2 KB");
+    // 本文一致行自体にはメタデータなし
+    expect(host.querySelectorAll(".ws-match:not(.ws-filename-single):not(.ws-filename-child) .ws-meta")).toHaveLength(0);
+
+    // 上下キーで ファイル名一致3件 → 文章内一致1件 へ連続移動できる
+    const openedPaths: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      expect(mounted!.moveSelection(1)).toBe(true);
+      await Promise.resolve();
+      const lastCall = onOpen.mock.calls[onOpen.mock.calls.length - 1][0] as WorkspaceSearchResult;
+      openedPaths.push(lastCall.rel_path);
+    }
+    expect(openedPaths).toEqual(["docs/spec/a.md", "docs/spec/b.md", "readme.md", "src/app.ts"]);
   });
 });

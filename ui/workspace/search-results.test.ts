@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 
-import { groupResults, highlightedPreview, searchResultGoto, sortResults } from "./search-results";
+import {
+  groupFileNameResults,
+  groupResults,
+  highlightedPreview,
+  searchResultGoto,
+  sectionSearchResults,
+  sortResults,
+} from "./search-results";
 import type { WorkspaceSearchResult } from "../api";
 
 const hit = (
@@ -142,5 +149,93 @@ describe("Feature: highlightedPreview", () => {
     const host = render("検索対象と検索結果", [[0, 2], [5, 2]]);
     expect([...host.querySelectorAll("mark")].map((el) => el.textContent)).toEqual(["検索", "検索"]);
     expect(host.textContent).toBe("検索対象と検索結果");
+  });
+});
+
+describe("Feature: ファイル名一致の最長共通フォルダグループ化とセクション分離", () => {
+  // Feature: ファイル名一致の最長共通フォルダグループ化
+  // Scenario: 最長共通フォルダで1階層にまとめ、単独ファイルはグループ化せず1行にする
+  // Given: docs/spec/a.md, docs/spec/b.md, docs/notes/c.md, readme.md の4件がある
+  // When: groupFileNameResults をパス順で呼ぶ
+  // Then: docs/spec が2件のグループになり、docs/notes/c.md と readme.md は単独エントリになる
+  it("Scenario: 最長共通フォルダで1階層にまとめ、単独ファイルは単独エントリにする", () => {
+    const entries = groupFileNameResults(
+      [
+        hit("docs/spec/a.md", 0, true),
+        hit("docs/spec/b.md", 0, true),
+        hit("docs/notes/c.md", 0, true),
+        hit("readme.md", 0, true),
+      ],
+      false,
+    );
+    expect(entries.map((entry) => (
+      entry.kind === "group"
+        ? { kind: "group", dirPath: entry.dirPath, paths: entry.matches.map((m) => m.rel_path) }
+        : { kind: "single", relPath: entry.relPath }
+    ))).toEqual([
+      { kind: "single", relPath: "docs/notes/c.md" },
+      { kind: "group", dirPath: "docs/spec", paths: ["docs/spec/a.md", "docs/spec/b.md"] },
+      { kind: "single", relPath: "readme.md" },
+    ]);
+  });
+
+  // Feature: ファイル名一致の最長共通フォルダグループ化
+  // Scenario: 末端フォルダが1件ずつでも親フォルダを共有していれば親で1階層グループ化しサブグループは作らない
+  // Given: docs/a/1.md と docs/b/2.md がある
+  // When: groupFileNameResults を呼ぶ
+  // Then: docs の1階層グループに2件がまとまる
+  it("Scenario: 共通の親フォルダで1階層グループ化しサブグループを作らない", () => {
+    const entries = groupFileNameResults(
+      [hit("docs/a/1.md", 0, true), hit("docs/b/2.md", 0, true)],
+      false,
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "group", dirPath: "docs" });
+    if (entries[0].kind === "group") {
+      expect(entries[0].matches.map((m) => m.rel_path)).toEqual(["docs/a/1.md", "docs/b/2.md"]);
+    }
+  });
+
+  // Feature: ファイル名一致のスコア順並び替え
+  // Scenario: ファイル名のみ検索時はグループ内の最高スコア降順で並ぶ
+  // Given: a/1.md(10), a/2.md(20), z/1.md(90), z/2.md(30), top.md(50)
+  // When: groupFileNameResults を scoreOrder=true で呼ぶ
+  // Then: z(90) → top.md(50) → a(20) の順に並ぶ
+  it("Scenario: ファイル名のみ検索時はグループ内最高スコア降順で並ぶ", () => {
+    const entries = groupFileNameResults(
+      [
+        hit("a/1.md", 0, true, 10),
+        hit("a/2.md", 0, true, 20),
+        hit("z/1.md", 0, true, 90),
+        hit("z/2.md", 0, true, 30),
+        hit("top.md", 0, true, 50),
+      ],
+      true,
+    );
+    expect(entries.map((entry) => (entry.kind === "group" ? entry.dirPath : entry.relPath))).toEqual([
+      "z",
+      "top.md",
+      "a",
+    ]);
+  });
+
+  // Feature: ファイル名一致と文章内一致のセクション分離
+  // Scenario: 同じファイルにファイル名一致と文章内一致がある場合、別セクションへ分離しつつユニークファイル数を維持する
+  // Given: src/app.ts にファイル名一致と本文一致、src/util.ts に本文一致がある
+  // When: sectionSearchResults を呼ぶ
+  // Then: fileNameEntries に1件、contentGroups に2ファイル分が入り、uniqueFileCount は2になる
+  it("Scenario: ファイル名一致と文章内一致を分離して集計する", () => {
+    const sectioned = sectionSearchResults(
+      [
+        hit("src/app.ts", 0, true),
+        hit("src/app.ts", 10, false),
+        hit("src/util.ts", 3, false),
+      ],
+      { search_file_names: true, search_contents: true },
+    );
+    expect(sectioned.fileNameCount).toBe(1);
+    expect(sectioned.contentMatchCount).toBe(2);
+    expect(sectioned.uniqueFileCount).toBe(2);
+    expect(sectioned.contentGroups.map((g) => g.relPath)).toEqual(["src/app.ts", "src/util.ts"]);
   });
 });

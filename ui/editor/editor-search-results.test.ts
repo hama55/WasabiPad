@@ -41,7 +41,7 @@ describe("Feature: エディタ検索結果パネル", () => {
     list.focus();
     for (let index = 0; index < 2; index++) {
       list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-      await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain(`${index + 1}:1`));
+      await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"] .editor-search-result-position')?.textContent).toBe(`${index + 1}`));
       // Then: 再描画しても一覧のフォーカスを維持する
       expect(document.activeElement).toBe(list);
     }
@@ -239,6 +239,71 @@ describe("Feature: エディタ検索結果パネル", () => {
     expect(panel.selectionCount).toBe(0);
     expect(selectionBadge.hidden).toBe(true);
     expect(onSelectionChange).toHaveBeenLastCalledWith(0);
+
+    panel.close();
+  });
+
+  // Feature: エディタ検索結果パネルの同一行グループ化と一括開閉
+  // Scenario: 同一行の複数一致はグループにまとめ、単独一致には列番号を付けず、一括開閉とグループ選択ができる
+  // Given: 行0に2件、行1に1件、行2に2件の一致がある検索結果
+  // When: パネルを開き、グループ親行を選択し、すべて開く・すべて折りたたむボタンを押す
+  // Then: 単独一致は行番号のみ、グループ親行は全一致ハイライトと件数を示し、親行選択で配下全一致が選択され、展開時のみ子行に列番号が表示される
+  it("Scenario: 同一行の複数一致をグループ化し、単独行は列番号なし・一括開閉・グループ選択ができる", async () => {
+    const matches: FindResult[] = [
+      { start: { line: 0, col: 0 }, end: { line: 0, col: 3 } },
+      { start: { line: 0, col: 8 }, end: { line: 0, col: 11 } },
+      { start: { line: 1, col: 4 }, end: { line: 1, col: 7 } },
+      { start: { line: 2, col: 1 }, end: { line: 2, col: 4 } },
+      { start: { line: 2, col: 6 }, end: { line: 2, col: 9 } },
+    ];
+    const lines = ["foo bar foo", "xxx foo yyy", "afoo bfoo"];
+    const select = vi.fn();
+    const panel = new EditorSearchResults({
+      search: async () => matches,
+      line: async (line) => lines[line] ?? "",
+      select,
+    });
+    panel.open(query);
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(3));
+
+    const expandAll = document.querySelector<HTMLButtonElement>(".editor-search-results-expand-all")!;
+    const collapseAll = document.querySelector<HTMLButtonElement>(".editor-search-results-collapse-all")!;
+    expect(expandAll.hidden).toBe(false);
+    expect(collapseAll.hidden).toBe(false);
+
+    // 初期状態はグループ折りたたみ: 3行（行1グループ、行2単独、行3グループ）
+    const initialRows = [...document.querySelectorAll<HTMLButtonElement>(".editor-search-result")];
+    expect(initialRows[0].classList.contains("editor-search-result-group")).toBe(true);
+    expect(initialRows[0].querySelector(".editor-search-result-position")!.textContent).toBe("1");
+    expect(initialRows[0].querySelector(".editor-search-result-count")!.textContent).toBe("(2)");
+    expect(initialRows[0].querySelectorAll("mark")).toHaveLength(2);
+
+    // 単独一致には列番号なし
+    expect(initialRows[1].classList.contains("editor-search-result-group")).toBe(false);
+    expect(initialRows[1].querySelector(".editor-search-result-position")!.textContent).toBe("2");
+
+    // グループ親行クリックで配下2件が選択され、グループ展開される
+    initialRows[0].click();
+    expect(panel.selectedMatches()).toEqual([matches[0], matches[1]]);
+    expect(select).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(5));
+
+    const afterGroupClick = [...document.querySelectorAll<HTMLButtonElement>(".editor-search-result")];
+    expect(afterGroupClick[1].classList.contains("editor-search-result-child")).toBe(true);
+    expect(afterGroupClick[1].querySelector(".editor-search-result-position")!.textContent).toBe("列 1");
+    expect(afterGroupClick[2].querySelector(".editor-search-result-position")!.textContent).toBe("列 9");
+
+    // 子行クリックで該当箇所へジャンプ
+    afterGroupClick[2].click();
+    expect(select).toHaveBeenCalledWith(matches[1], query);
+
+    // すべて開く: 行3グループも展開され合計7行（親2 + 子4 + 単独1）
+    expandAll.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(7));
+
+    // すべて折りたたむ: 再び3行に戻る
+    collapseAll.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(3));
 
     panel.close();
   });

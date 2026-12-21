@@ -12,11 +12,23 @@ type MatchItem = FindResult & {
   highlight?: [number, number];
 };
 
-function sliceForFallback(text: string, startCol: number, endCol: number): { preview: string; start: number; end: number } {
+type DisplayRow =
+  | { kind: "single"; line: number; matchIndex: number }
+  | { kind: "group"; line: number; matchIndices: number[]; expanded: boolean }
+  | { kind: "child"; line: number; matchIndex: number };
+
+function sliceForFallback(text: string, startCol: number, endCol: number): {
+  preview: string;
+  start: number;
+  end: number;
+  winStart: number;
+  winEnd: number;
+  headLen: number;
+} {
   if (text.length <= MAX_FALLBACK_PREVIEW_CHARS) {
     const start = charToU16(text, startCol);
     const end = charToU16(text, endCol);
-    return { preview: text, start, end };
+    return { preview: text, start, end, winStart: 0, winEnd: text.length, headLen: 0 };
   }
   const uStart = charToU16(text, startCol);
   const uEnd = charToU16(text, endCol);
@@ -29,12 +41,49 @@ function sliceForFallback(text: string, startCol: number, endCol: number): { pre
     preview: `${head}${body}${tail}`,
     start: uStart - winStart + head.length,
     end: Math.min(body.length, uEnd - winStart) + head.length,
+    winStart,
+    winEnd,
+    headLen: head.length,
   };
+}
+
+function appendHighlightedPreview(container: HTMLElement, text: string, ranges: Array<[number, number]>) {
+  const valid = ranges
+    .map(([s, e]): [number, number] => [Math.max(0, Math.min(text.length, s)), Math.max(0, Math.min(text.length, e))])
+    .filter(([s, e]) => e > s)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (valid.length === 0) {
+    container.textContent = text;
+    return;
+  }
+  const merged: Array<[number, number]> = [valid[0]];
+  for (let i = 1; i < valid.length; i++) {
+    const prev = merged[merged.length - 1];
+    const curr = valid[i];
+    if (curr[0] <= prev[1]) prev[1] = Math.max(prev[1], curr[1]);
+    else merged.push(curr);
+  }
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    if (start > cursor) container.append(text.slice(cursor, start));
+    const mark = document.createElement("mark");
+    mark.textContent = text.slice(start, end);
+    container.append(mark);
+    cursor = end;
+  }
+  if (cursor < text.length) container.append(text.slice(cursor));
+}
+
+function rowMatchIndices(row: DisplayRow): number[] {
+  return row.kind === "group" ? row.matchIndices : [row.matchIndex];
 }
 
 export class EditorSearchResults {
   private panel: FloatingSearchResultsPanel;
   private matches: MatchItem[] = [];
+  private displayRows: DisplayRow[] = [];
+  private collapseByDefault = true;
+  private toggledLines = new Set<number>();
   private generation = 0;
   private renderGeneration = 0;
   private searchSeq = 0;
@@ -42,8 +91,8 @@ export class EditorSearchResults {
   private timer: number | undefined;
   private query: SearchHighlightQuery | null = null;
   private selectedIndices = new Set<number>();
-  private activeIndex = -1;
-  private anchorIndex = -1;
+  private activeRowIndex = -1;
+  private anchorRowIndex = -1;
 
   constructor(private ports: {
     search: (query: SearchHighlightQuery) => Promise<FindResult[]>;
@@ -57,6 +106,8 @@ export class EditorSearchResults {
       classPrefix: "editor-search-results",
       ariaLabel: "エディタ検索結果",
       multiSelect: true,
+      onExpandAll: () => this.expandAllGroups(),
+      onCollapseAll: () => this.collapseAllGroups(),
       onStop: () => {
         if (this.activeSearchId > 0) {
           this.ports.cancelSearch?.(this.activeSearchId);
@@ -97,21 +148,81 @@ export class EditorSearchResults {
   }
 
   clearSelection(notify = true) {
-    const had = this.selectedIndices.size > 0 || this.activeIndex !== -1 || this.anchorIndex !== -1;
+    const had = this.selectedIndices.size > 0 || this.activeRowIndex !== -1 || this.anchorRowIndex !== -1;
     this.selectedIndices.clear();
-    this.activeIndex = -1;
-    this.anchorIndex = -1;
+    this.activeRowIndex = -1;
+    this.anchorRowIndex = -1;
     this.panel.setSelectionCount(0);
     this.syncRenderedRowSelection();
     if (notify && had) this.ports.onSelectionChange?.(0);
+  }
+
+  expandAllGroups() {
+    this.collapseByDefault = false;
+    this.toggledLines.clear();
+    this.rebuildDisplayRows();
+    void this.renderRows();
+  }
+
+  collapseAllGroups() {
+    this.collapseByDefault = true;
+    this.toggledLines.clear();
+    this.rebuildDisplayRows();
+    void this.renderRows();
   }
 
   close() {
     this.panel.close();
   }
 
-  private validIndex(index: number): number | null {
-    return index >= 0 && index < this.matches.length ? index : null;
+  private isLineCollapsed(line: number): boolean {
+    return this.toggledLines.has(line) !== this.collapseByDefault;
+  }
+
+  private toggleGroup(line: number) {
+    if (this.toggledLines.has(line)) this.toggledLines.delete(line);
+    else this.toggledLines.add(line);
+    this.rebuildDisplayRows();
+    void this.renderRows();
+  }
+
+  private rebuildDisplayRows() {
+    const byLine = new Map<number, number[]>();
+    for (let i = 0; i < this.matches.length; i++) {
+      const line = this.matches[i].start.line;
+      const list = byLine.get(line);
+      if (list) list.push(i);
+      else byLine.set(line, [i]);
+    }
+    const rows: DisplayRow[] = [];
+    let hasGroups = false;
+    for (const [line, indices] of byLine) {
+      if (indices.length === 1) {
+        rows.push({ kind: "single", line, matchIndex: indices[0] });
+      } else {
+        hasGroups = true;
+        const expanded = !this.isLineCollapsed(line);
+        rows.push({ kind: "group", line, matchIndices: indices, expanded });
+        if (expanded) {
+          for (const matchIndex of indices) {
+            rows.push({ kind: "child", line, matchIndex });
+          }
+        }
+      }
+    }
+    this.displayRows = rows;
+    this.panel.setGroupControlsVisible(hasGroups);
+    this.panel.spacer.style.height = `${this.displayRows.length * ROW_HEIGHT}px`;
+    if (this.activeRowIndex >= this.displayRows.length) this.activeRowIndex = this.displayRows.length - 1;
+    if (this.anchorRowIndex >= this.displayRows.length) this.anchorRowIndex = this.displayRows.length - 1;
+  }
+
+  private validRowIndex(index: number): number | null {
+    return index >= 0 && index < this.displayRows.length ? index : null;
+  }
+
+  private isRowSelected(row: DisplayRow): boolean {
+    return rowMatchIndices(row).every((index) => this.selectedIndices.has(index));
   }
 
   private notifySelectionChange() {
@@ -127,12 +238,12 @@ export class EditorSearchResults {
         changed = true;
       }
     }
-    if (this.activeIndex >= this.matches.length) {
-      this.activeIndex = this.matches.length - 1;
+    if (this.activeRowIndex >= this.displayRows.length) {
+      this.activeRowIndex = this.displayRows.length - 1;
       changed = true;
     }
-    if (this.anchorIndex >= this.matches.length) {
-      this.anchorIndex = this.matches.length - 1;
+    if (this.anchorRowIndex >= this.displayRows.length) {
+      this.anchorRowIndex = this.displayRows.length - 1;
       changed = true;
     }
     if (changed) {
@@ -142,27 +253,31 @@ export class EditorSearchResults {
   }
 
   private syncRenderedRowSelection() {
-    for (const row of this.panel.rows.querySelectorAll<HTMLElement>(".editor-search-result")) {
-      const index = Number(row.dataset.index);
-      if (Number.isNaN(index)) continue;
-      row.setAttribute("aria-selected", String(this.selectedIndices.has(index)));
-      if (index === this.activeIndex) row.dataset.active = "true";
-      else delete row.dataset.active;
+    for (const el of this.panel.rows.querySelectorAll<HTMLElement>(".editor-search-result")) {
+      const rowIndex = Number(el.dataset.index);
+      if (Number.isNaN(rowIndex) || rowIndex < 0 || rowIndex >= this.displayRows.length) continue;
+      el.setAttribute("aria-selected", String(this.isRowSelected(this.displayRows[rowIndex])));
+      if (rowIndex === this.activeRowIndex) el.dataset.active = "true";
+      else delete el.dataset.active;
     }
   }
 
-  private scrollIndexIntoView(index: number) {
-    this.panel.list.scrollTop = Math.max(0, index * ROW_HEIGHT - this.panel.list.clientHeight / 2);
+  private scrollRowIntoView(rowIndex: number) {
+    this.panel.list.scrollTop = Math.max(0, rowIndex * ROW_HEIGHT - this.panel.list.clientHeight / 2);
   }
 
-  private selectRangeTo(index: number, additive: boolean) {
-    const anchor = this.validIndex(this.anchorIndex) ?? this.validIndex(this.activeIndex) ?? index;
+  private selectRowRangeTo(rowIndex: number, additive: boolean) {
+    const anchor = this.validRowIndex(this.anchorRowIndex) ?? this.validRowIndex(this.activeRowIndex) ?? rowIndex;
     if (!additive) this.selectedIndices.clear();
-    const start = Math.min(anchor, index);
-    const end = Math.max(anchor, index);
-    for (let i = start; i <= end; i++) this.selectedIndices.add(i);
-    this.activeIndex = index;
-    this.anchorIndex = anchor;
+    const start = Math.min(anchor, rowIndex);
+    const end = Math.max(anchor, rowIndex);
+    for (let i = start; i <= end; i++) {
+      for (const matchIndex of rowMatchIndices(this.displayRows[i])) {
+        this.selectedIndices.add(matchIndex);
+      }
+    }
+    this.activeRowIndex = rowIndex;
+    this.anchorRowIndex = anchor;
     this.notifySelectionChange();
     this.syncRenderedRowSelection();
   }
@@ -173,47 +288,68 @@ export class EditorSearchResults {
       event.stopPropagation();
       if (!this.matches.length) return;
       this.selectedIndices = new Set(Array.from({ length: this.matches.length }, (_, i) => i));
-      if (this.validIndex(this.activeIndex) === null) this.activeIndex = 0;
-      if (this.validIndex(this.anchorIndex) === null) this.anchorIndex = this.activeIndex;
+      if (this.validRowIndex(this.activeRowIndex) === null) this.activeRowIndex = 0;
+      if (this.validRowIndex(this.anchorRowIndex) === null) this.anchorRowIndex = this.activeRowIndex;
       this.notifySelectionChange();
       this.syncRenderedRowSelection();
       void this.renderRows();
       return;
     }
-    if (!this.matches.length || event.altKey || event.metaKey) return;
+    if (!this.displayRows.length || event.altKey || event.metaKey) return;
+    if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && !event.shiftKey && !event.ctrlKey) {
+      const rowIndex = this.validRowIndex(this.activeRowIndex);
+      if (rowIndex === null) return;
+      const row = this.displayRows[rowIndex];
+      if (row.kind === "group") {
+        if (event.key === "ArrowRight" && !row.expanded) {
+          event.preventDefault();
+          this.toggleGroup(row.line);
+          return;
+        }
+        if (event.key === "ArrowLeft" && row.expanded) {
+          event.preventDefault();
+          this.toggleGroup(row.line);
+          return;
+        }
+      }
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey) {
       if (!this.query) return;
       event.preventDefault();
-      const index = this.validIndex(this.activeIndex) ?? 0;
-      if (this.selectedIndices.size === 0 || (this.selectedIndices.size === 1 && !this.selectedIndices.has(index))) {
-        this.selectedIndices = new Set([index]);
-        this.anchorIndex = index;
+      const rowIndex = this.validRowIndex(this.activeRowIndex) ?? 0;
+      const row = this.displayRows[rowIndex];
+      const indices = rowMatchIndices(row);
+      if (this.selectedIndices.size === 0 || (this.selectedIndices.size === 1 && !indices.every((i) => this.selectedIndices.has(i)))) {
+        this.selectedIndices = new Set(indices);
+        this.anchorRowIndex = rowIndex;
         this.notifySelectionChange();
       }
-      this.activeIndex = index;
-      this.scrollIndexIntoView(index);
+      this.activeRowIndex = rowIndex;
+      this.scrollRowIntoView(rowIndex);
       this.syncRenderedRowSelection();
       void this.renderRows();
-      this.ports.select(this.matches[index], this.query);
+      this.ports.select(this.matches[indices[0]], this.query);
       return;
     }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     if (event.ctrlKey && !event.shiftKey) return;
     event.preventDefault();
-    const nextIndex = event.key === "Home" ? 0
-      : event.key === "End" ? this.matches.length - 1
-      : event.key === "ArrowDown" ? (this.activeIndex < 0 ? 0 : Math.min(this.matches.length - 1, this.activeIndex + 1))
-      : (this.activeIndex < 0 ? 0 : Math.max(0, this.activeIndex - 1));
+    const nextRowIndex = event.key === "Home" ? 0
+      : event.key === "End" ? this.displayRows.length - 1
+      : event.key === "ArrowDown" ? (this.activeRowIndex < 0 ? 0 : Math.min(this.displayRows.length - 1, this.activeRowIndex + 1))
+      : (this.activeRowIndex < 0 ? 0 : Math.max(0, this.activeRowIndex - 1));
     if (event.shiftKey) {
-      this.selectRangeTo(nextIndex, event.ctrlKey);
+      this.selectRowRangeTo(nextRowIndex, event.ctrlKey);
     } else {
-      this.selectedIndices = new Set([nextIndex]);
-      this.activeIndex = nextIndex;
-      this.anchorIndex = nextIndex;
+      const nextRow = this.displayRows[nextRowIndex];
+      this.selectedIndices = new Set(rowMatchIndices(nextRow));
+      this.activeRowIndex = nextRowIndex;
+      this.anchorRowIndex = nextRowIndex;
       this.notifySelectionChange();
       this.syncRenderedRowSelection();
     }
-    this.scrollIndexIntoView(nextIndex);
+    this.scrollRowIntoView(nextRowIndex);
     void this.renderRows();
   }
 
@@ -229,8 +365,8 @@ export class EditorSearchResults {
     if (!this.panel.showing || batch.search_id !== this.activeSearchId) return;
     if (batch.hits.length > 0) {
       this.matches = batch.hits;
+      this.rebuildDisplayRows();
       this.clampSelection();
-      this.panel.spacer.style.height = `${this.matches.length * ROW_HEIGHT}px`;
       void this.renderRows();
     }
     const pct = batch.total_bytes > 0
@@ -247,6 +383,10 @@ export class EditorSearchResults {
     window.clearTimeout(this.timer);
     this.query = { ...query };
     this.matches = [];
+    this.displayRows = [];
+    this.collapseByDefault = true;
+    this.toggledLines.clear();
+    this.panel.setGroupControlsVisible(false);
     this.clearSelection(true);
     this.panel.rows.replaceChildren();
     this.panel.spacer.style.height = "0px";
@@ -266,6 +406,7 @@ export class EditorSearchResults {
             return;
           }
           this.matches = outcome.hits as DocSearchHit[];
+          this.rebuildDisplayRows();
           this.clampSelection();
           this.panel.list.scrollTop = 0;
           const countText = `${outcome.total_found.toLocaleString()}件`;
@@ -274,7 +415,6 @@ export class EditorSearchResults {
             : outcome.truncated
               ? `${countText} (上限で表示を制限)`
               : countText;
-          this.panel.spacer.style.height = `${this.matches.length * ROW_HEIGHT}px`;
           void this.renderRows();
         }).catch(error => {
           if (generation === this.generation) {
@@ -288,10 +428,10 @@ export class EditorSearchResults {
       void this.ports.search(query).then(matches => {
         if (generation !== this.generation || !this.panel.showing) return;
         this.matches = matches;
+        this.rebuildDisplayRows();
         this.clampSelection();
         this.panel.list.scrollTop = 0;
         this.panel.status.textContent = `${matches.length.toLocaleString()}件`;
-        this.panel.spacer.style.height = `${matches.length * ROW_HEIGHT}px`;
         void this.renderRows();
       }).catch(error => {
         if (generation === this.generation) this.panel.status.textContent = String(error);
@@ -299,76 +439,149 @@ export class EditorSearchResults {
     }, delay);
   }
 
+  private async resolveSinglePreview(match: MatchItem, generation: number): Promise<{ preview: string; ranges: Array<[number, number]> } | null> {
+    if (match.preview !== undefined) {
+      const [hStart, hLen] = match.highlight ?? [0, 0];
+      return {
+        preview: match.preview,
+        ranges: [[charToU16(match.preview, hStart), charToU16(match.preview, hStart + hLen)]],
+      };
+    }
+    const text = await this.ports.line(match.start.line);
+    if (generation !== this.renderGeneration || !this.panel.showing) return null;
+    const endCol = match.end.line === match.start.line ? match.end.col : text.length;
+    const sliced = sliceForFallback(text, match.start.col, endCol);
+    return { preview: sliced.preview, ranges: [[sliced.start, sliced.end]] };
+  }
+
+  private async resolveGroupPreview(matchIndices: number[], line: number, generation: number): Promise<{ preview: string; ranges: Array<[number, number]> } | null> {
+    const firstMatch = this.matches[matchIndices[0]];
+    if (firstMatch.preview !== undefined) {
+      const preview = firstMatch.preview;
+      const ranges: Array<[number, number]> = [];
+      for (const index of matchIndices) {
+        const item = this.matches[index];
+        if (item.preview !== preview) continue;
+        const [hStart, hLen] = item.highlight ?? [0, 0];
+        ranges.push([charToU16(preview, hStart), charToU16(preview, hStart + hLen)]);
+      }
+      return { preview, ranges };
+    }
+    const text = await this.ports.line(line);
+    if (generation !== this.renderGeneration || !this.panel.showing) return null;
+    const firstEndCol = firstMatch.end.line === line ? firstMatch.end.col : text.length;
+    const sliced = sliceForFallback(text, firstMatch.start.col, firstEndCol);
+    const ranges: Array<[number, number]> = [];
+    for (const index of matchIndices) {
+      const item = this.matches[index];
+      const uStart = charToU16(text, item.start.col);
+      const itemEndCol = item.end.line === line ? item.end.col : text.length;
+      const uEnd = charToU16(text, itemEndCol);
+      if (uEnd <= sliced.winStart || uStart >= sliced.winEnd) continue;
+      const s = Math.max(0, uStart - sliced.winStart) + sliced.headLen;
+      const e = Math.min(sliced.winEnd - sliced.winStart, uEnd - sliced.winStart) + sliced.headLen;
+      if (e > s) ranges.push([s, e]);
+    }
+    return { preview: sliced.preview, ranges };
+  }
+
   private async renderRows() {
     const generation = ++this.renderGeneration;
     const first = Math.max(0, Math.floor(this.panel.list.scrollTop / ROW_HEIGHT) - 2);
-    const last = Math.min(this.matches.length, first + Math.ceil((this.panel.list.clientHeight || 260) / ROW_HEIGHT) + 4);
+    const last = Math.min(this.displayRows.length, first + Math.ceil((this.panel.list.clientHeight || 260) / ROW_HEIGHT) + 4);
     const fragment = document.createDocumentFragment();
     try {
-      for (let index = first; index < last; index++) {
-        const match = this.matches[index];
-        let previewText: string;
-        let markStart: number;
-        let markEnd: number;
-        if (match.preview !== undefined) {
-          previewText = match.preview;
-          const [hStart, hLen] = match.highlight ?? [0, 0];
-          markStart = charToU16(previewText, hStart);
-          markEnd = charToU16(previewText, hStart + hLen);
-        } else {
-          const text = await this.ports.line(match.start.line);
-          if (generation !== this.renderGeneration || !this.panel.showing) return;
-          const endCol = match.end.line === match.start.line ? match.end.col : text.length;
-          const sliced = sliceForFallback(text, match.start.col, endCol);
-          previewText = sliced.preview;
-          markStart = sliced.start;
-          markEnd = sliced.end;
-        }
+      for (let rowIndex = first; rowIndex < last; rowIndex++) {
+        const displayRow = this.displayRows[rowIndex];
+        const resolved = displayRow.kind === "group"
+          ? await this.resolveGroupPreview(displayRow.matchIndices, displayRow.line, generation)
+          : await this.resolveSinglePreview(this.matches[displayRow.matchIndex], generation);
+        if (!resolved) return;
+
         const row = document.createElement("button");
         row.type = "button";
         row.tabIndex = -1;
-        row.className = "editor-search-result";
-        row.dataset.index = String(index);
+        row.className = displayRow.kind === "group"
+          ? "editor-search-result editor-search-result-group"
+          : displayRow.kind === "child"
+            ? "editor-search-result editor-search-result-child"
+            : "editor-search-result";
+        row.dataset.index = String(rowIndex);
         row.setAttribute("role", "option");
-        row.setAttribute("aria-selected", String(this.selectedIndices.has(index)));
-        if (index === this.activeIndex) row.dataset.active = "true";
-        row.style.top = `${index * ROW_HEIGHT}px`;
+        row.setAttribute("aria-selected", String(this.isRowSelected(displayRow)));
+        if (displayRow.kind === "group") {
+          row.setAttribute("aria-expanded", String(displayRow.expanded));
+        }
+        if (rowIndex === this.activeRowIndex) row.dataset.active = "true";
+        row.style.top = `${rowIndex * ROW_HEIGHT}px`;
+
         const position = document.createElement("span");
         position.className = "editor-search-result-position";
-        position.textContent = `${match.start.line + 1}:${match.start.col + 1}`;
+        if (displayRow.kind === "child") {
+          const match = this.matches[displayRow.matchIndex];
+          position.textContent = `列 ${match.start.col + 1}`;
+        } else {
+          position.textContent = `${displayRow.line + 1}`;
+        }
+
         const preview = document.createElement("span");
         preview.className = "editor-search-result-preview";
-        const mark = document.createElement("mark");
-        mark.textContent = previewText.slice(markStart, markEnd);
-        preview.append(previewText.slice(0, markStart), mark, previewText.slice(markEnd));
-        const titleBody = previewText.length > MAX_TITLE_CHARS
-          ? `${previewText.slice(0, MAX_TITLE_CHARS)}…`
-          : previewText;
-        row.title = `${position.textContent} ${titleBody}`;
-        row.append(position, preview);
+        appendHighlightedPreview(preview, resolved.preview, resolved.ranges);
+
+        const titleBody = resolved.preview.length > MAX_TITLE_CHARS
+          ? `${resolved.preview.slice(0, MAX_TITLE_CHARS)}…`
+          : resolved.preview;
+
+        if (displayRow.kind === "group") {
+          const twisty = document.createElement("span");
+          twisty.className = "editor-search-result-twisty";
+          twisty.textContent = displayRow.expanded ? "⌄" : "›";
+          const count = document.createElement("span");
+          count.className = "editor-search-result-count";
+          count.textContent = `(${displayRow.matchIndices.length})`;
+          row.title = `${displayRow.line + 1} (${displayRow.matchIndices.length}件) ${titleBody}`;
+          row.append(twisty, position, count, preview);
+        } else if (displayRow.kind === "child") {
+          const match = this.matches[displayRow.matchIndex];
+          row.title = `${match.start.line + 1}:${match.start.col + 1} ${titleBody}`;
+          row.append(position, preview);
+        } else {
+          row.title = `${displayRow.line + 1} ${titleBody}`;
+          row.append(position, preview);
+        }
+
         row.addEventListener("click", (event) => {
           if (generation !== this.renderGeneration || !this.query) return;
+          const indices = rowMatchIndices(displayRow);
           if (event.shiftKey) {
             this.panel.list.focus({ preventScroll: true });
-            this.selectRangeTo(index, event.ctrlKey || event.metaKey);
+            this.selectRowRangeTo(rowIndex, event.ctrlKey || event.metaKey);
             return;
           }
           if (event.ctrlKey || event.metaKey) {
             this.panel.list.focus({ preventScroll: true });
-            if (this.selectedIndices.has(index)) this.selectedIndices.delete(index);
-            else this.selectedIndices.add(index);
-            this.activeIndex = index;
-            this.anchorIndex = index;
+            const allSelected = indices.every((index) => this.selectedIndices.has(index));
+            for (const index of indices) {
+              if (allSelected) this.selectedIndices.delete(index);
+              else this.selectedIndices.add(index);
+            }
+            this.activeRowIndex = rowIndex;
+            this.anchorRowIndex = rowIndex;
             this.notifySelectionChange();
             this.syncRenderedRowSelection();
             return;
           }
-          this.selectedIndices = new Set([index]);
-          this.activeIndex = index;
-          this.anchorIndex = index;
+          this.selectedIndices = new Set(indices);
+          this.activeRowIndex = rowIndex;
+          this.anchorRowIndex = rowIndex;
           this.notifySelectionChange();
           this.syncRenderedRowSelection();
-          this.ports.select(match, this.query);
+          if (displayRow.kind === "group") {
+            this.panel.list.focus({ preventScroll: true });
+            this.toggleGroup(displayRow.line);
+            return;
+          }
+          this.ports.select(this.matches[displayRow.matchIndex], this.query);
         });
         fragment.append(row);
       }

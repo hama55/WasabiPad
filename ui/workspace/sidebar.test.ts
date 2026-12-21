@@ -675,11 +675,11 @@ describe("Feature: Sidebar", () => {
     expect(tree.nextElementSibling).toBe(actions);
   });
 
-  // Scenario: フォルダ検索中は新規作成ボタンを隠す
+  // Scenario: フォルダ検索表示中も下部の表示設定チェックボックス領域を表示し続ける
   // Given: フォルダ検索を利用できる通常ツリー
   // When: 検索語を入力して検索結果表示へ切り替える
-  // Then: 新規フォルダと新規メモのボタン領域を非表示にする
-  it("Scenario: フォルダ検索表示中は新規作成ボタンを隠す", async () => {
+  // Then: 更新日時・サイズ・幅を自動調整チェックボックス領域が表示されたままになる
+  it("Scenario: フォルダ検索表示中も下部チェックボックス領域を表示する", async () => {
     vi.useFakeTimers();
     const { host, sidebar } = mount();
     sidebar.setWorkspaceSearch("C:\\workspace");
@@ -691,7 +691,66 @@ describe("Feature: Sidebar", () => {
     input.dispatchEvent(new Event("input"));
     await vi.advanceTimersByTimeAsync(150);
 
-    expect(host.querySelector<HTMLElement>(".fv-create-actions")?.hidden).toBe(true);
+    expect(host.querySelector<HTMLElement>(".fv-create-actions")?.hidden).toBe(false);
+  });
+
+  // Feature: ファイルツリー検索結果の一括開閉
+  // Scenario: 検索結果表示中にツールバーの「すべて折りたたむ」「すべて開く」ボタンの両方が効く
+  // Given: 検索結果に折りたたみ可能なグループが表示されている
+  // When: .fv-fold をクリックして全グループを閉じ、続けて .fv-unfold をクリックする
+  // Then: 全グループがいったん閉じて一致行が非表示になり、すべて開くで再展開される
+  it("Scenario: 検索結果表示中にすべて折りたたむ・すべて開くの両方が動作する", async () => {
+    const onSearch = vi.fn(async () => ({
+      results: [
+        {
+          rel_path: "a.txt",
+          line: 1,
+          col: 0,
+          preview: "needle 1",
+          highlights: [[0, 6]] as [number, number][],
+          is_filename: false,
+          score: 0,
+        },
+        {
+          rel_path: "docs/b.txt",
+          line: 0,
+          col: 0,
+          preview: "ファイル名: docs/b.txt",
+          highlights: [[11, 5]] as [number, number][],
+          is_filename: true,
+          score: 10,
+        },
+        {
+          rel_path: "docs/c.txt",
+          line: 0,
+          col: 0,
+          preview: "ファイル名: docs/c.txt",
+          highlights: [[11, 5]] as [number, number][],
+          is_filename: true,
+          score: 10,
+        },
+      ],
+      scanned_files: 3,
+      skipped_files: 0,
+      hit_file_limit: false,
+      hit_result_limit: false,
+      pattern_error: null,
+      file_name_match_mode: "strict" as const,
+    }));
+    const { host, sidebar } = mount({ onSearch });
+    sidebar.setWorkspaceSearch("C:\\workspace");
+    sidebar.setEntries([{ name: "a.txt", is_dir: false, is_archive: false }]);
+    host.querySelector<HTMLButtonElement>(".fv-search-toggle")!.click();
+    const input = host.querySelector<HTMLInputElement>(".ws-search-row input")!;
+    input.value = "needle";
+    input.dispatchEvent(new Event("input"));
+    await vi.waitFor(() => expect(host.querySelectorAll(".ws-match")).toHaveLength(3));
+
+    host.querySelector<HTMLButtonElement>(".fv-fold")!.click();
+    expect(host.querySelectorAll(".ws-match")).toHaveLength(0);
+
+    host.querySelector<HTMLButtonElement>(".fv-unfold")!.click();
+    expect(host.querySelectorAll(".ws-match")).toHaveLength(3);
   });
 
   // Given: ワークスペース検索を表示している
@@ -2154,7 +2213,7 @@ describe("Feature: Sidebar", () => {
       await vi.waitFor(() => expect(host.querySelector(".ws-group")).not.toBeNull());
 
       sidebar.setAutoFit(true);
-      expect(onAutoFitChange).not.toHaveBeenCalled();
+      expect(onAutoFitChange).toHaveBeenLastCalledWith(true, 368);
       expect(host.querySelector(".fv-tree")!.classList.contains("fv-auto-fit")).toBe(true);
 
       searchInput.value = "";

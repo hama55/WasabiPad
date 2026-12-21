@@ -8,6 +8,7 @@ export interface PrivacyMaskOptions {
   visibleRadius?: number;
   maskFullWidth?: string;
   maskHalfWidth?: string;
+  randomSeed?: number;
 }
 
 export function isValidPrivacyVisibleRadius(value: unknown): value is number {
@@ -20,10 +21,11 @@ export function isValidPrivacyVisibleRadius(value: unknown): value is number {
 export function isValidPrivacyMaskChar(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const chars = Array.from(value);
-  if (chars.length !== 1) return false;
-  const ch = chars[0];
-  if (/\s/.test(ch)) return false;
-  const cp = ch.codePointAt(0) ?? 0;
-  if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) return false;
+  if (chars.length === 0) return false;
+  for (const ch of chars) {
+    if (/\s/.test(ch)) return false;
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) return false;
+  }
   return true;
 }

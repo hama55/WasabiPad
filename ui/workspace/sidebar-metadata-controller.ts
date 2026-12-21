@@ -138,7 +138,7 @@ export class SidebarMetadataController {
           const value = values[index];
           if (value) {
             this.entries.set(path, value);
-            if (value.modified != null) changed = true;
+            if (value.modified != null || value.size != null) changed = true;
           }
         });
         return changed;

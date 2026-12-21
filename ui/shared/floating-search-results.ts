@@ -5,6 +5,8 @@ export interface FloatingSearchResultsOptions {
   ariaLabel: string;
   title?: string;
   multiSelect?: boolean;
+  onExpandAll?: () => void;
+  onCollapseAll?: () => void;
   onStop?: () => void;
   onClose?: () => void;
   onScroll?: () => void;
@@ -15,6 +17,8 @@ export class FloatingSearchResultsPanel {
   readonly root = document.createElement("section");
   readonly status = document.createElement("span");
   readonly selectionStatus = document.createElement("span");
+  readonly expandAllButton = document.createElement("button");
+  readonly collapseAllButton = document.createElement("button");
   readonly stopButton = document.createElement("button");
   readonly list = document.createElement("div");
   readonly spacer = document.createElement("div");
@@ -37,6 +41,22 @@ export class FloatingSearchResultsPanel {
     this.status.setAttribute("role", "status");
     this.selectionStatus.className = `${p}-selection`;
     this.selectionStatus.hidden = true;
+    this.expandAllButton.type = "button";
+    this.expandAllButton.className = `${p}-group-action ${p}-expand-all`;
+    this.expandAllButton.title = "すべて開く";
+    this.expandAllButton.setAttribute("aria-label", this.expandAllButton.title);
+    this.expandAllButton.textContent = "⊞";
+    this.expandAllButton.hidden = true;
+    this.expandAllButton.addEventListener("click", () => this.options.onExpandAll?.());
+
+    this.collapseAllButton.type = "button";
+    this.collapseAllButton.className = `${p}-group-action ${p}-collapse-all`;
+    this.collapseAllButton.title = "すべて折りたたむ";
+    this.collapseAllButton.setAttribute("aria-label", this.collapseAllButton.title);
+    this.collapseAllButton.textContent = "⊟";
+    this.collapseAllButton.hidden = true;
+    this.collapseAllButton.addEventListener("click", () => this.options.onCollapseAll?.());
+
     this.stopButton.type = "button";
     this.stopButton.className = `${p}-stop`;
     this.stopButton.title = "検索を中止";
@@ -51,7 +71,15 @@ export class FloatingSearchResultsPanel {
     close.setAttribute("aria-label", close.title);
     close.append(createMenuIcon(MENU_ICON.close));
     close.addEventListener("click", () => this.close());
-    header.append(title, this.status, this.selectionStatus, this.stopButton, close);
+    header.append(
+      title,
+      this.status,
+      this.selectionStatus,
+      this.expandAllButton,
+      this.collapseAllButton,
+      this.stopButton,
+      close,
+    );
 
     this.list.className = `${p}-list`;
     this.list.tabIndex = 0;
@@ -116,6 +144,12 @@ export class FloatingSearchResultsPanel {
 
   setSearching(active: boolean) {
     this.stopButton.hidden = !active;
+  }
+
+  setGroupControlsVisible(visible: boolean) {
+    const show = visible && Boolean(this.options.onExpandAll || this.options.onCollapseAll);
+    this.expandAllButton.hidden = !show;
+    this.collapseAllButton.hidden = !show;
   }
 
   setSelectionCount(count: number) {

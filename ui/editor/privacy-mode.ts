@@ -74,6 +74,19 @@ function visibleRangesForLine(
   return ranges;
 }
 
+function pickMaskChar(chars: readonly string[], lineIndex: number, col: number, seed: number): string {
+  if (chars.length === 1) return chars[0];
+  let h = (
+    Math.imul(lineIndex + 1, 0x9e3779b1)
+    ^ Math.imul(col + 1, 0x85ebca77)
+    ^ Math.imul((seed | 0) + 1, 0xc2b2ae3d)
+  ) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d) >>> 0;
+  h = (h ^ (h >>> 12)) >>> 0;
+  return chars[h % chars.length];
+}
+
 export function maskLineForPrivacy(
   text: string,
   lineIndex: number,
@@ -90,6 +103,11 @@ export function maskLineForPrivacy(
   const maskHalfWidth = isValidPrivacyMaskChar(options.maskHalfWidth)
     ? options.maskHalfWidth
     : DEFAULT_PRIVACY_MASK_HALF_WIDTH;
+  const fullWidthChars = Array.from(maskFullWidth);
+  const halfWidthChars = Array.from(maskHalfWidth);
+  const randomSeed = typeof options.randomSeed === "number" && Number.isFinite(options.randomSeed)
+    ? options.randomSeed
+    : 0;
   const chars = Array.from(text);
   const ranges = visibleRangesForLine(lineIndex, chars.length, ctx, visibleRadius);
   let out = "";
@@ -110,7 +128,8 @@ export function maskLineForPrivacy(
       out += ch;
     } else {
       const cp = ch.codePointAt(0) ?? 0;
-      out += isFullWidthCodePoint(cp) ? maskFullWidth : maskHalfWidth;
+      const pool = isFullWidthCodePoint(cp) ? fullWidthChars : halfWidthChars;
+      out += pickMaskChar(pool, lineIndex, col, randomSeed);
     }
   }
   return out;

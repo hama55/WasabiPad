@@ -10,6 +10,32 @@ export interface ResultGroup {
   matches: WorkspaceSearchResult[];
 }
 
+export interface FileNameSingleEntry {
+  kind: "single";
+  relPath: string;
+  fileName: string;
+  dirPath: string;
+  match: WorkspaceSearchResult;
+  maxScore: number;
+}
+
+export interface FileNameGroupEntry {
+  kind: "group";
+  dirPath: string;
+  matches: WorkspaceSearchResult[];
+  maxScore: number;
+}
+
+export type FileNameEntry = FileNameSingleEntry | FileNameGroupEntry;
+
+export interface SectionedSearchResults {
+  fileNameEntries: FileNameEntry[];
+  fileNameCount: number;
+  contentGroups: ResultGroup[];
+  contentMatchCount: number;
+  uniqueFileCount: number;
+}
+
 // ファイル名一致は本文の位置を持たない。検索結果を開く入口が増えても、
 // 本文へ飛べる結果だけを同じ規則で判定する。
 export function searchResultGoto(result: Pick<WorkspaceSearchResult, "is_filename" | "line" | "col">): Pos | undefined {
@@ -70,6 +96,123 @@ export function groupResults(results: WorkspaceSearchResult[]): ResultGroup[] {
     });
   }
   return groups;
+}
+
+interface DirTrieNode {
+  path: string;
+  children: Map<string, DirTrieNode>;
+  directMatches: WorkspaceSearchResult[];
+}
+
+function splitRelPath(relPath: string): { fileName: string; dirPath: string } {
+  const cut = relPath.lastIndexOf("/");
+  return {
+    fileName: relPath.slice(cut + 1),
+    dirPath: cut < 0 ? "" : relPath.slice(0, cut),
+  };
+}
+
+// フォルダパス単位の最長共通フォルダ（最大公約数）で1階層グループ化する。
+// パス Trie をボトムアップ走査することで O(N * L) で処理し、サブグループを作らない。
+export function groupFileNameResults(
+  results: WorkspaceSearchResult[],
+  scoreOrder: boolean
+): FileNameEntry[] {
+  if (!results.length) return [];
+  const root: DirTrieNode = { path: "", children: new Map(), directMatches: [] };
+  for (const match of results) {
+    const { dirPath } = splitRelPath(match.rel_path);
+    if (!dirPath) {
+      root.directMatches.push(match);
+      continue;
+    }
+    let node = root;
+    let prefix = "";
+    for (const segment of dirPath.split("/")) {
+      prefix = prefix ? `${prefix}/${segment}` : segment;
+      let child = node.children.get(segment);
+      if (!child) {
+        child = { path: prefix, children: new Map(), directMatches: [] };
+        node.children.set(segment, child);
+      }
+      node = child;
+    }
+    node.directMatches.push(match);
+  }
+
+  const entries: FileNameEntry[] = [];
+
+  const collect = (node: DirTrieNode, isRoot: boolean): WorkspaceSearchResult[] => {
+    const pool: WorkspaceSearchResult[] = [...node.directMatches];
+    for (const child of node.children.values()) {
+      const remaining = collect(child, false);
+      if (remaining.length) pool.push(...remaining);
+    }
+    if (isRoot) {
+      for (const match of pool) {
+        const { fileName, dirPath } = splitRelPath(match.rel_path);
+        entries.push({
+          kind: "single",
+          relPath: match.rel_path,
+          fileName,
+          dirPath,
+          match,
+          maxScore: match.score,
+        });
+      }
+      return [];
+    }
+    if (pool.length >= 2) {
+      pool.sort((a, b) => compareSearchResults(a, b, scoreOrder));
+      let maxScore = pool[0].score;
+      for (let i = 1; i < pool.length; i++) {
+        if (pool[i].score > maxScore) maxScore = pool[i].score;
+      }
+      entries.push({
+        kind: "group",
+        dirPath: node.path,
+        matches: pool,
+        maxScore,
+      });
+      return [];
+    }
+    return pool;
+  };
+
+  collect(root, true);
+
+  const entryKey = (entry: FileNameEntry) => (entry.kind === "group" ? `${entry.dirPath}/` : entry.relPath);
+  entries.sort((a, b) =>
+    scoreOrder
+      ? b.maxScore - a.maxScore || compare(entryKey(a), entryKey(b))
+      : compare(entryKey(a), entryKey(b))
+  );
+  return entries;
+}
+
+export function sectionSearchResults(
+  results: WorkspaceSearchResult[],
+  options: Pick<WorkspaceSearchOptions, "search_file_names" | "search_contents">
+): SectionedSearchResults {
+  const scoreOrder = isScoreOrderMode(options);
+  const fileNameMatches: WorkspaceSearchResult[] = [];
+  const contentMatches: WorkspaceSearchResult[] = [];
+  const uniqueFiles = new Set<string>();
+  for (const result of results) {
+    uniqueFiles.add(result.rel_path);
+    if (result.is_filename) fileNameMatches.push(result);
+    else contentMatches.push(result);
+  }
+  const fileNameEntries = groupFileNameResults(fileNameMatches, scoreOrder);
+  contentMatches.sort((a, b) => compareSearchResults(a, b, false));
+  const contentGroups = groupResults(contentMatches);
+  return {
+    fileNameEntries,
+    fileNameCount: fileNameMatches.length,
+    contentGroups,
+    contentMatchCount: contentMatches.length,
+    uniqueFileCount: uniqueFiles.size,
+  };
 }
 
 const SURROGATE_RE = /[\uD800-\uDFFF]/;
