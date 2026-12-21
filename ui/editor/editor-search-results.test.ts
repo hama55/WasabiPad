@@ -297,14 +297,102 @@ describe("Feature: エディタ検索結果パネル", () => {
     afterGroupClick[2].click();
     expect(select).toHaveBeenCalledWith(matches[1], query);
 
-    // すべて開く: 行3グループも展開され合計7行（親2 + 子4 + 単独1）
+    // すべて開く・すべて折りたたむ押下後もフォーカスが一覧へ戻り、ボタン並びは ⊟ → ⊞
+    const list = document.querySelector<HTMLElement>(".editor-search-results-list")!;
     expandAll.click();
+    expect(document.activeElement).toBe(list);
     await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(7));
 
-    // すべて折りたたむ: 再び3行に戻る
     collapseAll.click();
+    expect(document.activeElement).toBe(list);
     await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(3));
 
+    const groupButtons = [...document.querySelectorAll<HTMLButtonElement>(".editor-search-results-group-action")];
+    expect(groupButtons.map((btn) => btn.textContent)).toEqual(["⊟", "⊞"]);
+
     panel.close();
+  });
+
+  // Feature: エディタ検索結果パネル内フォーカス時の上下キー移動
+  // Scenario: パネル内のボタンにフォーカスがある状態で上下キーを押すと検索結果一覧を上下移動する
+  // Given: 2件の一致がある結果パネルで、ヘッダ内の閉じるボタンにフォーカスがある
+  // When: 閉じるボタン上で ArrowDown、続けて ArrowUp を押す
+  // Then: フォーカスが一覧へ移り、一致行が順に選択される
+  it("Scenario: パネル内ボタンにフォーカスがあっても上下キーで結果一覧を上下移動する", async () => {
+    const panel = new EditorSearchResults({
+      search: async () => [hit(0), hit(1)],
+      line: async () => "foo",
+      select: vi.fn(),
+    });
+    panel.open(query);
+    await vi.waitFor(() => expect(document.querySelectorAll(".editor-search-result")).toHaveLength(2));
+
+    const closeBtn = document.querySelector<HTMLButtonElement>(".editor-search-results-close")!;
+    const list = document.querySelector<HTMLElement>(".editor-search-results-list")!;
+    closeBtn.focus();
+
+    closeBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(list);
+    await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"] .editor-search-result-position')?.textContent).toBe("1"));
+
+    list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"] .editor-search-result-position')?.textContent).toBe("2"));
+
+    list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"] .editor-search-result-position')?.textContent).toBe("1"));
+
+    panel.close();
+  });
+
+  // Feature: エディタ検索結果パネルの初期縦幅自動拡張
+  // Scenario: 結果が既定高さに収まらないときは検索バー下からエディタ下端の範囲を上限として縦に広げ、手動リサイズ後は上書きしない
+  // Given: 検索バー下端が 80px、エディタ下端が 680px（最大高さ 600px）の画面で 20件・50件の結果を開く
+  // When: 20件（必要高さ 556px）と 50件（上限 600px 超過）をそれぞれ開き、さらに手動リサイズ後に再検索する
+  // Then: 20件時は 556px へ自動拡張、50件時は上限 600px・top 80px へ拡張され、手動リサイズ後は自動上書きされない
+  it("Scenario: 収まりきらない結果は検索バー下〜エディタ下端を上限に自動拡張し手動リサイズ後は維持する", async () => {
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
+    try {
+      let count = 20;
+      const panel = new EditorSearchResults({
+        search: async () => Array.from({ length: count }, (_, i) => hit(i)),
+        line: async () => "foo",
+        select: vi.fn(),
+      });
+      panel.open(query, 80, { minTop: 80, maxBottom: 680 });
+      await vi.waitFor(() => expect(document.querySelector(".editor-search-results-status")!.textContent).toBe("20件"));
+      const root = document.querySelector<HTMLElement>(".editor-search-results")!;
+      // 20 * 26 + 36 = 556px、下端 680 に収まるよう top は 124px へ引き上げられる
+      expect(Number.parseFloat(root.style.height)).toBe(556);
+      expect(Number.parseFloat(root.style.top)).toBe(124);
+
+      // 50件: 上限 600px (680 - 80) でクランプされ、top は検索バー下端 80px まで
+      count = 50;
+      panel.refresh(query, 0);
+      await vi.waitFor(() => expect(document.querySelector(".editor-search-results-status")!.textContent).toBe("50件"));
+      expect(Number.parseFloat(root.style.height)).toBe(600);
+      expect(Number.parseFloat(root.style.top)).toBe(80);
+
+      // 手動リサイズ（下辺キー操作で 10px 縮小 → 590px）の後は再検索しても自動拡張されない
+      root.querySelector(".editor-search-results-resize-bottom")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+      expect(Number.parseFloat(root.style.height)).toBe(590);
+
+      count = 60;
+      panel.refresh(query, 0);
+      await vi.waitFor(() => expect(document.querySelector(".editor-search-results-status")!.textContent).toBe("60件"));
+      expect(Number.parseFloat(root.style.height)).toBe(590);
+
+      // 閉じて少ない結果（3件）で開き直すと既定高さ 340px へリセットされる
+      panel.close();
+      count = 3;
+      panel.open(query, 80, { minTop: 80, maxBottom: 680 });
+      await vi.waitFor(() => expect(document.querySelector(".editor-search-results-status")!.textContent).toBe("3件"));
+      expect(Number.parseFloat(root.style.height)).toBe(340);
+
+      panel.close();
+    } finally {
+      Object.defineProperty(window, "innerHeight", { value: origInnerHeight, configurable: true });
+    }
   });
 });

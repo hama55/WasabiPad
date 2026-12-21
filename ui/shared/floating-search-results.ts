@@ -1,5 +1,16 @@
 import { createMenuIcon, MENU_ICON } from "./menu-icons";
 
+const DEFAULT_PANEL_WIDTH = 560;
+const DEFAULT_PANEL_HEIGHT = 340;
+const MIN_PANEL_HEIGHT = 140;
+const PANEL_EDGE_MARGIN = 8;
+const PANEL_CHROME_HEIGHT = 36; // ヘッダ 32px + 上下枠線・余白
+
+export interface FloatingPanelVerticalBounds {
+  minTop: number;
+  maxBottom: number;
+}
+
 export interface FloatingSearchResultsOptions {
   classPrefix: string;
   ariaLabel: string;
@@ -24,6 +35,9 @@ export class FloatingSearchResultsPanel {
   readonly spacer = document.createElement("div");
   readonly rows = document.createElement("div");
   private stopDrag: (() => void) | undefined;
+  private initialMinTop = 8;
+  private verticalBounds: FloatingPanelVerticalBounds | null = null;
+  private userResized = false;
 
   constructor(private options: FloatingSearchResultsOptions) {
     const p = options.classPrefix;
@@ -47,7 +61,10 @@ export class FloatingSearchResultsPanel {
     this.expandAllButton.setAttribute("aria-label", this.expandAllButton.title);
     this.expandAllButton.textContent = "⊞";
     this.expandAllButton.hidden = true;
-    this.expandAllButton.addEventListener("click", () => this.options.onExpandAll?.());
+    this.expandAllButton.addEventListener("click", () => {
+      this.options.onExpandAll?.();
+      this.list.focus({ preventScroll: true });
+    });
 
     this.collapseAllButton.type = "button";
     this.collapseAllButton.className = `${p}-group-action ${p}-collapse-all`;
@@ -55,7 +72,10 @@ export class FloatingSearchResultsPanel {
     this.collapseAllButton.setAttribute("aria-label", this.collapseAllButton.title);
     this.collapseAllButton.textContent = "⊟";
     this.collapseAllButton.hidden = true;
-    this.collapseAllButton.addEventListener("click", () => this.options.onCollapseAll?.());
+    this.collapseAllButton.addEventListener("click", () => {
+      this.options.onCollapseAll?.();
+      this.list.focus({ preventScroll: true });
+    });
 
     this.stopButton.type = "button";
     this.stopButton.className = `${p}-stop`;
@@ -75,8 +95,8 @@ export class FloatingSearchResultsPanel {
       title,
       this.status,
       this.selectionStatus,
-      this.expandAllButton,
       this.collapseAllButton,
+      this.expandAllButton,
       this.stopButton,
       close,
     );
@@ -107,6 +127,7 @@ export class FloatingSearchResultsPanel {
       const dy = event.key === "ArrowDown" ? 10 : event.key === "ArrowUp" ? -10 : 0;
       if (!dx && !dy) return;
       event.preventDefault();
+      if (resizing) this.userResized = true;
       const box = this.box();
       this.place(
         box.left + (resizing ? 0 : dx),
@@ -128,13 +149,20 @@ export class FloatingSearchResultsPanel {
       handle.addEventListener("keydown", event => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         event.preventDefault();
+        this.userResized = true;
         this.resizeHeight(this.box(), event.key === "ArrowUp" ? -10 : 10, edge);
       });
       this.root.append(handle);
     }
 
     this.root.addEventListener("keydown", event => {
-      if (event.key === "Escape") { event.preventDefault(); this.close(); }
+      if (event.key === "Escape") { event.preventDefault(); this.close(); return; }
+      if (event.defaultPrevented) return;
+      if (event.target instanceof Node && this.list.contains(event.target)) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        this.list.focus({ preventScroll: true });
+        this.options.onKeyDown?.(event);
+      }
     });
     this.list.addEventListener("scroll", () => this.options.onScroll?.());
     this.list.addEventListener("keydown", event => this.options.onKeyDown?.(event));
@@ -162,13 +190,44 @@ export class FloatingSearchResultsPanel {
     }
   }
 
-  open(belowSearchBar = 0) {
+  open(belowSearchBar = 0, verticalBounds?: FloatingPanelVerticalBounds) {
+    const wasShowing = this.showing;
     if (!this.root.isConnected) document.body.append(this.root);
     this.root.hidden = false;
-    if (!this.root.style.top) this.root.style.top = `${Math.max(belowSearchBar, window.innerHeight - 364, 8)}px`;
+    this.initialMinTop = Math.max(PANEL_EDGE_MARGIN, belowSearchBar);
+    this.verticalBounds = verticalBounds ?? null;
+    if (!wasShowing) {
+      this.userResized = false;
+      this.root.style.height = `${DEFAULT_PANEL_HEIGHT}px`;
+      if (!this.root.style.top) {
+        const minTop = this.verticalBounds ? Math.max(PANEL_EDGE_MARGIN, this.verticalBounds.minTop) : this.initialMinTop;
+        const defaultTop = this.verticalBounds
+          ? Math.min(window.innerHeight - PANEL_EDGE_MARGIN, this.verticalBounds.maxBottom) - DEFAULT_PANEL_HEIGHT
+          : window.innerHeight - (DEFAULT_PANEL_HEIGHT + 24);
+        this.root.style.top = `${Math.max(minTop, defaultTop)}px`;
+      }
+    }
     window.addEventListener("resize", this.clamp);
     const box = this.box();
     this.place(box.left, box.top, box.width, box.height);
+  }
+
+  fitHeightToContent(contentHeight: number) {
+    if (!this.showing || this.userResized) return;
+    const desiredHeight = Math.max(DEFAULT_PANEL_HEIGHT, Math.ceil(contentHeight) + PANEL_CHROME_HEIGHT);
+    const minTop = this.verticalBounds ? Math.max(PANEL_EDGE_MARGIN, this.verticalBounds.minTop) : this.initialMinTop;
+    const maxBottom = this.verticalBounds
+      ? Math.min(window.innerHeight - PANEL_EDGE_MARGIN, this.verticalBounds.maxBottom)
+      : window.innerHeight - PANEL_EDGE_MARGIN;
+    const availableHeight = Math.max(MIN_PANEL_HEIGHT, maxBottom - minTop);
+    const targetHeight = Math.min(desiredHeight, availableHeight);
+    const box = this.box();
+    const nextHeight = targetHeight > box.height || box.height > availableHeight ? targetHeight : box.height;
+    const nextTop = box.top + nextHeight > maxBottom
+      ? Math.max(minTop, maxBottom - nextHeight)
+      : box.top;
+    if (nextHeight === box.height && nextTop === box.top) return;
+    this.place(box.left, nextTop, box.width, nextHeight);
   }
 
   close() {
@@ -185,10 +244,10 @@ export class FloatingSearchResultsPanel {
 
   private box() {
     return {
-      left: Number.parseFloat(this.root.style.left) || Math.max(8, window.innerWidth - 584),
+      left: Number.parseFloat(this.root.style.left) || Math.max(PANEL_EDGE_MARGIN, window.innerWidth - 584),
       top: Number.parseFloat(this.root.style.top) || 100,
-      width: Number.parseFloat(this.root.style.width) || 560,
-      height: Number.parseFloat(this.root.style.height) || 340,
+      width: Number.parseFloat(this.root.style.width) || DEFAULT_PANEL_WIDTH,
+      height: Number.parseFloat(this.root.style.height) || DEFAULT_PANEL_HEIGHT,
     };
   }
 
@@ -225,6 +284,7 @@ export class FloatingSearchResultsPanel {
   private drag(event: PointerEvent, resizing: boolean | "top" | "bottom") {
     if (event.button !== 0) return;
     event.preventDefault();
+    if (resizing) this.userResized = true;
     this.stopDrag?.();
     const box = this.box();
     const move = (next: PointerEvent) => {

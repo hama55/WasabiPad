@@ -1,7 +1,7 @@
 import type { DocSearchAllBatch, DocSearchAllOutcome, DocSearchHit, FindResult } from "../api";
 import type { SearchHighlightQuery } from "../shared/workspace-search-options";
 import { charToU16 } from "./editor-math";
-import { FloatingSearchResultsPanel } from "../shared/floating-search-results";
+import { FloatingSearchResultsPanel, type FloatingPanelVerticalBounds } from "../shared/floating-search-results";
 
 const ROW_HEIGHT = 26;
 const MAX_FALLBACK_PREVIEW_CHARS = 400;
@@ -127,8 +127,8 @@ export class EditorSearchResults {
     });
   }
 
-  open(query: SearchHighlightQuery, belowSearchBar = 0) {
-    this.panel.open(belowSearchBar);
+  open(query: SearchHighlightQuery, belowSearchBar = 0, verticalBounds?: FloatingPanelVerticalBounds) {
+    this.panel.open(belowSearchBar, verticalBounds);
     this.refresh(query, 0);
   }
 
@@ -213,6 +213,7 @@ export class EditorSearchResults {
     this.displayRows = rows;
     this.panel.setGroupControlsVisible(hasGroups);
     this.panel.spacer.style.height = `${this.displayRows.length * ROW_HEIGHT}px`;
+    this.panel.fitHeightToContent(this.displayRows.length * ROW_HEIGHT);
     if (this.activeRowIndex >= this.displayRows.length) this.activeRowIndex = this.displayRows.length - 1;
     if (this.anchorRowIndex >= this.displayRows.length) this.anchorRowIndex = this.displayRows.length - 1;
   }

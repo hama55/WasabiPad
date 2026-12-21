@@ -328,7 +328,14 @@ export class VirtualEditor {
       },
       async query => {
         this.setFindHighlightQuery(query.pat, query.matchCase, query.useRegex, query.wholeWord);
-        this.findResults.open(query, this.host.querySelector(".ve-find")!.getBoundingClientRect().bottom + 8);
+        const hostRect = this.host.getBoundingClientRect();
+        const findBarEl = this.host.querySelector<HTMLElement>(".ve-find");
+        const hasVisibleFindBar = Boolean(findBarEl && !findBarEl.hidden);
+        const minTop = hasVisibleFindBar
+          ? findBarEl!.getBoundingClientRect().bottom + 8
+          : hostRect.top + 8;
+        const maxBottom = hostRect.bottom > minTop ? hostRect.bottom - 8 : window.innerHeight - 8;
+        this.findResults.open(query, minTop, { minTop, maxBottom });
       },
       () => this.cancelActiveDocFind(),
       (open) => this.onSearchVisibilityChange?.(open),
