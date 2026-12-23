@@ -129,4 +129,25 @@ describe("Feature: プレビュー形式パネル", () => {
     expect(binBtn.textContent).toBe("Binary");
     expect(gitBtn.textContent).toBe("Git History");
   });
+
+  // Feature: CSVアクションバー表示切替
+  // Scenario: 横幅一致チェックボックスをCSV時だけ表示し auto-width を廃止する
+  // Given: delimiter, fit-width(label), chart を持つアクション領域
+  // When: syncViewerActionButtons を "csv" と "markdown" で順に呼ぶ
+  // Then: "csv" では fit-width が表示され、"markdown" では非表示になる
+  it("Scenario: 横幅一致チェックボックスをCSV形式のときだけ表示する", () => {
+    const host = document.createElement("div");
+    const fitLabel = document.createElement("label");
+    fitLabel.dataset.viewerAction = "fit-width";
+    fitLabel.textContent = "横幅一致";
+    host.replaceChildren(
+      createViewerDelimiterMenuItem(vi.fn()),
+      fitLabel,
+      createViewerChartMenuItem(vi.fn()),
+    );
+    syncViewerActionButtons(host, "csv");
+    expect(fitLabel.hidden).toBe(false);
+    syncViewerActionButtons(host, "markdown");
+    expect(fitLabel.hidden).toBe(true);
+  });
 });

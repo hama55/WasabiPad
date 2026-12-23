@@ -116,6 +116,8 @@ export interface PreviewControllerHost {
   setExternalPreviewLog: (log: string | null) => void;
   notify: (message: string) => void;
   updatePreviewVisibility: () => void;
+  onExpandPreview?: () => void;
+  onFullscreenExit?: () => void;
   isPreviewShown: () => boolean;
   focusPreviewOpenButton: (placement: PreviewPlacement) => void;
 }

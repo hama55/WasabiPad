@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
+import { MENU_ICON } from "./shared/menu-icons";
 
 const style = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+const menuIconsStyle = readFileSync(new URL("./menu-icons.css", import.meta.url), "utf8");
 const themeStyle = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const viewerHtml = readFileSync(new URL("../viewer.html", import.meta.url), "utf8");
@@ -103,9 +105,9 @@ describe("Feature: pane toggle placement", () => {
   // When: HTMLの操作順と上下配置の余白を検査する
   // Then: 同じ行に隣接して常時表示し、専用の上下余白は不要になる
   it("Scenario: 更新・全画面・ばつで閉じるを右端へ順に並べる", () => {
-    expect(viewerHtml).toMatch(/<button[^>]*id="viewer-refresh"[^>]*hidden[^>]*>[\s\S]*?<\/button>\s*<button id="viewer-fullscreen"[^>]*><\/button>\s*<button[^>]*id="viewer-close"[^>]*aria-label="プレビューを閉じる"[^>]*>×<\/button>/s);
+    expect(viewerHtml).toMatch(/<button[^>]*id="viewer-refresh"[^>]*hidden[^>]*>[\s\S]*?<\/button>\s*<button[^>]*id="viewer-expand"[^>]*aria-label="さらに拡大"[^>]*hidden[^>]*>[\s\S]*?<\/button>\s*<button id="viewer-fullscreen"[^>]*><\/button>\s*<button[^>]*id="viewer-close"[^>]*aria-label="プレビューを閉じる"[^>]*>×<\/button>/s);
     expect(indexHtml).not.toContain('id="preview-close"');
-    expect(viewerStyle).toContain("body.inline-viewer #viewer-close { display: block; }");
+    expect(viewerStyle).toMatch(/body\.inline-viewer #viewer-close\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;[^}]*font-size:\s*0;[^}]*line-height:\s*0;/s);
     expect(style).not.toContain("padding-top: 32px");
     expect(style).not.toContain("padding-bottom: 32px");
   });
@@ -179,7 +181,8 @@ describe("Feature: pane toggle placement", () => {
   // Then: 親の更新ボタンはなく、4ボタンが同じ幅のflex itemになる
   it("Scenario: 外部プレビュー更新ボタンで全画面ボタンを覆わない", () => {
     expect(indexHtml).not.toContain('id="preview-refresh"');
-    expect(viewerStyle).toMatch(/#viewer-fullscreen,\s*#viewer-close,\s*#viewer-output-folder,\s*#viewer-refresh\s*\{[^}]*width:\s*36px;\s*flex:\s*none;/s);
+    expect(viewerStyle).toMatch(/#viewer-fullscreen,\s*#viewer-expand,\s*#viewer-close,\s*#viewer-output-folder,\s*#viewer-refresh\s*\{[^}]*width:\s*36px;\s*flex:\s*none;/s);
+    expect(viewerStyle).toMatch(/body\.inline-viewer #viewer-expand:not\(\[hidden\]\)\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/s);
     expect(viewerHtml).toMatch(/id="viewer-output-folder"[^>]*aria-label="生成結果のフォルダを開く"[^>]*hidden disabled[^>]*>[\s\S]*?id="viewer-refresh"/s);
   });
 
@@ -299,5 +302,58 @@ describe("Feature: ファイルツリー見出し行とツールバー検索ボ�
     expect(style).toMatch(/\.fv-folder-rows\s*>\s*\.fv-header\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*1;/s);
     expect(style).toMatch(/\.fv-header-modified\s*\{[^}]*width:\s*16ch;/s);
     expect(style).toMatch(/\.fv-header-size\s*\{[^}]*width:\s*12ch;/s);
+  });
+});
+
+describe("Feature: 検索窓とプレビュー閉じるばつボタンの幾何学的垂直中央揃え", () => {
+  // Scenario: .menu-icon-close を擬似要素の回転クロスで中央描画し .search-input-clear の上書きを持たない
+  // Given: menu-icons.css と style.css を読み込む
+  // When: .menu-icon-close と .search-input-clear の規則を検査する
+  // Then: 幾何学クロスで描画され、.search-input-clear .menu-icon::before の上書き規則がない
+  it("Scenario: .menu-icon-closeを擬似要素クロスで描画しsearch-input-clearの上書きを除去する", () => {
+    expect(menuIconsStyle).toMatch(/\.menu-icon-close::before,\s*\.menu-icon-close::after\s*\{[^}]*content:\s*"";[^}]*left:\s*50%;[^}]*top:\s*50%;[^}]*background:\s*currentColor;/s);
+    expect(menuIconsStyle).toContain(".menu-icon-close::before { transform: translate(-50%, -50%) rotate(45deg); }");
+    expect(menuIconsStyle).toContain(".menu-icon-close::after { transform: translate(-50%, -50%) rotate(-45deg); }");
+    expect(style).toMatch(/\.ve-find \.search-input-clear, \.ws-search \.search-input-clear\s*\{[^}]*border:\s*0;\s*border-radius:\s*0;[^}]*line-height:\s*0;/s);
+    expect(style).not.toContain(".search-input-clear .menu-icon::before");
+  });
+
+  // Scenario: .ve-find-close と #viewer-close をテキスト非表示の幾何学クロスで中央揃えにする
+  // Given: style.css と viewer.css を読み込む
+  // When: .ve-find-close と #viewer-close の規則を検査する
+  // Then: inline-flex + font-size: 0 + 回転クロスで描画される
+  it("Scenario: .ve-find-closeと#viewer-closeを幾何学クロスで中央揃えにする", () => {
+    expect(style).toMatch(/\.ve-find-close\s*\{[^}]*grid-area:\s*close;/s);
+    expect(style).toMatch(/\.ve-find \.ve-find-close\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;[^}]*padding:\s*0;[^}]*font-size:\s*0;[^}]*line-height:\s*0;/s);
+    expect(style).toMatch(/\.ve-find-close::before,\s*\.ve-find-close::after\s*\{[^}]*left:\s*50%;[^}]*top:\s*50%;/s);
+    expect(viewerStyle).toMatch(/#viewer-close::before,\s*#viewer-close::after\s*\{[^}]*left:\s*50%;[^}]*top:\s*50%;/s);
+  });
+});
+
+describe("Feature: 右クリックメニューアイコンのカテゴリ別淡色化", () => {
+  // Scenario: ライトとダークの両テーマで7カテゴリの淡色CSS変数を定義し、全MENU_ICONクラスを割り当てる
+  // Given: theme.css, menu-icons.css, style.css, MENU_ICON を読み込む
+  // When: テーマ変数・全51クラスの割当・ホバーコントラスト維持・.fav-icon規則を検査する
+  // Then: 両テーマに7変数が定義され、全クラスが漏れなく割当済みで、ホバー時にcurrentColorへ戻る
+  it("Scenario: 両テーマ変数・全MENU_ICONカテゴリ割当・ホバー時コントラスト維持を保証する", () => {
+    const categories = ["create", "edit", "danger", "open", "format", "action", "neutral"];
+    const darkBlock = themeStyle.match(/:root,\s*:root\[data-theme="dark"\]\s*\{([^}]*)\}/s)?.[1] ?? "";
+    const lightBlock = themeStyle.match(/:root\[data-theme="light"\]\s*\{([^}]*)\}/s)?.[1] ?? "";
+    for (const cat of categories) {
+      const re = new RegExp(`--menu-icon-${cat}:\\s*(#[0-9a-fA-F]+);`);
+      const darkVal = darkBlock.match(re)?.[1];
+      const lightVal = lightBlock.match(re)?.[1];
+      expect(darkVal, `dark ${cat}`).toBeDefined();
+      expect(lightVal, `light ${cat}`).toBeDefined();
+      expect(darkVal).not.toBe(lightVal);
+    }
+    for (const iconClass of Object.values(MENU_ICON)) {
+      expect(menuIconsStyle, iconClass).toContain(`.${iconClass}`);
+      expect(menuIconsStyle).toMatch(new RegExp(`\\.${iconClass}\\b[^}]*--menu-icon-color:\\s*var\\(--menu-icon-`, "s"));
+    }
+    expect(menuIconsStyle).toMatch(/\.dd-menu \.menu-icon,\s*#viewer-context-menu \.menu-icon\s*\{[^}]*color:\s*var\(--menu-icon-color,\s*var\(--menu-icon-neutral\)\);/s);
+    expect(menuIconsStyle).toMatch(/\.dd-menu \.dd-item:hover \.menu-icon[\s\S]*#viewer-context-menu button:hover \.menu-icon[\s\S]*color:\s*currentColor;/s);
+    expect(style).toContain(".dd-menu .fav-icon-directory");
+    expect(style).toContain(".dd-menu .dd-item:hover .fav-icon-directory");
   });
 });

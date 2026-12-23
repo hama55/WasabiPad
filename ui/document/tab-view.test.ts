@@ -20,6 +20,7 @@ function makePorts() {
     onMove: vi.fn(),
     onDetach: vi.fn(),
     onOpenInNewWindow: vi.fn(),
+    onAddFavorite: vi.fn(),
     onError: vi.fn(),
     revealInExplorer: vi.fn(),
     writeClipboardText,
@@ -169,6 +170,7 @@ describe("Feature: TabBarView", () => {
       "新規ウィンドウで開く",
       "コマンドを登録...",
       "パスをコピー",
+      "お気に入りに追加",
       "閉じる",
       "ほかのタブを閉じる",
       "右側のタブを閉じる",
@@ -320,4 +322,148 @@ describe("Feature: TabBarView", () => {
       }
     },
   );
+
+  // Feature: タブ右クリックメニューのお気に入り追加
+  // Scenario: ファイルタブとフォルダタブでお気に入りに追加を表示しパスを渡す
+  // Given: onAddFavorite が接続されたファイルタブとフォルダタブを表示している
+  // When: それぞれの右クリックメニューで「お気に入りに追加」をクリックする
+  // Then: それぞれの tab.path で onAddFavorite が呼ばれる
+  it("Scenario: ファイルタブとフォルダタブからパスをお気に入り追加へ渡す", async () => {
+    const host = document.createElement("div");
+    const dropdown = document.createElement("div");
+    dropdown.id = "dropdown";
+    document.body.replaceChildren(dropdown);
+    const ports = makePorts();
+    const view = new TabBarView(host, ports);
+    view.render({
+      tabs: [
+        { id: "file", path: "C:/work/memo.md", kind: "file", label: "memo.md" },
+        { id: "folder", path: "C:/work/docs", kind: "folder", label: "docs" },
+      ],
+      activeId: "file",
+      dirty: false,
+    });
+
+    host.querySelector<HTMLElement>("[data-tab-id='file']")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "お気に入りに追加")!.click();
+    await vi.waitFor(() => expect(ports.onAddFavorite).toHaveBeenCalledWith("C:/work/memo.md"));
+
+    host.querySelector<HTMLElement>("[data-tab-id='folder']")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "お気に入りに追加")!.click();
+    await vi.waitFor(() => expect(ports.onAddFavorite).toHaveBeenCalledWith("C:/work/docs"));
+  });
+
+  // Feature: タブ右クリックメニューのお気に入り追加
+  // Scenario: 未保存タブと＋タブではお気に入りに追加を表示しない
+  // Given: path が null の未保存タブ（draftSavePath なし／あり）を表示している
+  // When: それぞれのタブの右クリックメニューを開く
+  // Then: 「お気に入りに追加」は表示されない
+  it("Scenario: 未保存タブと＋タブではお気に入りに追加を表示しない", () => {
+    const host = document.createElement("div");
+    const dropdown = document.createElement("div");
+    dropdown.id = "dropdown";
+    document.body.replaceChildren(dropdown);
+    const ports = makePorts();
+    const view = new TabBarView(host, ports);
+    view.render({
+      tabs: [
+        { id: "blank", path: null, kind: "blank", label: "無題" },
+        { id: "plus", path: null, kind: "blank", label: "無題", draftSavePath: "C:/work/new.txt" },
+      ],
+      activeId: "blank",
+      dirty: false,
+    });
+
+    for (const id of ["blank", "plus"]) {
+      host.querySelector<HTMLElement>(`[data-tab-id='${id}']`)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      expect(dropdown.textContent).not.toContain("お気に入りに追加");
+    }
+  });
+
+  // Feature: タブ右クリックメニューのお気に入り追加
+  // Scenario: お気に入り追加の非同期失敗をエラー境界で通知する
+  // Given: onAddFavorite が Error("save failed") で reject するファイルタブ
+  // When: 「お気に入りに追加」を実行する
+  // Then: onError に元の Error と専用メッセージが渡される
+  it("Scenario: お気に入り追加の非同期失敗を通知する", async () => {
+    const host = document.createElement("div");
+    const dropdown = document.createElement("div");
+    dropdown.id = "dropdown";
+    document.body.replaceChildren(dropdown);
+    const ports = makePorts();
+    const error = new Error("save failed");
+    ports.onAddFavorite.mockRejectedValueOnce(error);
+    const view = new TabBarView(host, ports);
+    view.render({
+      tabs: [{ id: "file", path: "C:/work/memo.md", kind: "file", label: "memo.md" }],
+      activeId: "file",
+      dirty: false,
+    });
+
+    host.querySelector<HTMLElement>(".doc-tab")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "お気に入りに追加")!.click();
+
+    await vi.waitFor(() => expect(ports.onError).toHaveBeenCalledWith(error, "お気に入りに追加できませんでした"));
+  });
+
+  // Feature: お気に入りタブ名の表示
+  // Scenario: favoriteLabelがあるタブは重複番号と未保存マークを付けて表示しlabel自体は変更しない
+  // Given: 同一パス C:/memo.md の2タブに favoriteLabel: "仕事" があり、2つ目が active かつ dirty
+  // When: TabBarView.render とドラッグ開始を行う
+  // Then: 表示ラベルは ["仕事", "● 仕事 (2)"]、ドラッグゴーストは "仕事"、label は "memo.md" のまま、title はパス
+  it("Scenario: favoriteLabelを重複番号・未保存マーク・ゴーストへ反映しlabelとtitleを保つ", () => {
+    const host = document.createElement("div");
+    document.body.replaceChildren(host);
+    const ports = makePorts();
+    const view = new TabBarView(host, ports);
+    const tabs = [
+      { id: "first", path: "C:/memo.md", kind: "file" as const, label: "memo.md", favoriteLabel: "仕事" },
+      { id: "second", path: "c:/MEMO.md", kind: "file" as const, label: "memo.md", favoriteLabel: "仕事" },
+    ];
+
+    view.render({ tabs, activeId: "second", dirty: true });
+
+    expect([...host.querySelectorAll<HTMLElement>(".doc-tab-label")].map((el) => el.textContent))
+      .toEqual(["仕事", "● 仕事 (2)"]);
+    expect(tabs.map((tab) => tab.label)).toEqual(["memo.md", "memo.md"]);
+    expect(host.querySelector<HTMLElement>("[data-tab-id='first']")?.title).toBe("C:/memo.md");
+
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn(() => null);
+    try {
+      const first = host.querySelector<HTMLElement>("[data-tab-id='first']")!;
+      first.dispatchEvent(new MouseEvent("pointerdown", { button: 0, clientX: 10, clientY: 10, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("pointermove", { clientX: 40, clientY: 10 }));
+      expect(document.querySelector(".doc-tab-ghost")?.textContent).toBe("仕事");
+      window.dispatchEvent(new Event("blur"));
+    } finally {
+      document.elementFromPoint = origElementFromPoint;
+    }
+  });
+
+  // Feature: お気に入りタブ名の表示
+  // Scenario: 通常タブとお気に入りタブが同一パスで並ぶ場合もパス基準で連番を振る
+  // Given: 同一パス C:/memo.md の通常タブとお気に入りタブ
+  // When: TabBarView.render を呼ぶ
+  // Then: 表示ラベルは ["memo.md", "仕事 (2)"]
+  it("Scenario: 通常タブとお気に入りタブの重複にもパス基準で連番を振る", () => {
+    const host = document.createElement("div");
+    const ports = makePorts();
+    const view = new TabBarView(host, ports);
+
+    view.render({
+      tabs: [
+        { id: "first", path: "C:/memo.md", kind: "file", label: "memo.md" },
+        { id: "second", path: "C:/memo.md", kind: "file", label: "memo.md", favoriteLabel: "仕事" },
+      ],
+      activeId: "first",
+      dirty: false,
+    });
+
+    expect([...host.querySelectorAll<HTMLElement>(".doc-tab-label")].map((el) => el.textContent))
+      .toEqual(["memo.md", "仕事 (2)"]);
+  });
 });

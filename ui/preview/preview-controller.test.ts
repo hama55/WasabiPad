@@ -199,4 +199,51 @@ describe("Feature: プレビュー状態コントローラ", () => {
     expect(diffDocumentUnavailableError(saved)).toBeNull();
     expect(diffDocumentUnavailableError(huge)?.status).toBe("tooLarge");
   });
+
+  // Feature: プレビュー全画面終了の統一通知とさらに拡大中継
+  // Scenario: 全画面解除・closePreview・clearPreview・タブ切替の各経路で onFullscreenExit を1回だけ呼ぶ
+  // Given: onFullscreenExit と onExpandPreview を接続した PreviewController
+  // When: 全画面ONの後に各終了経路を実行し、また onExpandPreview を呼ぶ
+  // Then: 各終了経路で onFullscreenExit が1回だけ呼ばれ、onExpandPreview が中継される
+  it("Scenario: 全画面終了の全経路でonFullscreenExitを1回だけ呼びonExpandPreviewを中継する", () => {
+    let activeTabId = "tab-1";
+    const onFullscreenExit = vi.fn();
+    const onExpandPreview = vi.fn();
+    const session = createSession();
+    const { host, setShown } = createHost(session, {
+      onFullscreenExit,
+      onExpandPreview,
+      getTabs: () => ({
+        state: { activeId: activeTabId, tabs: [] },
+        openMarkdownLink: vi.fn(async () => true),
+        navigateEntry: vi.fn(async () => true),
+      }) as unknown as ReturnType<PreviewControllerHost["getTabs"]>,
+    });
+    setShown(true);
+    const controller = createPreviewController(host);
+
+    controller.inlinePreviewPorts.onExpandPreview?.();
+    expect(onExpandPreview).toHaveBeenCalledOnce();
+
+    // 1. onFullscreenChange による解除
+    controller.inlinePreviewPorts.onFullscreenChange?.();
+    controller.inlinePreviewPorts.onFullscreenChange?.();
+    expect(onFullscreenExit).toHaveBeenCalledTimes(1);
+
+    // 2. closePreview による解除
+    controller.inlinePreviewPorts.onFullscreenChange?.();
+    controller.closePreview(false);
+    expect(onFullscreenExit).toHaveBeenCalledTimes(2);
+
+    // 3. clearPreview による解除
+    controller.inlinePreviewPorts.onFullscreenChange?.();
+    controller.clearPreview(session);
+    expect(onFullscreenExit).toHaveBeenCalledTimes(3);
+
+    // 4. 別タブへの切替による解除
+    controller.inlinePreviewPorts.onFullscreenChange?.();
+    activeTabId = "tab-2";
+    controller.syncPreviewDocument(createSession({ savePath: "C:\\work\\other.md", displayPath: "C:\\work\\other.md" }));
+    expect(onFullscreenExit).toHaveBeenCalledTimes(4);
+  });
 });

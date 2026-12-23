@@ -172,6 +172,7 @@ export function createAppEvents(deps: AppEventsDeps): AppEvents {
       if (command === commands.find) {
         runFindForTarget(e.target, {
           openEditorSearch: () => deps.editor.openSearch(),
+          focusEditorSearch: () => deps.editor.focusSearchInput(),
           focusWorkspaceSearch: () => deps.sidebar.focusWorkspaceSearch(),
           openPreviewFind: () => {
             if (deps.preview.isInlineSearchablePreviewActive()) deps.inlinePreview.triggerFind();

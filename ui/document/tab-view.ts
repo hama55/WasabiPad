@@ -25,10 +25,13 @@ export interface TabBarViewPorts {
   onMove: (sourceId: string, spot: TabDropSpot | null) => void;
   onDetach: (id: string) => void | Promise<unknown>;
   onOpenInNewWindow?: (tab: StoredTab) => void | Promise<unknown>;
+  onAddFavorite?: (path: string) => void | Promise<unknown>;
   onError?: (error: unknown, message?: string) => void | Promise<void>;
   revealInExplorer?: (path: string, isDir: boolean) => void | Promise<unknown>;
   registeredCommandPorts: RegisteredCommandMenuPorts;
 }
+
+const tabDisplayLabel = (tab: StoredTab): string => tab.favoriteLabel ?? tab.label;
 
 export class TabBarView {
   private state: TabBarViewState = { tabs: [], activeId: null, dirty: false };
@@ -55,7 +58,7 @@ export class TabBarView {
       const key = tab.path ? comparablePath(tab.path) : null;
       const occurrence = key ? (duplicateOccurrences.get(key) ?? 0) + 1 : 0;
       if (key) duplicateOccurrences.set(key, occurrence);
-      const label = `${tab.label}${occurrence > 1 ? ` (${occurrence})` : ""}`;
+      const label = `${tabDisplayLabel(tab)}${occurrence > 1 ? ` (${occurrence})` : ""}`;
       button.querySelector(".doc-tab-label")!.textContent = `${tab.id === state.activeId && state.dirty ? "● " : ""}${label}`;
       button.addEventListener("click", (event) => {
         if (this.justDragged) {
@@ -126,6 +129,17 @@ export class TabBarView {
           action: () => this.run(
             () => writeClipboardText(tab.path!),
             "パスをコピーできませんでした",
+          ),
+        });
+      }
+      if (this.ports.onAddFavorite) {
+        items.push({
+          label: MENU_LABELS.favorite,
+          iconClass: MENU_ICON.favorite,
+          sep: items.length === 1,
+          action: () => this.run(
+            () => this.ports.onAddFavorite!(tab.path!),
+            "お気に入りに追加できませんでした",
           ),
         });
       }
@@ -213,7 +227,8 @@ export class TabBarView {
   private spawnGhost(sourceId: string): HTMLElement {
     const ghost = document.createElement("div");
     ghost.className = "doc-tab-ghost";
-    ghost.textContent = this.state.tabs.find((tab) => tab.id === sourceId)?.label ?? "";
+    const source = this.state.tabs.find((tab) => tab.id === sourceId);
+    ghost.textContent = source ? tabDisplayLabel(source) : "";
     document.body.appendChild(ghost);
     return ghost;
   }

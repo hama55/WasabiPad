@@ -86,10 +86,19 @@ body {
 }
 #viewer-csv-actions button:hover { background: var(--hover); }
 #viewer-csv-actions .menu-icon { margin-right: 5px; }
+#viewer-csv-actions label[data-viewer-action="fit-width"] {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 0 9px; color: var(--fg);
+  font: 12px var(--font-ui); white-space: nowrap; cursor: default;
+}
+#viewer-csv-actions label[data-viewer-action="fit-width"][hidden] { display: none; }
+#viewer-csv-actions label[data-viewer-action="fit-width"]:hover { background: var(--hover); }
+#viewer-csv-actions label[data-viewer-action="fit-width"] input { margin: 0; }
 @media (max-width: 400px) {
   body.inline-viewer #viewer-csv-actions button { padding: 0 7px; }
   body.inline-viewer #viewer-csv-actions button:has(.menu-icon) { font-size: 0; }
   body.inline-viewer #viewer-csv-actions .menu-icon { margin-right: 0; font-size: 12px; }
+  body.inline-viewer #viewer-csv-actions label[data-viewer-action="fit-width"] { padding: 0 6px; }
 }
 #wincontrols { display: flex; }
 #wincontrols button {
@@ -99,6 +108,7 @@ body {
 #wincontrols button:hover { background: var(--hover); }
 #win-close:hover { background: #e81123; color: #fff; }
 #viewer-fullscreen,
+#viewer-expand,
 #viewer-close,
 #viewer-output-folder,
 #viewer-refresh {
@@ -107,6 +117,7 @@ body {
   font: 16px var(--font-ui); cursor: default;
 }
 #viewer-fullscreen:hover,
+#viewer-expand:hover,
 #viewer-output-folder:hover,
 #viewer-refresh:hover,
 #viewer-close:hover { background: var(--hover); }
@@ -115,7 +126,32 @@ body.inline-viewer #wincontrols { display: none; }
 body.inline-viewer #viewer-title-text { display: none; }
 body.inline-viewer #viewer-format { display: block; }
 body.inline-viewer #viewer-fullscreen { display: block; }
-body.inline-viewer #viewer-close { display: block; }
+body.inline-viewer #viewer-expand:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+body.inline-viewer #viewer-close {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+  line-height: 0;
+}
+#viewer-close::before,
+#viewer-close::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+#viewer-close::before { transform: translate(-50%, -50%) rotate(45deg); }
+#viewer-close::after { transform: translate(-50%, -50%) rotate(-45deg); }
 body.inline-viewer #viewer-refresh:not([hidden]) { display: block; }
 body.inline-viewer #viewer-output-folder:not([hidden]) { display: block; }
 #viewer-output-folder:disabled { opacity: .45; }
@@ -180,7 +216,6 @@ main {
 }
 #viewer-csv-cell-editor[hidden] { display: none; }
 #viewer-csv-cell-editor:not([hidden]) + #viewer-content { height: calc(100% - 36px); }
-#viewer-csv-actions button[data-viewer-action="auto-width"] { font-size: 12px; }
 
 .git-preview { display: grid; width: 100%; height: 100%; min-height: 0; font-size: var(--viewer-font-size); }
 .git-history { min-height: 0; min-width: 0; overflow: auto; padding: 8px; }
@@ -250,6 +285,10 @@ main.viewer-loading > * { pointer-events: none; }
   min-width: 0; max-width: 520px; padding: 5px 9px; overflow: hidden; text-overflow: ellipsis;
   white-space: pre; text-align: left; border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
+}
+.viewer-grid.viewer-grid-fit th,
+.viewer-grid.viewer-grid-fit td {
+  max-width: none;
 }
 .viewer-grid th {
   background: var(--bg-side); color: var(--fg);
@@ -545,9 +584,13 @@ body.inline-viewer #statusbar { display: none; }
 .viewer-dialog h2 { margin-bottom: 14px; font-size: 14px; font-weight: 600; }
 .viewer-dialog > label { display: grid; gap: 5px; margin-bottom: 14px; color: var(--fg-dim); font-size: 12px; }
 .viewer-dialog > label[hidden] { display: none; }
-.viewer-delimiter-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-.viewer-delimiter-choices label { display: inline-flex; align-items: center; gap: 4px; }
-.viewer-dialog > label.chart-reverse-option {
+.viewer-delimiter-choices {
+  display: flex; flex-direction: column; align-items: flex-start;
+  gap: 6px; padding: 8px 10px; margin-bottom: 10px;
+}
+.viewer-delimiter-choices label { display: inline-flex; align-items: center; gap: 6px; }
+.viewer-dialog > label.chart-reverse-option,
+.viewer-dialog > label.viewer-delimiter-collapse {
   display: flex; flex-direction: row; align-items: center; gap: 6px;
   color: var(--fg);
 }

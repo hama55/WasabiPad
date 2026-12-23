@@ -23,7 +23,7 @@ import {
   sameNavigationLink,
 } from "./navigation-history";
 export { isStoredTab, isStoredTabs, type StoredTab, type StoredTabs } from "../shared/stored-tabs";
-import type { StoredTab, StoredTabs } from "../shared/stored-tabs";
+import { isFavoriteLabel, type StoredTab, type StoredTabs } from "../shared/stored-tabs";
 import type { TreeSortState } from "../shared/tree-sort";
 import type { SearchHighlightQuery } from "../shared/workspace-search-options";
 import { DEFAULT_MEMO_STEM, DEFAULT_MEMO_EXTENSION, fileNameOf } from "../shared/memo-name";
@@ -71,6 +71,7 @@ interface TabPorts {
   nextMemoPath?: (directory: string, stem: string, extension: string) => Promise<string>;
   onHistoryChange?: (state: NavigationState) => void;
   onPrivacyModeChange?: (on: boolean) => void;
+  onAddFavorite?: (path: string) => void | Promise<unknown>;
   revealInExplorer?: (path: string, isDir: boolean) => void | Promise<unknown>;
 }
 
@@ -146,6 +147,7 @@ export class TabManager {
       onOpenInNewWindow: ports.onOpenInNewWindow
         ? (tab) => this.openTabInNewWindow(tab)
         : undefined,
+      onAddFavorite: ports.onAddFavorite,
       onError: (error, message) => this.reportError(error, message),
       revealInExplorer: ports.revealInExplorer,
       registeredCommandPorts,
@@ -243,7 +245,9 @@ export class TabManager {
       this.missingTabId = null;
       this.missingSession = null;
     }
-    tab.path = session.folderRoot ?? session.savePath ?? (session.readOnly ? session.displayPath : null);
+    const nextPath = session.folderRoot ?? session.savePath ?? (session.readOnly ? session.displayPath : null);
+    if (!sameTabPath(tab.path, nextPath)) delete tab.favoriteLabel;
+    tab.path = nextPath;
     tab.kind = session.folderRoot ? "folder" : tab.path ? "file" : "blank";
     tab.label = tab.kind === "blank" ? "無題" : basename(tab.path!);
     if (tab.kind !== "blank") {
@@ -273,6 +277,7 @@ export class TabManager {
       if (tab.path) {
         const rebased = rebaseWindowsPath(tab.path, oldAbsolute, newAbsolute);
         if (rebased && rebased !== tab.path) {
+          if (!sameTabPath(tab.path, rebased)) delete tab.favoriteLabel;
           tab.path = rebased;
           tab.label = basename(rebased);
           changed = true;
@@ -401,8 +406,8 @@ export class TabManager {
     return this.addAndActivate(this.link(path, goto));
   }
 
-  async openInNewTab(path: string, goto?: Pos): Promise<boolean> {
-    return this.addAndActivate(this.link(path, goto));
+  async openInNewTab(path: string, goto?: Pos, favoriteLabel?: string): Promise<boolean> {
+    return this.addAndActivate(this.link(path, goto, undefined, undefined, favoriteLabel));
   }
 
   async openCurrentAs(openAs: OpenAs): Promise<boolean> {
@@ -463,7 +468,7 @@ export class TabManager {
     );
   }
 
-  addLinks(items: { path: string; kind: "file" | "folder" }[]) {
+  addLinks(items: { path: string; kind: "file" | "folder"; favoriteLabel?: string }[]) {
     if (this.initializing && !this.initialized) return;
     const known = new Set(this.tabs.flatMap((tab) =>
       tab.path ? [comparablePath(tab.path)] : []
@@ -471,12 +476,37 @@ export class TabManager {
     for (const item of items) {
       const key = comparablePath(item.path);
       if (known.has(key)) continue;
-      const tab = this.link(item.path);
+      const tab = this.link(item.path, undefined, undefined, undefined, item.favoriteLabel);
       tab.kind = item.kind;
       this.tabs.push(tab);
       known.add(key);
     }
     this.renderAndPersist();
+  }
+
+  renameFavoriteTabs(path: string, oldName: string, newName: string) {
+    if (!isFavoriteLabel(newName) || oldName === newName) return;
+    let changed = false;
+    for (const tab of this.tabs) {
+      if (tab.path !== null && sameTabPath(tab.path, path) && tab.favoriteLabel === oldName) {
+        tab.favoriteLabel = newName;
+        changed = true;
+      }
+    }
+    if (changed) this.renderAndPersist();
+  }
+
+  clearFavoriteTabs(items: { path: string; name: string }[]) {
+    if (items.length === 0) return;
+    let changed = false;
+    for (const tab of this.tabs) {
+      if (tab.path === null || tab.favoriteLabel === undefined) continue;
+      if (items.some((item) => sameTabPath(tab.path, item.path) && tab.favoriteLabel === item.name)) {
+        delete tab.favoriteLabel;
+        changed = true;
+      }
+    }
+    if (changed) this.renderAndPersist();
   }
 
   async activate(id: string): Promise<boolean> {
@@ -695,6 +725,7 @@ export class TabManager {
     const target = history.target(direction);
     if (!target) return false;
 
+    const previousFavoriteLabel = tab.favoriteLabel;
     const run = await this.runDocumentNavigation(async () => {
       if (!await this.loadNavigationEntry(target)) return { succeeded: false };
       this.syncActive(this.doc.current);
@@ -707,7 +738,8 @@ export class TabManager {
       return false;
     }
     history.complete(direction, run.previous);
-    this.render();
+    if (this.active()?.favoriteLabel !== previousFavoriteLabel) this.renderAndPersist();
+    else this.render();
     return true;
   }
 
@@ -740,6 +772,7 @@ export class TabManager {
   private async loadNavigationEntry(entry: NavigationEntry): Promise<boolean> {
     const tab = this.active();
     if (!tab) return false;
+    if (!sameTabPath(tab.path, entry.path)) delete tab.favoriteLabel;
     tab.path = entry.path;
     tab.kind = entry.kind;
     tab.label = basename(entry.path);
@@ -1045,6 +1078,7 @@ export class TabManager {
           tab.path = null;
           tab.kind = "blank";
           tab.label = "無題";
+          delete tab.favoriteLabel;
           await this.doc.newFile(false, tab.draftDirectory ?? null);
         } else if (rememberedRelPath) {
           try {
@@ -1227,12 +1261,14 @@ export class TabManager {
     goto?: Pos,
     draftDirectory?: string | null,
     fragment?: string,
+    favoriteLabel?: string,
   ): StoredTab {
     return {
       id: newId(),
       path,
       kind: path ? "file" : "blank",
       label: path ? basename(path) : "無題",
+      ...(path && isFavoriteLabel(favoriteLabel) ? { favoriteLabel } : {}),
       ...(draftDirectory ? { draftDirectory } : {}),
       goto,
       ...(fragment !== undefined ? { fragment } : {}),

@@ -110,4 +110,38 @@ describe("Feature: CSVテーブル描画", () => {
     expect([...result.table.rows[2].cells].slice(1).map((cell) => cell.classList.contains("viewer-csv-top-border")))
       .toEqual([false, false]);
   });
+
+  // Feature: CSVテーブル描画（連続統合・横幅一致）
+  // Scenario: collapseDelimiters=true で列統合し data-collapse-delimiters を付与し、fitWidth=true で viewer-grid-fit を付与する
+  // Given: "a\t\tb\t\tc"、delimiter "\\t"、collapseDelimiters=true、fitWidth=true
+  // When: renderCsvTable を呼ぶ
+  // Then: 3列（行番号含む4セル）で data-collapse-delimiters="1" と viewer-grid-fit が付与される
+  it("Scenario: collapseDelimitersとfitWidthの属性とクラスをテーブルへ反映する", () => {
+    const result = renderCsvTable({
+      text: "a\t\tb\t\tc",
+      delimiter: "\\t",
+      collapseDelimiters: true,
+      fitWidth: true,
+      selection: null,
+      columnWidths: [],
+      onColumnResize: vi.fn(),
+    });
+
+    expect(result.table.classList.contains("viewer-grid-fit")).toBe(true);
+    expect(result.table.rows[0].cells).toHaveLength(4);
+    expect(result.table.rows[0].dataset.collapseDelimiters).toBe("1");
+    expect(result.table.rows[0].dataset.sourceCsv).toBe("a\t\tb\t\tc");
+
+    const normal = renderCsvTable({
+      text: "a\t\tb",
+      delimiter: "\\t",
+      collapseDelimiters: false,
+      fitWidth: false,
+      selection: null,
+      columnWidths: [],
+      onColumnResize: vi.fn(),
+    });
+    expect(normal.table.classList.contains("viewer-grid-fit")).toBe(false);
+    expect(normal.table.rows[0].dataset.collapseDelimiters).toBeUndefined();
+  });
 });

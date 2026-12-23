@@ -14,6 +14,7 @@ import { getSetting } from "../settings/settings";
 import { isValidMarkdownLineHeight } from "../settings/settings-schema";
 import { resolveArchiveAssetEntry, resolveAssetPath } from "../shared/viewer-assets";
 import type { ViewerActiveSession, ViewerRenderState, ViewerSessionHost } from "./viewer-controller";
+import { createViewerCopyLatexMenuItem } from "./viewer-context-menu";
 import { markImageLoadFailure } from "./viewer-image";
 import {
   imageUrlFromPathWithCacheBust,
@@ -485,11 +486,7 @@ export function createViewerMarkdownController(host: ViewerMarkdownControllerHos
       });
     } else {
       host.contextMenu.replaceChildren();
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "viewer-context-item";
-      copyBtn.textContent = "LaTeXソースをコピー";
-      copyBtn.addEventListener("click", () => {
+      const copyBtn = createViewerCopyLatexMenuItem(() => {
         host.contextMenu.hidden = true;
         void navigator.clipboard?.writeText(latex);
       });

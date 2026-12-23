@@ -25,6 +25,26 @@ describe("Feature: viewer source selection mapping", () => {
     expect(sourcePositionFromPoint(cell.firstChild!, 2)).toEqual({ line: 2, col: 4 });
   });
 
+  // Feature: 連続区切り文字統合時の逆変換
+  // Scenario: data-collapse-delimiters=1 の行で2列目のセル位置が元の列番号へ対応する
+  // Given: row.dataset.sourceCsv = "a\t\tbc", delimiter = "\\t", collapseDelimiters = "1"
+  // When: 2列目セルの表示オフセット1を sourcePositionFromPoint へ渡す
+  // Then: { line: 0, col: 4 } が返る
+  it("Scenario: 連続区切り文字統合時の表示オフセットを原文列位置へ逆変換する", () => {
+    const row = document.createElement("tr");
+    row.dataset.sourceLine = "0";
+    row.dataset.sourceCsv = "a\t\tbc";
+    row.dataset.delimiter = "\\t";
+    row.dataset.collapseDelimiters = "1";
+    const cell = document.createElement("td");
+    cell.dataset.sourceColumn = "1";
+    cell.textContent = "bc";
+    row.appendChild(cell);
+    document.body.appendChild(row);
+
+    expect(sourcePositionFromPoint(cell.firstChild!, 1)).toEqual({ line: 0, col: 4 });
+  });
+
   // Given: 2セルのCSV表示と、その中のDOM範囲
   // When: DOM選択を親へ返すviewer selectionへ変換する
   // Then: 逆向きでもstart/endが正規化される

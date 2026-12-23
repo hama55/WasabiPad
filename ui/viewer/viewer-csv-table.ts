@@ -18,6 +18,8 @@ export const MAX_TABLE_COLUMNS = 200;
 export interface CsvTableRenderOptions {
   text: string;
   delimiter: string;
+  collapseDelimiters?: boolean;
+  fitWidth?: boolean;
   selection: ViewerSelectionWithCaret | null;
   columnWidths: number[];
   onColumnResize: (
@@ -36,8 +38,13 @@ export interface CsvTableRenderResult {
   errors: { message: string }[];
 }
 
-function csvCellPositions(sourceRow: CsvSourceRow, columnIndex: number, delimiter: string) {
-  const bounds = csvCellBoundsForColumn(sourceRow.text, columnIndex, delimiter);
+function csvCellPositions(
+  sourceRow: CsvSourceRow,
+  columnIndex: number,
+  delimiter: string,
+  collapseDelimiters: boolean,
+) {
+  const bounds = csvCellBoundsForColumn(sourceRow.text, columnIndex, delimiter, collapseDelimiters);
   return {
     start: csvSourcePositionAtOffset(sourceRow.text, sourceRow.line, bounds.start),
     end: csvSourcePositionAtOffset(sourceRow.text, sourceRow.line, bounds.end),
@@ -51,6 +58,7 @@ function appendCsvCaret(
   columnIndex: number,
   selection: ViewerSelection | null,
   delimiter: string,
+  collapseDelimiters: boolean,
 ) {
   const rowEnd = csvSourcePositionAtOffset(sourceRow.text, sourceRow.line, sourceRow.text.length);
   const position = selection?.start;
@@ -62,7 +70,7 @@ function appendCsvCaret(
     return;
   }
   const sourceOffset = csvSourceOffsetAtPosition(sourceRow.text, sourceRow.line, selection.start);
-  const sourceColumn = csvColumnAt(sourceRow.text, sourceOffset, delimiter);
+  const sourceColumn = csvColumnAt(sourceRow.text, sourceOffset, delimiter, collapseDelimiters);
   if (sourceColumn !== columnIndex) {
     cell.textContent = value;
     return;
@@ -71,6 +79,7 @@ function appendCsvCaret(
     sourceRow.text,
     sourceOffset,
     delimiter,
+    collapseDelimiters,
   )));
   const caret = document.createElement("span");
   caret.className = "viewer-caret";
@@ -109,11 +118,13 @@ function createCsvColumnGroup(
 }
 
 export function renderCsvTable(options: CsvTableRenderOptions): CsvTableRenderResult {
-  const parsed = parseCsvSource(options.text, options.delimiter);
+  const collapseDelimiters = options.collapseDelimiters === true;
+  const parsed = parseCsvSource(options.text, options.delimiter, collapseDelimiters);
   const sourceRows = parsed.rows;
   const values = sourceRows.map((row) => row.values);
   const table = document.createElement("table");
   table.className = "viewer-grid";
+  table.classList.toggle("viewer-grid-fit", options.fitWidth === true);
   const body = document.createElement("tbody");
   const fragment = document.createDocumentFragment();
   const rows: HTMLTableRowElement[] = [];
@@ -129,6 +140,7 @@ export function renderCsvTable(options: CsvTableRenderOptions): CsvTableRenderRe
     tr.dataset.sourceLine = String(sourceRow.line);
     tr.dataset.sourceCsv = sourceRow.text;
     tr.dataset.delimiter = options.delimiter;
+    if (collapseDelimiters) tr.dataset.collapseDelimiters = "1";
     const lineNumber = document.createElement(rowIndex === 0 ? "th" : "td");
     lineNumber.className = "viewer-line-number";
     lineNumber.textContent = String(rowIndex + 1);
@@ -147,7 +159,7 @@ export function renderCsvTable(options: CsvTableRenderOptions): CsvTableRenderRe
       && comparePos(selection!.start, rowEnd) < 0
       && comparePos(selection!.end, rowStart) > 0;
     const rowCellPositions = rowOverlapsSelection
-      ? row.slice(0, MAX_TABLE_COLUMNS).map((_, index) => csvCellPositions(sourceRow, index, options.delimiter))
+      ? row.slice(0, MAX_TABLE_COLUMNS).map((_, index) => csvCellPositions(sourceRow, index, options.delimiter, collapseDelimiters))
       : null;
     const previousRowColumns = rowIndex > 0
       ? Math.min(values[rowIndex - 1]?.length ?? 0, MAX_TABLE_COLUMNS)
@@ -158,7 +170,7 @@ export function renderCsvTable(options: CsvTableRenderOptions): CsvTableRenderRe
       if (previousRowColumns !== null && columnIndex >= previousRowColumns) {
         cell.classList.add("viewer-csv-top-border");
       }
-      appendCsvCaret(cell, value, sourceRow, columnIndex, options.selection, options.delimiter);
+      appendCsvCaret(cell, value, sourceRow, columnIndex, options.selection, options.delimiter, collapseDelimiters);
       const cellPos = rowCellPositions?.[columnIndex];
       const cellSelected = !!cellPos
         && comparePos(selection!.start, cellPos.end) < 0

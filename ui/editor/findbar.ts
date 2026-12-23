@@ -186,6 +186,16 @@ export class FindBar {
     if (wasHidden) this.onVisibilityChange?.(true);
   }
 
+  /** 検索語や検索結果パネルを保持したまま検索入力欄へフォーカスし全選択する。 */
+  focusFindInput(): void {
+    if (this.root.hidden) {
+      this.open("");
+      return;
+    }
+    this.findIn.focus();
+    this.findIn.select();
+  }
+
   close() {
     const wasShowing = !this.root.hidden;
     window.clearTimeout(this.debounceTimer);

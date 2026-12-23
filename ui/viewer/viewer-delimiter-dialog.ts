@@ -8,7 +8,8 @@ import {
 
 export interface ViewerDelimiterDialogOptions {
   value: string;
-  onApply: (value: string) => void;
+  collapseDelimiters?: boolean;
+  onApply: (value: string, collapseDelimiters: boolean) => void;
 }
 
 export function openViewerDelimiterDialog(options: ViewerDelimiterDialogOptions): () => void {
@@ -50,6 +51,13 @@ export function openViewerDelimiterDialog(options: ViewerDelimiterDialogOptions)
   customOption.addEventListener("change", syncCustomVisibility);
   syncCustomVisibility();
 
+  const collapseLabel = document.createElement("label");
+  collapseLabel.className = "viewer-delimiter-collapse";
+  const collapseCheckbox = document.createElement("input");
+  collapseCheckbox.type = "checkbox";
+  collapseCheckbox.checked = options.collapseDelimiters === true;
+  collapseLabel.append(collapseCheckbox, "連続する区切り文字を1つとみなす");
+
   const error = document.createElement("div");
   error.className = "viewer-dialog-error";
   const buttons = document.createElement("div");
@@ -60,7 +68,7 @@ export function openViewerDelimiterDialog(options: ViewerDelimiterDialogOptions)
   apply.className = "primary";
   apply.textContent = "適用";
   buttons.append(cancel, apply);
-  dialog.append(heading, choices, customLabel, error, buttons);
+  dialog.append(heading, choices, customLabel, collapseLabel, error, buttons);
   overlay.appendChild(dialog);
   document.body.appendChild(overlay);
   checkboxes[0].focus();
@@ -93,8 +101,9 @@ export function openViewerDelimiterDialog(options: ViewerDelimiterDialogOptions)
     }
     const values = checkboxes.filter((input) => input.checked)
       .map((input) => input === customOption ? customInput.value : input.value);
+    const collapseDelimiters = collapseCheckbox.checked;
     finish();
-    options.onApply(encodeCsvDelimiters([...new Set(values)]));
+    options.onApply(encodeCsvDelimiters([...new Set(values)]), collapseDelimiters);
   });
   return finish;
 }

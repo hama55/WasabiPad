@@ -140,7 +140,7 @@ describe("Feature: window layout integration", () => {
   // Then: 全画面状態を解除し、寸法を保ったまま閉じ、同じ方向の開くボタンへフォーカスする
   it("Scenario: 専用ボタンでプレビューを閉じキーボードフォーカスを戻す", () => {
     expect(previewControllerSource).toContain("onClose: closePreview");
-    expect(previewControllerSource).toMatch(/function closePreview\(returnFocusToOpenButton = false\)[\s\S]*?previewCollapsed = true;[\s\S]*?previewFullscreen = false;[\s\S]*?host\.updatePreviewVisibility\(\);[\s\S]*?if \(returnFocusToOpenButton\)\s*\{\s*host\.focusPreviewOpenButton\(previewPlacement\);/s);
+    expect(previewControllerSource).toMatch(/function closePreview\(returnFocusToOpenButton = false\)[\s\S]*?previewCollapsed = true;[\s\S]*?exitPreviewFullscreen\(\);[\s\S]*?host\.updatePreviewVisibility\(\);[\s\S]*?if \(returnFocusToOpenButton\)\s*\{\s*host\.focusPreviewOpenButton\(previewPlacement\);/s);
     expect(mainSource).toContain("previewOpenButtons.find((button) => button.dataset.previewPlacement === placement)?.focus();");
     expect(mainSource).not.toContain('previewEl.style.removeProperty("width")');
   });

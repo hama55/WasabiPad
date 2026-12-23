@@ -42,6 +42,7 @@ export const INLINE_PREVIEW_MESSAGES = {
   FONT_CHANGE_MESSAGE: "wasabipad-viewer-font-change",
   FULLSCREEN_CHANGE_MESSAGE: "wasabipad-viewer-fullscreen-change",
   FULLSCREEN_STATE_MESSAGE: "wasabipad-viewer-fullscreen-state",
+  EXPAND_PREVIEW_MESSAGE: "wasabipad-viewer-expand-preview",
   VISIBILITY_MESSAGE: "wasabipad-viewer-visibility",
   CLOSE_MESSAGE: "wasabipad-viewer-close",
   REFRESH_MESSAGE: "wasabipad-viewer-refresh",
@@ -128,9 +129,9 @@ export type HostToViewerMessage =
     }
   | { type: typeof INLINE_PREVIEW_MESSAGES.CLEAR_MESSAGE; render_id: string }
   | { type: typeof INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE; settings: ViewerSettingsPatch }
-  | { type: typeof INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE; fullscreen: boolean }
+  | { type: typeof INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE; fullscreen: boolean; canExpand?: boolean }
   | { type: typeof INLINE_PREVIEW_MESSAGES.VISIBILITY_MESSAGE; visible: boolean; reset: boolean }
-  | { type: typeof INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE; delimiter: string }
+  | { type: typeof INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE; delimiter: string; collapseDelimiters?: boolean }
   | { type: typeof INLINE_PREVIEW_MESSAGES.OPEN_DELIMITER_MESSAGE }
   | { type: typeof INLINE_PREVIEW_MESSAGES.CSV_EDIT_STATE_MESSAGE; editable: boolean }
   | { type: typeof INLINE_PREVIEW_MESSAGES.MARKDOWN_EDIT_STATE_MESSAGE; editable: boolean }
@@ -161,7 +162,7 @@ export type ViewerToHostMessage =
   | { type: typeof INLINE_PREVIEW_MESSAGES.CLEARED_MESSAGE; render_id: string }
   | { type: typeof INLINE_PREVIEW_MESSAGES.FORMAT_CHANGE_MESSAGE; format: ViewerFormat }
   | { type: typeof INLINE_PREVIEW_MESSAGES.HTML_MODE_CHANGE_MESSAGE; dynamic: boolean }
-  | { type: typeof INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE; delimiter: string }
+  | { type: typeof INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE; delimiter: string; collapseDelimiters?: boolean }
   | {
       type: typeof INLINE_PREVIEW_MESSAGES.CSV_EDIT_MESSAGE;
       token?: number;
@@ -190,6 +191,7 @@ export type ViewerToHostMessage =
     }
   | { type: typeof INLINE_PREVIEW_MESSAGES.FONT_CHANGE_MESSAGE; family: string }
   | { type: typeof INLINE_PREVIEW_MESSAGES.FULLSCREEN_CHANGE_MESSAGE }
+  | { type: typeof INLINE_PREVIEW_MESSAGES.EXPAND_PREVIEW_MESSAGE }
   | { type: typeof INLINE_PREVIEW_MESSAGES.CLOSE_MESSAGE; return_focus: boolean }
   | { type: typeof INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE }
   | { type: typeof INLINE_PREVIEW_MESSAGES.REVEAL_OUTPUT_MESSAGE }
@@ -278,6 +280,17 @@ function isViewerSettingsPatch(value: unknown): value is ViewerSettingsPatch {
   return true;
 }
 
+function decodeDelimiterFields(
+  c: Record<string, unknown>,
+): { delimiter: string; collapseDelimiters?: boolean } | null {
+  if (typeof c.delimiter !== "string") return null;
+  if (c.collapseDelimiters !== undefined && typeof c.collapseDelimiters !== "boolean") return null;
+  return {
+    delimiter: c.delimiter,
+    ...(c.collapseDelimiters !== undefined ? { collapseDelimiters: c.collapseDelimiters } : {}),
+  };
+}
+
 /** 親ウィンドウ → インラインビューア iframe の postMessage を検証・デコードする。 */
 export function decodeHostToViewerMessage(data: unknown): HostToViewerMessage | null {
   if (!data || typeof data !== "object") return null;
@@ -307,13 +320,22 @@ export function decodeHostToViewerMessage(data: unknown): HostToViewerMessage | 
     case INLINE_PREVIEW_MESSAGES.SETTINGS_MESSAGE:
       return isViewerSettingsPatch(c.settings) ? { type: c.type, settings: c.settings } : null;
     case INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE:
-      return typeof c.fullscreen === "boolean" ? { type: c.type, fullscreen: c.fullscreen } : null;
+      return typeof c.fullscreen === "boolean"
+        && (c.canExpand === undefined || typeof c.canExpand === "boolean")
+        ? {
+            type: c.type,
+            fullscreen: c.fullscreen,
+            ...(typeof c.canExpand === "boolean" ? { canExpand: c.canExpand } : {}),
+          }
+        : null;
     case INLINE_PREVIEW_MESSAGES.VISIBILITY_MESSAGE:
       return typeof c.visible === "boolean" && typeof c.reset === "boolean"
         ? { type: c.type, visible: c.visible, reset: c.reset }
         : null;
-    case INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE:
-      return typeof c.delimiter === "string" ? { type: c.type, delimiter: c.delimiter } : null;
+    case INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE: {
+      const fields = decodeDelimiterFields(c);
+      return fields ? { type: c.type, ...fields } : null;
+    }
     case INLINE_PREVIEW_MESSAGES.OPEN_DELIMITER_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.FOCUS_CLOSE_MESSAGE:
@@ -379,6 +401,7 @@ export function decodeViewerToHostMessage(data: unknown): ViewerToHostMessage | 
   switch (c.type) {
     case INLINE_PREVIEW_MESSAGES.READY_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.FULLSCREEN_CHANGE_MESSAGE:
+    case INLINE_PREVIEW_MESSAGES.EXPAND_PREVIEW_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.REVEAL_OUTPUT_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.SAVE_EXTERNAL_PREVIEW_MESSAGE:
@@ -393,8 +416,10 @@ export function decodeViewerToHostMessage(data: unknown): ViewerToHostMessage | 
       return isViewerFormat(c.format) ? { type: c.type, format: c.format } : null;
     case INLINE_PREVIEW_MESSAGES.HTML_MODE_CHANGE_MESSAGE:
       return typeof c.dynamic === "boolean" ? { type: c.type, dynamic: c.dynamic } : null;
-    case INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE:
-      return typeof c.delimiter === "string" ? { type: c.type, delimiter: c.delimiter } : null;
+    case INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE: {
+      const fields = decodeDelimiterFields(c);
+      return fields ? { type: c.type, ...fields } : null;
+    }
     case INLINE_PREVIEW_MESSAGES.CSV_EDIT_MESSAGE:
       return (c.token === undefined || typeof c.token === "number")
         && typeof c.row === "string"

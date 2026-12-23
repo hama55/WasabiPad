@@ -137,13 +137,14 @@ export async function bootstrapApp(): Promise<void> {
     previewOpenButtons,
     getSidebarAvailable: () => sidebarAvailable,
     getSidebarCollapsed: () => sidebarCollapsed,
+    setSidebarCollapsed: (collapsed) => { sidebarCollapsed = collapsed; },
     getPreviewLayoutState: () => preview.getLayoutState(),
     getTreeAutoFitWidth: () => getSetting("treeAutoFitWidth"),
     getDefaultSidebarWidthSetting: () => getSetting("sidebarWidth"),
     requestLayoutRefresh: () => layoutRuntime?.coordinator.request(),
     fitSidebarWidth: () => workspaceWiring?.host.sidebar.fitWidth(),
     setInlinePreviewVisibility: (shown, resetWhenHidden) => inlinePreview.setVisibility(shown, resetWhenHidden),
-    setInlinePreviewFullscreen: (fullscreen) => inlinePreview.setFullscreen(fullscreen),
+    setInlinePreviewFullscreen: (fullscreen, canExpand) => inlinePreview.setFullscreen(fullscreen, canExpand),
     focusInlinePreviewCloseButton: () => inlinePreview.focusCloseButton(),
   });
 
@@ -183,6 +184,8 @@ export async function bootstrapApp(): Promise<void> {
     setExternalPreviewLog,
     notify: (message) => windowChrome.notify(message),
     updatePreviewVisibility,
+    onExpandPreview: () => paneLayout.expandPreviewFromFullscreen(),
+    onFullscreenExit: () => paneLayout.restoreSidebarAfterFullscreen(),
     isPreviewShown: () => {
       const layoutWidth = measuredMainWidth();
       return Number.isFinite(layoutWidth) && layoutWidth > 0 && paneVisibilityAt(layoutWidth).previewShown;
@@ -339,11 +342,7 @@ export async function bootstrapApp(): Promise<void> {
     getTabs: () => tabs,
     pickAndOpen: workspaceWiring.pickAndOpen,
     saveCurrentDocument,
-    toggleSidebarCollapsed: () => {
-      const currentlyShown = paneVisibilityAt(measuredMainWidth()).sidebarShown;
-      if (currentlyShown || sidebarCollapsed) sidebarCollapsed = !sidebarCollapsed;
-      updateSidebarVisibility();
-    },
+    toggleSidebarCollapsed: () => paneLayout.toggleSidebarCollapsed(),
     setSidebarWidth,
     updateSidebarVisibility,
     runBackground,
@@ -408,6 +407,7 @@ export async function bootstrapApp(): Promise<void> {
         defaultMemoDirectory: desktopDir,
         defaultSaveDirectory: async () => getSetting("defaultSaveDirectory")?.trim() || await documentDir(),
         nextMemoPath: api.nextMemoPath,
+        onAddFavorite: (path) => favbar.addExternal(path),
         revealInExplorer,
       }, {
         ...registeredCommandPorts,

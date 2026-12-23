@@ -395,4 +395,33 @@ describe("Feature: エディタ検索結果パネル", () => {
       Object.defineProperty(window, "innerHeight", { value: origInnerHeight, configurable: true });
     }
   });
+
+  // Feature: エディタ検索結果パネル上の Ctrl+F
+  // Scenario: 検索結果パネルの一覧フォーカス中に Ctrl+F を押してもエディタ本文へフォーカスを奪わない
+  // Given: 一致行が表示された検索結果パネルの一覧にフォーカスがある
+  // When: Ctrl+F（bubbles: true, cancelable: true）を発火する
+  // Then: onFocusEditor は呼ばれず、イベントはキャンセルされないままバブリングする
+  it("Scenario: 一覧フォーカス中のCtrl+Fは本文へフォーカスを奪わずバブリングさせる", async () => {
+    const onFocusEditor = vi.fn();
+    const panel = new EditorSearchResults({
+      search: async () => [hit(0)],
+      line: async () => "foo",
+      select: vi.fn(),
+      onFocusEditor,
+    });
+    try {
+      panel.open(query, 80);
+      await vi.waitFor(() => expect(document.querySelector(".editor-search-results-status")!.textContent).toBe("1件"));
+      const list = document.querySelector<HTMLElement>(".editor-search-results-list")!;
+      list.focus();
+
+      const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+      list.dispatchEvent(event);
+
+      expect(onFocusEditor).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+    } finally {
+      panel.close();
+    }
+  });
 });

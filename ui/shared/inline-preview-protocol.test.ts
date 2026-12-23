@@ -91,4 +91,48 @@ describe("Feature: inline-preview-protocol デコーダの型検証", () => {
       text: "x",
     })).toBeNull();
   });
+
+  // Feature: 区切り文字メッセージの collapseDelimiters デコード
+  // Scenario: 正常な boolean と省略時は通過し、非 boolean は null で拒否する
+  // Given: DELIMITER_MESSAGE / DELIMITER_CHANGE_MESSAGE の各種 collapseDelimiters 値
+  // When: decodeHostToViewerMessage / decodeViewerToHostMessage を呼ぶ
+  // Then: boolean と省略は受理し、非 boolean は null を返す
+  it("Scenario: DELIMITER系メッセージのcollapseDelimitersを型検証する", () => {
+    expect(decodeHostToViewerMessage({
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+      delimiter: "\\t",
+      collapseDelimiters: true,
+    })).toEqual({
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+      delimiter: "\\t",
+      collapseDelimiters: true,
+    });
+    expect(decodeHostToViewerMessage({
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+      delimiter: ",",
+    })).toEqual({
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+      delimiter: ",",
+    });
+    expect(decodeHostToViewerMessage({
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+      delimiter: ",",
+      collapseDelimiters: "yes",
+    })).toBeNull();
+
+    expect(decodeViewerToHostMessage({
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE,
+      delimiter: "\\t",
+      collapseDelimiters: false,
+    })).toEqual({
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE,
+      delimiter: "\\t",
+      collapseDelimiters: false,
+    });
+    expect(decodeViewerToHostMessage({
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE,
+      delimiter: "\\t",
+      collapseDelimiters: 1,
+    })).toBeNull();
+  });
 });

@@ -5,6 +5,7 @@ export interface ViewerDom {
   formatButtons: HTMLElement;
   actionButtons: HTMLElement;
   fullscreenButton: HTMLButtonElement;
+  expandButton: HTMLButtonElement | null;
   previewCloseButton: HTMLButtonElement;
   previewRefreshButton: HTMLButtonElement;
   htmlModeButton: HTMLButtonElement | null;
@@ -33,6 +34,7 @@ export function queryViewerDom(doc: Document = document): ViewerDom {
     formatButtons: doc.getElementById("viewer-format")!,
     actionButtons: doc.getElementById("viewer-csv-actions")!,
     fullscreenButton: doc.getElementById("viewer-fullscreen") as HTMLButtonElement,
+    expandButton: doc.getElementById("viewer-expand") as HTMLButtonElement | null,
     previewCloseButton: doc.getElementById("viewer-close") as HTMLButtonElement,
     previewRefreshButton: doc.getElementById("viewer-refresh") as HTMLButtonElement,
     htmlModeButton: doc.getElementById("viewer-html-mode") as HTMLButtonElement | null,

@@ -71,7 +71,18 @@
 .menu-icon-add-path::after { content: "+"; right: -1px; bottom: -3px; font-size: 11px; line-height: 11px; }
 .menu-icon-add-group::before { content: "⊕"; }
 .menu-icon-move::before { content: "⇅"; }
-.menu-icon-close::before { content: "×"; font-size: 17px; }
+.menu-icon-close::before,
+.menu-icon-close::after {
+  content: "";
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+.menu-icon-close::before { transform: translate(-50%, -50%) rotate(45deg); }
+.menu-icon-close::after { transform: translate(-50%, -50%) rotate(-45deg); }
 .menu-icon-close-others::before { content: "×"; font-size: 17px; }
 .menu-icon-close-others::after { content: "≡"; right: -2px; bottom: -3px; font-size: 10px; line-height: 10px; }
 .menu-icon-close-right::before { content: "×"; font-size: 17px; }
@@ -114,4 +125,75 @@
   height: 2px;
   border-top: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
+}
+
+/* 右クリックメニューアイコンのカテゴリ別淡色化（メニュー内限定） */
+.menu-icon-new-tab,
+.menu-icon-new-window,
+.menu-icon-new-memo,
+.menu-icon-new-folder,
+.menu-icon-add-group-tabs,
+.menu-icon-add-path,
+.menu-icon-add-group { --menu-icon-color: var(--menu-icon-create); }
+
+.menu-icon-undo,
+.menu-icon-redo,
+.menu-icon-cut,
+.menu-icon-copy,
+.menu-icon-duplicate,
+.menu-icon-paste,
+.menu-icon-rename,
+.menu-icon-move,
+.menu-icon-registered-string,
+.menu-icon-front,
+.menu-icon-back { --menu-icon-color: var(--menu-icon-edit); }
+
+.menu-icon-delete,
+.menu-icon-close,
+.menu-icon-close-others,
+.menu-icon-close-right,
+.menu-icon-close-saved { --menu-icon-color: var(--menu-icon-danger); }
+
+.menu-icon-explorer,
+.menu-icon-external,
+.menu-icon-address,
+.menu-icon-expand-folder,
+.menu-icon-favorite { --menu-icon-color: var(--menu-icon-open); }
+
+.menu-icon-text,
+.menu-icon-csv,
+.menu-icon-markdown,
+.menu-icon-image,
+.menu-icon-video,
+.menu-icon-pdf,
+.menu-icon-html,
+.menu-icon-sqlite,
+.menu-icon-office,
+.menu-icon-chart { --menu-icon-color: var(--menu-icon-format); }
+
+.menu-icon-command,
+.menu-icon-diff,
+.menu-icon-confirm { --menu-icon-color: var(--menu-icon-action); }
+
+.menu-icon-select-all,
+.menu-icon-more,
+.menu-icon-pointer,
+.menu-icon-rectangle,
+.menu-icon-ellipse,
+.menu-icon-line,
+.menu-icon-arrow,
+.menu-icon-callout,
+.menu-icon-fit,
+.menu-icon-restore { --menu-icon-color: var(--menu-icon-neutral); }
+
+.dd-menu .menu-icon,
+#viewer-context-menu .menu-icon {
+  color: var(--menu-icon-color, var(--menu-icon-neutral));
+}
+
+.dd-menu .dd-item:hover .menu-icon,
+.dd-menu .dd-item:focus-visible .menu-icon,
+#viewer-context-menu button:hover .menu-icon,
+#viewer-context-menu button:focus-visible .menu-icon {
+  color: currentColor;
 }

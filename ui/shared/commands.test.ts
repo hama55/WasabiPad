@@ -115,4 +115,31 @@ describe("Feature: command registry", () => {
     expect(focusWorkspaceSearch).toHaveBeenCalledOnce();
     expect(openEditorSearch).not.toHaveBeenCalled();
   });
+
+  // Feature: エディタ検索結果パネルおよび検索バー内からの Ctrl+F
+  // Scenario: .ve-find と .editor-search-results 内の Ctrl+F を focusEditorSearch へ振り分ける
+  // Given: openEditorSearch, focusEditorSearch, focusWorkspaceSearch をモックする
+  // When: .ve-find, .editor-search-results, .office-search-results に対して runFindForTarget を呼ぶ
+  // Then: .ve-find と .editor-search-results は focusEditorSearch のみを呼び、.office-search-results は何もしない
+  it("Scenario: .ve-findと.editor-search-results内のCtrl+FをfocusEditorSearchへ振り分ける", () => {
+    const openEditorSearch = vi.fn();
+    const focusEditorSearch = vi.fn();
+    const focusWorkspaceSearch = vi.fn();
+
+    for (const matched of [".ve-find", ".editor-search-results"]) {
+      const target = {
+        closest: (selector: string) => selector === matched ? {} as Element : null,
+      } as unknown as EventTarget;
+      runFindForTarget(target, { openEditorSearch, focusEditorSearch, focusWorkspaceSearch });
+    }
+    expect(focusEditorSearch).toHaveBeenCalledTimes(2);
+    expect(openEditorSearch).not.toHaveBeenCalled();
+    expect(focusWorkspaceSearch).not.toHaveBeenCalled();
+
+    const officeTarget = {
+      closest: (selector: string) => selector === ".office-search-results" ? {} as Element : null,
+    } as unknown as EventTarget;
+    runFindForTarget(officeTarget, { openEditorSearch, focusEditorSearch, focusWorkspaceSearch });
+    expect(focusEditorSearch).toHaveBeenCalledTimes(2);
+  });
 });

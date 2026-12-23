@@ -42,7 +42,7 @@ export interface ViewerInlineRouterDeps {
   syncPreviewStatus: () => void;
   applyFontFamily: (family: string, persist: boolean) => void;
   applyFontSize: (size: number, persist: boolean) => void;
-  setFullscreenButton: (fullscreen: boolean) => void;
+  setFullscreenButton: (fullscreen: boolean, canExpand?: boolean) => void;
   renderPayload: (
     payload: ViewerPayload,
     requireLoadedOutput?: boolean,
@@ -183,7 +183,7 @@ export function createViewerInlineMessageRouter(deps: ViewerInlineRouterDeps) {
         return;
       }
       case INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE:
-        deps.setFullscreenButton(data.fullscreen);
+        deps.setFullscreenButton(data.fullscreen, data.canExpand === true);
         return;
       case INLINE_PREVIEW_MESSAGES.FOCUS_CLOSE_MESSAGE:
         deps.previewCloseButton.focus();

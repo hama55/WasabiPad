@@ -25,18 +25,27 @@ export interface CsvCellSourceBounds extends CsvCellBounds {
   valueEnd: number;
 }
 
-export function csvCellBoundsForColumns(line: string, delimiterValue: string): CsvCellBounds[] {
+export function csvCellBoundsForColumns(
+  line: string,
+  delimiterValue: string,
+  collapseDelimiters = false,
+): CsvCellBounds[] {
   const bounds: CsvCellBounds[] = [];
   let start = 0;
   forEachDelimiter(line, delimiterValue, (index, length) => {
     bounds.push({ start, end: index });
     start = index + length;
-  });
+  }, collapseDelimiters);
   bounds.push({ start, end: line.length });
   return bounds;
 }
 
-function forEachDelimiter(text: string, value: string, visit: (index: number, length: number) => void) {
+function forEachDelimiter(
+  text: string,
+  value: string,
+  visit: (index: number, length: number) => void,
+  collapse = false,
+) {
   const delimiters = csvDelimiterOptions(value).map(decodeDelimiter).sort((a, b) => b.length - a.length);
   if (!delimiters.length) return;
   let fieldStart = 0;
@@ -56,24 +65,50 @@ function forEachDelimiter(text: string, value: string, visit: (index: number, le
     if (text[index] === "\r" || text[index] === "\n") fieldStart = index + 1;
     const delimiter = delimiters.find((item) => text.startsWith(item, index));
     if (!delimiter) continue;
-    visit(index, delimiter.length);
-    fieldStart = index + delimiter.length;
+    let length = delimiter.length;
+    if (collapse) {
+      while (text.startsWith(delimiter, index + length)) {
+        length += delimiter.length;
+      }
+    }
+    visit(index, length);
+    fieldStart = index + length;
     index = fieldStart - 1;
   }
 }
 
-export function csvColumnAt(line: string, column: number, delimiterValue: string) {
-  const bounds = csvCellBoundsForColumns(line, delimiterValue);
+export function csvColumnAt(
+  line: string,
+  column: number,
+  delimiterValue: string,
+  collapseDelimiters = false,
+) {
+  const bounds = csvCellBoundsForColumns(line, delimiterValue, collapseDelimiters);
   const index = bounds.findIndex(({ end }) => column <= end);
   return index < 0 ? Math.max(0, bounds.length - 1) : index;
 }
 
-export function csvCellBounds(line: string, column: number, delimiterValue: string): CsvCellBounds {
-  return csvCellBoundsForColumn(line, csvColumnAt(line, column, delimiterValue), delimiterValue);
+export function csvCellBounds(
+  line: string,
+  column: number,
+  delimiterValue: string,
+  collapseDelimiters = false,
+): CsvCellBounds {
+  return csvCellBoundsForColumn(
+    line,
+    csvColumnAt(line, column, delimiterValue, collapseDelimiters),
+    delimiterValue,
+    collapseDelimiters,
+  );
 }
 
-export function csvCellBoundsForColumn(line: string, target: number, delimiterValue: string): CsvCellBounds {
-  return csvCellBoundsForColumns(line, delimiterValue)[target]
+export function csvCellBoundsForColumn(
+  line: string,
+  target: number,
+  delimiterValue: string,
+  collapseDelimiters = false,
+): CsvCellBounds {
+  return csvCellBoundsForColumns(line, delimiterValue, collapseDelimiters)[target]
     ?? { start: line.length, end: line.length };
 }
 
@@ -81,8 +116,9 @@ export function csvCellSourceBoundsForColumn(
   line: string,
   target: number,
   delimiterValue: string,
+  collapseDelimiters = false,
 ): CsvCellSourceBounds {
-  const bounds = csvCellBoundsForColumn(line, target, delimiterValue);
+  const bounds = csvCellBoundsForColumn(line, target, delimiterValue, collapseDelimiters);
   const quoted = !!delimiterValue && line[bounds.start] === '"';
   return {
     ...bounds,
@@ -107,9 +143,19 @@ function forEachCsvCellValueSegment(
   }
 }
 
-export function csvCellOffsetAt(line: string, column: number, delimiterValue: string): number {
+export function csvCellOffsetAt(
+  line: string,
+  column: number,
+  delimiterValue: string,
+  collapseDelimiters = false,
+): number {
   if (!delimiterValue) return Math.max(0, Math.min(line.length, column));
-  const bounds = csvCellSourceBoundsForColumn(line, csvColumnAt(line, column, delimiterValue), delimiterValue);
+  const bounds = csvCellSourceBoundsForColumn(
+    line,
+    csvColumnAt(line, column, delimiterValue, collapseDelimiters),
+    delimiterValue,
+    collapseDelimiters,
+  );
   const limit = Math.max(bounds.start, Math.min(bounds.end, column));
   let offset = 0;
   forEachCsvCellValueSegment(line, bounds, (start) => {
@@ -123,9 +169,10 @@ export function csvCellSourceOffsetAtDisplayOffset(
   target: number,
   displayOffset: number,
   delimiterValue: string,
+  collapseDelimiters = false,
 ): number {
   if (!delimiterValue) return Math.max(0, Math.min(line.length, displayOffset));
-  const bounds = csvCellSourceBoundsForColumn(line, target, delimiterValue);
+  const bounds = csvCellSourceBoundsForColumn(line, target, delimiterValue, collapseDelimiters);
   const wanted = Math.max(0, displayOffset);
   let result: number | undefined;
   forEachCsvCellValueSegment(line, bounds, (start, _end, displayed) => {
@@ -175,7 +222,11 @@ export function csvSourceOffsetAtPosition(text: string, startLine: number, targe
   return text.length;
 }
 
-export function parseCsvSource(text: string, delimiterValue: string): {
+export function parseCsvSource(
+  text: string,
+  delimiterValue: string,
+  collapseDelimiters = false,
+): {
   rows: CsvSourceRow[];
   errors: Papa.ParseError[];
 } {
@@ -188,7 +239,7 @@ export function parseCsvSource(text: string, delimiterValue: string): {
   let input = text;
   let delimiter = decodeDelimiter(delimiterValue);
   const offsets = new Map<number, number>();
-  if (delimiterValue.startsWith("\n")) {
+  if (delimiterValue.startsWith("\n") || collapseDelimiters) {
     delimiter = "\uE000";
     const used = new Set(text);
     for (let codePoint = 0xE000; used.has(delimiter); codePoint++) {
@@ -200,7 +251,7 @@ export function parseCsvSource(text: string, delimiterValue: string): {
       input += text.slice(start, index) + delimiter;
       start = index + length;
       offsets.set(input.length, start - input.length);
-    });
+    }, collapseDelimiters);
     input += text.slice(start);
   }
   const changes = offsets.entries();
@@ -233,16 +284,54 @@ export function resizedCsvColumnWidth(startWidth: number, deltaX: number): numbe
 }
 
 export function fitCsvColumnWidths(natural: number[], viewportWidth: number): number[] {
-  const available = Math.floor(viewportWidth) - CSV_LINE_NUMBER_WIDTH;
-  let min = 32;
-  let max = 520;
-  while (min < max) {
-    const cap = Math.ceil((min + max) / 2);
-    const total = natural.reduce((sum, width) => sum + Math.min(width, cap), 0);
-    if (total <= available) min = cap;
-    else max = cap - 1;
+  const count = natural.length;
+  if (count === 0) return [];
+  const available = Math.max(0, Math.floor(viewportWidth) - CSV_LINE_NUMBER_WIDTH);
+  if (available <= count * CSV_MIN_COLUMN_WIDTH) {
+    return Array<number>(count).fill(CSV_MIN_COLUMN_WIDTH);
   }
-  return natural.map((width) => Math.min(width, min));
+
+  const weights = natural.map((w) => (Number.isFinite(w) && w > 0 ? w : CSV_MIN_COLUMN_WIDTH));
+  const fixed = new Array<boolean>(count).fill(false);
+  const widths = new Array<number>(count).fill(0);
+  let remaining = available;
+  let remainingWeight = weights.reduce((sum, w) => sum + w, 0);
+
+  while (true) {
+    let clampedAny = false;
+    for (let i = 0; i < count; i++) {
+      if (fixed[i]) continue;
+      const share = (remaining * weights[i]) / remainingWeight;
+      if (share < CSV_MIN_COLUMN_WIDTH) {
+        fixed[i] = true;
+        widths[i] = CSV_MIN_COLUMN_WIDTH;
+        remaining -= CSV_MIN_COLUMN_WIDTH;
+        remainingWeight -= weights[i];
+        clampedAny = true;
+      }
+    }
+    if (!clampedAny) break;
+  }
+
+  let allocated = 0;
+  const remainders: { index: number; frac: number }[] = [];
+  for (let i = 0; i < count; i++) {
+    if (fixed[i]) {
+      allocated += widths[i];
+      continue;
+    }
+    const exact = (remaining * weights[i]) / remainingWeight;
+    const floored = Math.floor(exact);
+    widths[i] = floored;
+    allocated += floored;
+    remainders.push({ index: i, frac: exact - floored });
+  }
+  const deficit = available - allocated;
+  remainders.sort((a, b) => b.frac - a.frac || a.index - b.index);
+  for (let k = 0; k < deficit; k++) {
+    widths[remainders[k].index] += 1;
+  }
+  return widths;
 }
 
 export function encodeCsvCell(value: string, delimiter: string, original: string): string {
@@ -257,8 +346,9 @@ export function isSingleCsvCellSelection(
   line: string,
   selection: ViewerSelection | null,
   delimiterValue: string,
+  collapseDelimiters = false,
 ) {
   if (!selection || selection.start.line !== selection.end.line) return false;
-  return csvColumnAt(line, selection.start.col, delimiterValue)
-    === csvColumnAt(line, selection.end.col, delimiterValue);
+  return csvColumnAt(line, selection.start.col, delimiterValue, collapseDelimiters)
+    === csvColumnAt(line, selection.end.col, delimiterValue, collapseDelimiters);
 }

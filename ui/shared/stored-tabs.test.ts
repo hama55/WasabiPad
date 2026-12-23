@@ -121,4 +121,31 @@ describe("Feature: 保存タブの検証", () => {
       activeId: "tab-1",
     });
   });
+
+  // Feature: お気に入りタブ名の保存検証
+  // Scenario: 有効なfavoriteLabelを受理し、不正なfavoriteLabelだけを個別除去する
+  // Given: favoriteLabel が "仕事メモ" / undefined / "" / 123 のタブデータ
+  // When: isStoredTab と normalizeStoredTabs を呼ぶ
+  // Then: 非空文字列と undefined のみ受理し、"" と 123 は favoriteLabel だけを除去して他項目とタブを保持する
+  it("Scenario: favoriteLabelを検証し不正値のみを個別除去する", () => {
+    expect(isStoredTab(tab({ favoriteLabel: "仕事メモ" }))).toBe(true);
+    expect(isStoredTab(tab({ favoriteLabel: undefined }))).toBe(true);
+    expect(isStoredTab(tab({ favoriteLabel: "" }))).toBe(false);
+    expect(isStoredTab(tab({ favoriteLabel: 123 }))).toBe(false);
+    expect(normalizeStoredTabs({
+      tabs: [
+        tab({ favoriteLabel: "" }),
+        tab({ id: "tab-2", favoriteLabel: 123, fileTreeWidth: 280 }),
+        tab({ id: "tab-3", favoriteLabel: "仕事メモ" }),
+      ],
+      activeId: "tab-1",
+    })).toEqual({
+      tabs: [
+        tab(),
+        tab({ id: "tab-2", fileTreeWidth: 280 }),
+        tab({ id: "tab-3", favoriteLabel: "仕事メモ" }),
+      ],
+      activeId: "tab-1",
+    });
+  });
 });

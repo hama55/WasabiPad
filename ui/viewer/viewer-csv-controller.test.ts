@@ -35,6 +35,8 @@ function setupCsvFixture(initialFormat: ViewerRenderState["format"] = "markdown"
     dynamicHtml: false,
   };
 
+  const postToParent = vi.fn();
+  const renderCurrentViewer = vi.fn().mockResolvedValue(true);
   const controller = createViewerCsvController({
     content,
     summary,
@@ -54,17 +56,20 @@ function setupCsvFixture(initialFormat: ViewerRenderState["format"] = "markdown"
     replaceWithError: () => {},
     revokeArchiveAssetUrls: () => {},
     getCurrentState: () => currentState,
-    postToParent: vi.fn(),
+    postToParent,
     runOperation: (_title, op) => { void op(); },
     reportError: vi.fn(),
-    renderCurrentViewer: vi.fn().mockResolvedValue(true),
+    renderCurrentViewer,
   });
 
   return {
     content,
     summary,
+    actionButtons,
     sessions,
     controller,
+    postToParent,
+    renderCurrentViewer,
     setState(next: Partial<ViewerRenderState>) {
       currentState = { ...currentState, ...next };
     },
@@ -117,6 +122,125 @@ describe("Feature: CSVコントローラの状態保持とリセット境界", (
       // 区切り文字 (\t) は維持されている
       fx.controller.render("x\ty", fx.getState());
       expect(fx.summary.textContent).toContain("1行 × 2列");
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  // Feature: 横幅一致チェックボックスとリサイズ追従
+  // Scenario: 横幅一致ONで按分適用し、ペイン幅リサイズに追従し、手動リサイズで自動OFF、OFFで自動幅へ戻す
+  // Given: clientWidth を制御でき ResizeObserver と canvas.measureText をモックした CSV プレビュー
+  // When: 横幅一致をON → リサイズ → 手動ドラッグ（および誤クリック） → OFF を試す
+  // Then: 按分・追従・手動ドラッグ時の自動OFF・クリック単体維持・OFF復元が期待どおり動く
+  it("Scenario: 横幅一致のON/OFF・ペイン幅追従・手動リサイズ自動OFFを正しく制御する", () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const origResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+      font: "",
+      measureText: (text: string) => ({ width: text.length * 10 }),
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    const fx = setupCsvFixture("csv");
+    try {
+      let viewportWidth = 1064;
+      Object.defineProperty(fx.content, "clientWidth", { configurable: true, get: () => viewportWidth });
+      fx.setState({ format: "csv", text: "a,bbbbbbbbbb" });
+      fx.controller.render("a,bbbbbbbbbb", fx.getState());
+
+      expect(fx.actionButtons.querySelector("[data-viewer-action='auto-width']")).toBeNull();
+      const fitCheckbox = fx.actionButtons.querySelector<HTMLInputElement>("label[data-viewer-action='fit-width'] input[type='checkbox']")!;
+      expect(fitCheckbox).not.toBeNull();
+      expect(fitCheckbox.checked).toBe(false);
+
+      // ON -> 1064px (64 + 1000)
+      fitCheckbox.click();
+      const table = fx.content.querySelector<HTMLTableElement>(".viewer-grid")!;
+      expect(table.classList.contains("viewer-grid-fit")).toBe(true);
+      expect(table.style.width).toBe("1064px");
+
+      // リサイズ -> 564px (64 + 500)
+      viewportWidth = 564;
+      callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      expect(table.style.width).toBe("564px");
+
+      // ハンドルのクリック単体では解除されない
+      const handle = table.querySelector<HTMLElement>(".viewer-column-resizer")!;
+      handle.dispatchEvent(new MouseEvent("pointerdown", { button: 0, clientX: 100, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("pointerup", { button: 0, clientX: 100 }));
+      expect(fitCheckbox.checked).toBe(true);
+
+      // 手動ドラッグで自動OFF
+      handle.dispatchEvent(new MouseEvent("pointerdown", { button: 0, clientX: 100, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("pointermove", { button: 0, clientX: 140 }));
+      window.dispatchEvent(new MouseEvent("pointerup", { button: 0, clientX: 140 }));
+      expect(fitCheckbox.checked).toBe(false);
+      expect(table.classList.contains("viewer-grid-fit")).toBe(false);
+
+      // 再度ON→OFFで renderCurrentViewer を呼ぶ
+      fitCheckbox.click();
+      expect(fitCheckbox.checked).toBe(true);
+      fx.renderCurrentViewer.mockClear();
+      fitCheckbox.click();
+      expect(fitCheckbox.checked).toBe(false);
+      expect(fx.renderCurrentViewer).toHaveBeenCalledOnce();
+    } finally {
+      fx.cleanup();
+      globalThis.ResizeObserver = origResizeObserver;
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
+  });
+
+  // Feature: 連続区切り文字統合のCSV編集とメッセージ同期
+  // Scenario: 連続統合ONでセル編集すると未編集箇所の連続区切り文字を保持したオフセットで通知する
+  // Given: "\t\ta\t\tb\t\t" と DELIMITER_MESSAGE(collapseDelimiters=true) と編集可能状態
+  // When: 3列目("b")を選択して "B" へ変更し Enter を押す
+  // Then: CSV_EDIT_MESSAGE が start=5, end=6, text="B" で送信され、collapseDelimiters のみ変更でも再描画する
+  it("Scenario: 連続区切り文字統合ONでのセル編集オフセットとcollapseDelimiters変更再描画", () => {
+    const fx = setupCsvFixture("csv");
+    try {
+      fx.setState({ format: "csv", text: "\t\ta\t\tb\t\t" });
+      fx.controller.onMessage({
+        type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+        delimiter: "\\t",
+        collapseDelimiters: true,
+      });
+      fx.controller.onMessage({
+        type: INLINE_PREVIEW_MESSAGES.CSV_EDIT_STATE_MESSAGE,
+        editable: true,
+      });
+      fx.controller.render("\t\ta\t\tb\t\t", fx.getState());
+      fx.controller.onPublished(fx.getState(), false, 7);
+
+      const cell = fx.content.querySelector<HTMLTableCellElement>('[data-source-column="2"]')!;
+      expect(cell.textContent).toBe("b");
+      cell.click();
+      fx.controller.cellEditor.value = "B";
+      fx.controller.cellEditor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+      expect(fx.postToParent).toHaveBeenCalledWith({
+        type: INLINE_PREVIEW_MESSAGES.CSV_EDIT_MESSAGE,
+        token: 7,
+        row: "\t\ta\t\tb\t\t",
+        line: 0,
+        start: 5,
+        end: 6,
+        text: "B",
+      });
+
+      fx.renderCurrentViewer.mockClear();
+      fx.controller.onMessage({
+        type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+        delimiter: "\\t",
+        collapseDelimiters: false,
+      });
+      expect(fx.renderCurrentViewer).toHaveBeenCalledOnce();
     } finally {
       fx.cleanup();
     }

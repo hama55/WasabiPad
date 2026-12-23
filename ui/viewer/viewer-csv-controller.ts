@@ -2,6 +2,7 @@ import {
   csvCellBoundsForColumn,
   csvColumnAt,
   CSV_LINE_NUMBER_WIDTH,
+  CSV_MIN_COLUMN_WIDTH,
   csvSourceOffsetAtPosition,
   csvSourcePositionAtOffset,
   encodeCsvCell,
@@ -64,12 +65,78 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
   host.content.before(cellEditor);
 
   let delimiter = DEFAULT_CSV_DELIMITER;
+  let collapseDelimiters = false;
+  let fitWidth = false;
   let rows: string[][] = [];
   let columnWidths: number[] = [];
+  let naturalWidths: number[] | null = null;
+  let measuredFont = "";
+  let lastViewportWidth = 0;
   let editable = false;
   let editToken: number | undefined;
   let selectedCell: HTMLTableCellElement | null = null;
   let closeDelimiterDialog: (() => void) | null = null;
+
+  function resetFitMeasurements() {
+    naturalWidths = null;
+    measuredFont = "";
+    lastViewportWidth = 0;
+  }
+
+  function applyColumnWidthsToTable(
+    table: HTMLTableElement,
+    columns: HTMLTableColElement[],
+    widths: number[],
+  ) {
+    table.style.tableLayout = "fixed";
+    table.style.minWidth = "0";
+    columns.forEach((column, index) => {
+      if (widths[index] !== undefined) column.style.width = `${widths[index]}px`;
+    });
+    const total = widths.slice(0, columns.length).reduce((sum, value) => sum + value, 0);
+    table.style.width = `${CSV_LINE_NUMBER_WIDTH + total}px`;
+  }
+
+  function measureNaturalWidths(table: HTMLTableElement, colCount: number): number[] | null {
+    if (colCount <= 0) return [];
+    const style = getComputedStyle(table);
+    const font = `${style.fontSize} ${style.fontFamily}`;
+    if (naturalWidths && naturalWidths.length === colCount && measuredFont === font) {
+      return naturalWidths;
+    }
+    const canvas = document.createElement("canvas").getContext("2d");
+    if (!canvas) return null;
+    canvas.font = font;
+    const measured = Array<number>(colCount).fill(CSV_MIN_COLUMN_WIDTH);
+    for (const row of rows.slice(0, MAX_TABLE_ROWS)) {
+      row.slice(0, colCount).forEach((value, index) => {
+        if (measured[index] >= 520) return;
+        for (const line of value.split(/\r\n|\r|\n/)) {
+          measured[index] = Math.min(520, Math.max(measured[index], Math.ceil(canvas.measureText(line).width) + 20));
+        }
+      });
+    }
+    naturalWidths = measured;
+    measuredFont = font;
+    return measured;
+  }
+
+  function applyFitWidth(force = false) {
+    if (!fitWidth || host.getCurrentState().format !== "csv") return;
+    const viewportWidth = host.content.clientWidth;
+    if (viewportWidth <= 0) return;
+    if (!force && viewportWidth === lastViewportWidth && columnWidths.length > 0) return;
+    const table = host.content.querySelector<HTMLTableElement>(".viewer-grid");
+    if (!table) return;
+    const columns = [...table.querySelectorAll<HTMLTableColElement>("colgroup > col")].slice(1);
+    if (columns.length === 0) return;
+    const natural = measureNaturalWidths(table, columns.length);
+    if (!natural) return;
+    columnWidths = fitCsvColumnWidths(natural, viewportWidth);
+    lastViewportWidth = viewportWidth;
+    table.classList.add("viewer-grid-fit");
+    applyColumnWidthsToTable(table, columns, columnWidths);
+  }
 
   function selectCell(cell: HTMLTableCellElement | null) {
     selectedCell?.classList.remove("viewer-csv-cell-active");
@@ -91,7 +158,12 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
       const rowEnd = csvSourcePositionAtOffset(sourceText, sourceLine, sourceText.length);
       if (comparePos(current.end, rowStart) < 0 || comparePos(current.end, rowEnd) > 0) return null;
       const sourceOffset = csvSourceOffsetAtPosition(sourceText, sourceLine, current.end);
-      const column = csvColumnAt(sourceText, sourceOffset, row.dataset.delimiter ?? delimiter);
+      const column = csvColumnAt(
+        sourceText,
+        sourceOffset,
+        row.dataset.delimiter ?? delimiter,
+        row.dataset.collapseDelimiters === "1",
+      );
       return row.querySelector<HTMLElement>(`[data-source-column="${column}"]`);
     });
   }
@@ -118,12 +190,15 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
       startWidth,
       startX,
       update: (width) => {
-        table.style.tableLayout = "fixed";
+        if (fitWidth) {
+          fitWidth = false;
+          fitWidthCheckbox.checked = false;
+          resetFitMeasurements();
+          table.classList.remove("viewer-grid-fit");
+        }
         if (!columns[columnIndex]) return;
-        columns[columnIndex].style.width = `${width}px`;
         columnWidths[columnIndex] = width;
-        table.style.minWidth = "0";
-        table.style.width = `${CSV_LINE_NUMBER_WIDTH + columnWidths.slice(0, columns.length).reduce((sum, value) => sum + value, 0)}px`;
+        applyColumnWidthsToTable(table, columns, columnWidths);
       },
       setResizing: (active) => {
         document.body.classList.toggle("viewer-resizing", active);
@@ -141,20 +216,24 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
     onClose: () => {
       const state = host.getCurrentState();
       if (state.format === "csv") {
+        if (fitWidth) applyFitWidth();
         scrollRows([...host.content.querySelectorAll<HTMLTableRowElement>(".viewer-grid tbody > tr")], state.selection);
       }
     },
   });
 
-  function applyDelimiter(value: string) {
-    if (value === delimiter) return;
+  function applyDelimiter(value: string, collapse: boolean) {
+    if (value === delimiter && collapse === collapseDelimiters) return;
     selectCell(null);
     columnWidths = [];
+    resetFitMeasurements();
     delimiter = value;
+    collapseDelimiters = collapse;
     if (host.isInlineViewer) {
       host.postToParent({
         type: INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE,
         delimiter: value,
+        collapseDelimiters: collapse,
       });
     }
     host.runOperation("ビューを再描画できませんでした", host.renderCurrentViewer);
@@ -164,8 +243,9 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
     closeDelimiterDialog?.();
     closeDelimiterDialog = openViewerDelimiterDialog({
       value: delimiter,
-      onApply: (value) => {
-        applyDelimiter(value);
+      collapseDelimiters,
+      onApply: (value, collapse) => {
+        applyDelimiter(value, collapse);
       },
     });
   }
@@ -176,32 +256,34 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
   const chartActionButton = createViewerChartMenuItem(() => {
     host.runOperation("グラフ設定を開けませんでした", () => chartController.openDialog());
   });
-  const autoWidthButton = document.createElement("button");
-  autoWidthButton.type = "button";
-  autoWidthButton.dataset.viewerAction = "auto-width";
-  autoWidthButton.textContent = "幅を自動調整";
-  autoWidthButton.addEventListener("click", () => {
+  const fitWidthLabel = document.createElement("label");
+  fitWidthLabel.dataset.viewerAction = "fit-width";
+  const fitWidthCheckbox = document.createElement("input");
+  fitWidthCheckbox.type = "checkbox";
+  fitWidthCheckbox.checked = fitWidth;
+  fitWidthLabel.append(fitWidthCheckbox, "横幅一致");
+  fitWidthCheckbox.addEventListener("change", () => {
     host.runOperation("CSV列幅を調整できませんでした", () => {
-      const table = host.content.querySelector<HTMLTableElement>(".viewer-grid");
-      const cells = table?.rows[0]?.cells;
-      const canvas = document.createElement("canvas").getContext("2d");
-      if (!table || !cells || !canvas) return;
-      const style = getComputedStyle(table);
-      canvas.font = `${style.fontSize} ${style.fontFamily}`;
-      const natural = Array<number>(table.querySelectorAll("col").length - 1).fill(32);
-      for (const row of rows.slice(0, MAX_TABLE_ROWS)) {
-        row.slice(0, natural.length).forEach((value, index) => {
-          if (natural[index] >= 520) return;
-          for (const line of value.split(/\r\n|\r|\n/)) {
-            natural[index] = Math.min(520, Math.max(natural[index], Math.ceil(canvas.measureText(line).width) + 20));
-          }
-        });
+      fitWidth = fitWidthCheckbox.checked;
+      if (fitWidth) {
+        lastViewportWidth = 0;
+        applyFitWidth(true);
+        return;
       }
-      columnWidths = fitCsvColumnWidths(natural, host.content.clientWidth);
+      columnWidths = [];
+      resetFitMeasurements();
       return host.renderCurrentViewer();
     });
   }, { signal: host.domSignal });
-  host.actionButtons.replaceChildren(delimiterActionButton, autoWidthButton, chartActionButton);
+  host.actionButtons.replaceChildren(delimiterActionButton, fitWidthLabel, chartActionButton);
+
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver === "function") {
+    resizeObserver = new ResizeObserver(() => {
+      if (fitWidth && host.getCurrentState().format === "csv") applyFitWidth();
+    });
+    resizeObserver.observe(host.content);
+  }
 
   host.chartCloseButton?.addEventListener("click", () => {
     host.runOperation("グラフを閉じられませんでした", () => chartController.close());
@@ -238,7 +320,12 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
       cellEditor.reportValidity();
       return;
     }
-    const { start, end } = csvCellBoundsForColumn(raw, Number(cell.dataset.sourceColumn), delimiter);
+    const { start, end } = csvCellBoundsForColumn(
+      raw,
+      Number(cell.dataset.sourceColumn),
+      delimiter,
+      collapseDelimiters,
+    );
     host.postToParent({
       type: INLINE_PREVIEW_MESSAGES.CSV_EDIT_MESSAGE,
       token: editToken,
@@ -257,6 +344,7 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
     refreshLayout: () => {
       const state = host.getCurrentState();
       if (state.format === "csv") {
+        if (fitWidth) applyFitWidth();
         scrollRows([...host.content.querySelectorAll<HTMLTableRowElement>(".viewer-grid tbody > tr")], state.selection);
       }
       chartController.refresh();
@@ -266,6 +354,7 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
       closeDelimiterDialog = null;
       chartController.clear();
       rows = [];
+      resetFitMeasurements();
       selectCell(null);
       cellEditor.hidden = true;
       cellEditor.setCustomValidity("");
@@ -282,9 +371,12 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
         && state.archivePath === current.archivePath
         && state.archiveEntry === current.archiveEntry;
       try {
+        resetFitMeasurements();
         const rendered = renderCsvTable({
           text,
           delimiter,
+          collapseDelimiters,
+          fitWidth,
           selection: state.selection,
           columnWidths: state.format === current.format && sameSource ? columnWidths : [],
           onColumnResize: (event, table, columns, columnIndex) => host.runOperation(
@@ -297,6 +389,7 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
         const line = sameSource ? selectedCell?.parentElement?.dataset.sourceLine : undefined;
         const column = selectedCell?.dataset.sourceColumn;
         host.content.replaceChildren(rendered.table);
+        if (fitWidth) applyFitWidth(true);
         const selectedRow = line === undefined ? undefined : rendered.rows.find((row) => row.dataset.sourceLine === line);
         selectCell(selectedRow?.cells[Number(column) + 1] ?? null);
         host.sessions.commit(session);
@@ -317,16 +410,22 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
     },
     onPublished(state: ViewerRenderState, formatOrSourceChanged: boolean, nextEditToken?: number) {
       if (nextEditToken !== undefined) editToken = nextEditToken;
-      if (formatOrSourceChanged) columnWidths = [];
+      if (formatOrSourceChanged) {
+        columnWidths = [];
+        resetFitMeasurements();
+      }
       cellEditor.hidden = state.format !== "csv" || !!state.externalOutputPath;
       if (cellEditor.hidden) selectCell(null);
     },
     onMessage(data: HostToViewerMessage): boolean {
       if (data.type === INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE) {
-        if (delimiter === data.delimiter) return true;
+        const nextCollapse = data.collapseDelimiters ?? collapseDelimiters;
+        if (delimiter === data.delimiter && collapseDelimiters === nextCollapse) return true;
         selectCell(null);
         columnWidths = [];
+        resetFitMeasurements();
         delimiter = data.delimiter;
+        collapseDelimiters = nextCollapse;
         if (!viewerFormatSpec(host.getCurrentState().format).supportsDelimiter) return true;
         host.runOperation("ビューを再描画できませんでした", host.renderCurrentViewer);
         return true;
@@ -353,6 +452,8 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
     refreshChart: () => chartController.refresh(),
     dispose() {
       try {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
         closeDelimiterDialog?.();
         closeDelimiterDialog = null;
         chartController.clear();

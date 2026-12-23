@@ -29,6 +29,7 @@ export interface ViewerChromeDeps {
   fontButton: HTMLElement;
   fontSizeButton: HTMLElement;
   fullscreenButton: HTMLButtonElement;
+  expandButton?: HTMLButtonElement | null;
   themeButton: HTMLElement;
   previewCloseButton: HTMLButtonElement;
   previewRefreshButton: HTMLButtonElement;
@@ -91,7 +92,7 @@ export function createViewerChrome(deps: ViewerChromeDeps) {
     if (size !== null) applyFontSize(size);
   }
 
-  function setFullscreenButton(fullscreen: boolean) {
+  function setFullscreenButton(fullscreen: boolean, canExpand = false) {
     deps.fullscreenButton.textContent = fullscreen ? "" : "⛶";
     if (fullscreen) {
       const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -111,6 +112,7 @@ export function createViewerChrome(deps: ViewerChromeDeps) {
     deps.fullscreenButton.title = label;
     deps.fullscreenButton.setAttribute("aria-label", label);
     deps.fullscreenButton.setAttribute("aria-pressed", String(fullscreen));
+    if (deps.expandButton) deps.expandButton.hidden = !(fullscreen && canExpand);
   }
 
   function applyTheme(theme = localStorage.getItem(THEME_STORAGE_KEY)) {
@@ -158,7 +160,7 @@ export function createViewerChrome(deps: ViewerChromeDeps) {
         deps.postToParent({ type: INLINE_PREVIEW_MESSAGES.BLUR_MESSAGE });
       }, { signal: domSignal });
     }
-    setFullscreenButton(false);
+    setFullscreenButton(false, false);
     deps.fontButton.addEventListener("click", () => deps.runViewerOperation("フォントを変更できませんでした", promptFont), {
       signal: domSignal,
     });
@@ -169,6 +171,11 @@ export function createViewerChrome(deps: ViewerChromeDeps) {
     deps.fullscreenButton.addEventListener("click", () => {
       deps.runViewerOperation("全画面表示を変更できませんでした", () => {
         if (isInlineViewer) deps.postToParent({ type: INLINE_PREVIEW_MESSAGES.FULLSCREEN_CHANGE_MESSAGE });
+      });
+    }, { signal: domSignal });
+    deps.expandButton?.addEventListener("click", () => {
+      deps.runViewerOperation("プレビューをさらに拡大できませんでした", () => {
+        if (isInlineViewer) deps.postToParent({ type: INLINE_PREVIEW_MESSAGES.EXPAND_PREVIEW_MESSAGE });
       });
     }, { signal: domSignal });
     deps.previewCloseButton.addEventListener("click", () => {

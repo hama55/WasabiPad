@@ -16,6 +16,13 @@
   --hover: #ffffff1a;
   --border: #00000066;
   --border-strong: #454545;
+  --menu-icon-create: #8ab896;
+  --menu-icon-edit: #7fb2d9;
+  --menu-icon-danger: #cf8a8a;
+  --menu-icon-open: #cfb57a;
+  --menu-icon-format: #7cbab4;
+  --menu-icon-action: #a99ad1;
+  --menu-icon-neutral: #9aa0a6;
 }
 
 /* VSCode Light+ 系パレット */
@@ -30,4 +37,11 @@
   --hover: #00000014;
   --border: #00000033;
   --border-strong: #c9c9c9;
+  --menu-icon-create: #3d6e4a;
+  --menu-icon-edit: #35648a;
+  --menu-icon-danger: #9c4444;
+  --menu-icon-open: #7e6224;
+  --menu-icon-format: #2e6e69;
+  --menu-icon-action: #5d4d8a;
+  --menu-icon-neutral: #61666c;
 }

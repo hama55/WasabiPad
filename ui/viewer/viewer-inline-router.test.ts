@@ -150,4 +150,17 @@ describe("Feature: viewer-inline-router", () => {
     expect(deps.onMarkdownMessage).toHaveBeenCalled();
     expect(deps.onCsvMessage).toHaveBeenCalled();
   });
+
+  // Feature: さらに拡大ボタン表示可否の中継
+  // Scenario: FULLSCREEN_STATE_MESSAGE の canExpand を setFullscreenButton へ中継する
+  // Given: ViewerInlineMessageRouter
+  // When: canExpand=true と未指定の FULLSCREEN_STATE_MESSAGE を渡す
+  // Then: setFullscreenButton が (true, true) と (true, false) で呼ばれる
+  it("Scenario: FULLSCREEN_STATE_MESSAGEのcanExpandをsetFullscreenButtonへ中継する", () => {
+    const { deps, router } = makeDeps();
+    router({ type: INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE, fullscreen: true, canExpand: true });
+    router({ type: INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE, fullscreen: true });
+    expect(deps.setFullscreenButton).toHaveBeenNthCalledWith(1, true, true);
+    expect(deps.setFullscreenButton).toHaveBeenNthCalledWith(2, true, false);
+  });
 });

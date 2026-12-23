@@ -201,10 +201,16 @@ export function createWorkspaceWiring(deps: WorkspaceWiringDeps): WorkspaceWirin
         onSortChange: (sort) => deps.getTabs()?.syncFileTreeSort(sort),
       },
       favbar: {
-        onOpen: (path, newTab) =>
-          deps.runBackground("お気に入りを開けませんでした", () => openPathInTabs(deps.getTabs(), path, newTab)),
+        onOpen: (path, newTab, favoriteLabel) =>
+          deps.runBackground("お気に入りを開けませんでした", () => (
+            newTab
+              ? deps.getTabs().openInNewTab(path, undefined, favoriteLabel)
+              : openPathInTabs(deps.getTabs(), path, false)
+          )),
         onOpenInNewWindow: (path) => deps.launchNewWindow({ path }),
         onAddGroupToTabs: (items) => deps.getTabs().addLinks(items),
+        onFavoriteRenamed: (path, oldName, newName) => deps.getTabs()?.renameFavoriteTabs(path, oldName, newName),
+        onFavoritesRemoved: (items) => deps.getTabs()?.clearFavoriteTabs(items),
         revealInExplorer,
         currentFile: () => deps.getDoc().current.draftSavePath !== undefined ? null : host.addressbar.path || null,
         onError: (error) => showError("お気に入りを移動できませんでした", error),

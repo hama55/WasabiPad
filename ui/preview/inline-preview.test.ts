@@ -1622,3 +1622,93 @@ it("Scenario: 数式右クリック通知をiframe座標補正して親へ渡す
   void preview;
   host.remove();
 });
+
+// Feature: インラインプレビューの連続区切り文字同期
+// Scenario: DELIMITER_CHANGE_MESSAGE の collapseDelimiters を親へ渡し、再送時にも維持する
+// Given: ready 済みの InlinePreview
+// When: iframe から DELIMITER_CHANGE_MESSAGE を受け取り setDelimiter で更新する
+// Then: onDelimiterChange("\\t", true) が呼ばれ、以降の DELIMITER_MESSAGE でも collapseDelimiters: true が送信される
+it("Scenario: DELIMITER_CHANGE_MESSAGEのcollapseDelimitersを中継し再送時も維持する", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const onDelimiterChange = vi.fn();
+  const preview = new InlinePreview(host, { onDelimiterChange });
+  const frame = host.querySelector("iframe")!;
+  const postMessage = vi.spyOn(frame.contentWindow!, "postMessage");
+  await preview.open("csv", "a\t\tb", null);
+  window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data: { type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE },
+  }));
+
+  window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data: {
+      type: INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE,
+      delimiter: "\\t",
+      collapseDelimiters: true,
+    },
+  }));
+  expect(onDelimiterChange).toHaveBeenCalledWith("\\t", true);
+
+  postMessage.mockClear();
+  preview.setDelimiter("\\t", true);
+  expect(postMessage).toHaveBeenCalledWith({
+    type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+    delimiter: "\\t",
+    collapseDelimiters: true,
+  }, window.location.origin);
+
+  postMessage.mockClear();
+  preview.setDelimiter(",");
+  expect(postMessage).toHaveBeenCalledWith({
+    type: INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE,
+    delimiter: ",",
+    collapseDelimiters: true,
+  }, window.location.origin);
+  host.remove();
+});
+
+// Feature: プレビュー全画面時のさらに拡大メッセージ送受信
+// Scenario: FULLSCREEN_STATE_MESSAGE の canExpand と EXPAND_PREVIEW_MESSAGE を送受信する
+// Given: ready 済みの InlinePreview と onExpandPreview ポート
+// When: setFullscreen(true, true) / setFullscreen(true, false) と iframe からの EXPAND_PREVIEW_MESSAGE を処理する
+// Then: canExpand=true 送信・変化再送(省略)・onExpandPreview 呼出が期待どおり動作する
+it("Scenario: canExpand付き全画面状態とさらに拡大通知を送受信する", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const onExpandPreview = vi.fn();
+  const preview = new InlinePreview(host, { onExpandPreview });
+  const frame = host.querySelector("iframe")!;
+  const postMessage = vi.spyOn(frame.contentWindow!, "postMessage");
+  window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data: { type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE },
+  }));
+
+  postMessage.mockClear();
+  preview.setFullscreen(true, true);
+  expect(postMessage).toHaveBeenCalledWith({
+    type: INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE,
+    fullscreen: true,
+    canExpand: true,
+  }, window.location.origin);
+
+  postMessage.mockClear();
+  preview.setFullscreen(true, false);
+  expect(postMessage).toHaveBeenCalledWith({
+    type: INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE,
+    fullscreen: true,
+  }, window.location.origin);
+
+  window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data: { type: INLINE_PREVIEW_MESSAGES.EXPAND_PREVIEW_MESSAGE },
+  }));
+  expect(onExpandPreview).toHaveBeenCalledOnce();
+  host.remove();
+});

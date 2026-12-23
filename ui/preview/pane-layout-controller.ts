@@ -32,13 +32,14 @@ export interface PaneLayoutHost {
   readonly previewOpenButtons: readonly HTMLButtonElement[];
   getSidebarAvailable: () => boolean;
   getSidebarCollapsed: () => boolean;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   getPreviewLayoutState: () => PreviewLayoutState;
   getTreeAutoFitWidth: () => boolean;
   getDefaultSidebarWidthSetting: () => unknown;
   requestLayoutRefresh: () => void;
   fitSidebarWidth: () => void;
   setInlinePreviewVisibility: (shown: boolean, resetWhenHidden: boolean) => void;
-  setInlinePreviewFullscreen: (fullscreen: boolean) => void;
+  setInlinePreviewFullscreen: (fullscreen: boolean, canExpand?: boolean) => void;
   focusInlinePreviewCloseButton: () => void;
 }
 
@@ -51,11 +52,15 @@ export interface PaneLayoutController {
   paneVisibilityAt: (mainWidth: number) => ReturnType<typeof resolvePaneVisibility>;
   applyPaneVisibility: (mainWidth: number) => void;
   refreshVisibility: () => void;
+  toggleSidebarCollapsed: () => void;
+  expandPreviewFromFullscreen: () => void;
+  restoreSidebarAfterFullscreen: () => void;
 }
 
 /** メインウィンドウのサイドバー・エディタ・プレビューの3ペイン可視性と寸法計算を統括する。 */
 export function createPaneLayoutController(host: PaneLayoutHost): PaneLayoutController {
   let manualSidebarWidth = SIDEBAR_DEFAULT_WIDTH;
+  let sidebarCollapsedByPreviewExpand = false;
 
   const measuredMainWidth = (): number => {
     const width = host.mainEl.getBoundingClientRect().width;
@@ -176,7 +181,7 @@ export function createPaneLayoutController(host: PaneLayoutHost): PaneLayoutCont
     host.mainEl.style.setProperty("--preview-height", host.previewEl.style.height);
     host.previewSplitterEl.setAttribute("aria-orientation", ps.placement === "right" ? "vertical" : "horizontal");
     host.previewSplitterEl.setAttribute("aria-label", ps.placement === "right" ? "プレビュー幅" : "プレビュー高さ");
-    host.setInlinePreviewFullscreen(fullscreen);
+    host.setInlinePreviewFullscreen(fullscreen, fullscreen && sidebarShown);
     const mainRect = host.mainEl.getBoundingClientRect();
     const editorRect = host.editorHost.getBoundingClientRect();
     host.mainEl.style.setProperty("--preview-editor-top", `${editorRect.top - mainRect.top}px`);
@@ -205,6 +210,30 @@ export function createPaneLayoutController(host: PaneLayoutHost): PaneLayoutCont
     applyPaneVisibility(width);
   };
 
+  const toggleSidebarCollapsed = () => {
+    const currentlyShown = paneVisibilityAt(measuredMainWidth()).sidebarShown;
+    if (currentlyShown || host.getSidebarCollapsed()) {
+      sidebarCollapsedByPreviewExpand = false;
+      host.setSidebarCollapsed(!host.getSidebarCollapsed());
+    }
+    refreshVisibility();
+  };
+
+  const expandPreviewFromFullscreen = () => {
+    const layout = paneVisibilityAt(measuredMainWidth());
+    if (!layout.fullscreen || !layout.sidebarShown) return;
+    sidebarCollapsedByPreviewExpand = true;
+    host.setSidebarCollapsed(true);
+    refreshVisibility();
+  };
+
+  const restoreSidebarAfterFullscreen = () => {
+    if (!sidebarCollapsedByPreviewExpand) return;
+    sidebarCollapsedByPreviewExpand = false;
+    host.setSidebarCollapsed(false);
+    refreshVisibility();
+  };
+
   return {
     measuredMainWidth,
     setSidebarWidth,
@@ -214,5 +243,8 @@ export function createPaneLayoutController(host: PaneLayoutHost): PaneLayoutCont
     paneVisibilityAt,
     applyPaneVisibility,
     refreshVisibility,
+    toggleSidebarCollapsed,
+    expandPreviewFromFullscreen,
+    restoreSidebarAfterFullscreen,
   };
 }

@@ -258,4 +258,44 @@ describe("Feature: FindBar", () => {
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(onVisibilityChange.mock.calls).toEqual([[true], [false]]);
   });
+
+  // Feature: エディタ検索バーのフォーカス復帰
+  // Scenario: 検索バー表示中の focusFindInput は検索語とステータスを保ち検索欄を全選択する
+  // Given: 検索バーが開いており検索語 "alpha" とステータス "3 件" が表示されている
+  // When: 置換欄へフォーカス後に focusFindInput() を呼ぶ
+  // Then: .ve-find-in へフォーカスして全選択され、検索語とステータスが維持され onInitialQuery は呼ばれない
+  it("Scenario: focusFindInputは検索語とステータスを保ったまま検索欄へフォーカスし全選択する", () => {
+    const onInitialQuery = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    try {
+      const bar = new FindBar(
+        host,
+        async () => true,
+        async () => 0,
+        async () => 0,
+        async () => false,
+        () => {},
+        async () => {},
+        onInitialQuery,
+      );
+      bar.open("alpha");
+      bar.setProgress("3 件");
+      onInitialQuery.mockClear();
+
+      const findIn = host.querySelector<HTMLInputElement>(".ve-find-in")!;
+      const repIn = host.querySelector<HTMLInputElement>(".ve-rep-in")!;
+      repIn.focus();
+      bar.focusFindInput();
+
+      expect(document.activeElement).toBe(findIn);
+      expect(findIn.value).toBe("alpha");
+      expect(findIn.selectionStart).toBe(0);
+      expect(findIn.selectionEnd).toBe(5);
+      expect(host.querySelector(".ve-find-status")?.textContent).toBe("3 件");
+      expect(onInitialQuery).not.toHaveBeenCalled();
+    } finally {
+      host.remove();
+    }
+  });
 });

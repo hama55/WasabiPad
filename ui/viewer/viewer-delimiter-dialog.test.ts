@@ -41,7 +41,7 @@ describe("Feature: CSV区切り文字ダイアログ", () => {
     document.querySelector<HTMLInputElement>('input[type="checkbox"]:checked')!.click();
     document.querySelector<HTMLButtonElement>("button.primary")!.click();
     // Then: 区切り文字が空になる
-    expect(onApply).toHaveBeenCalledWith("");
+    expect(onApply).toHaveBeenCalledWith("", false);
   });
 
   // Feature: CSV区切り文字ダイアログのキャンセル
@@ -71,5 +71,30 @@ describe("Feature: CSV区切り文字ダイアログ", () => {
     expect(onApply).not.toHaveBeenCalled();
     expect(document.querySelector(".viewer-dialog-error")?.textContent)
       .toBe("区切り文字を入力してください");
+  });
+
+  // Feature: 連続区切り文字の統合オプション
+  // Scenario: 初期値OFFで表示し、ONで適用すると第2引数にtrueを渡す
+  // Given: collapseDelimiters 未指定（OFF）または true（ON）でダイアログを開く
+  // When: チェック状態を確認・切り替えて適用する
+  // Then: ラベル付きチェックボックスが動作し onApply(value, collapseDelimiters) へ反映される
+  it("Scenario: 連続する区切り文字を1つとみなすオプションを切り替えて適用できる", () => {
+    const onApply = vi.fn();
+    openViewerDelimiterDialog({ value: "\\t", onApply });
+    const collapse = document.querySelector<HTMLInputElement>(".viewer-delimiter-collapse input[type='checkbox']")!;
+    expect(collapse).not.toBeNull();
+    expect(collapse.checked).toBe(false);
+    expect(collapse.parentElement?.textContent).toBe("連続する区切り文字を1つとみなす");
+
+    collapse.click();
+    document.querySelector<HTMLButtonElement>("button.primary")!.click();
+    expect(onApply).toHaveBeenCalledWith("\\t", true);
+
+    onApply.mockClear();
+    openViewerDelimiterDialog({ value: "\\t", collapseDelimiters: true, onApply });
+    const collapse2 = document.querySelector<HTMLInputElement>(".viewer-delimiter-collapse input[type='checkbox']")!;
+    expect(collapse2.checked).toBe(true);
+    document.querySelector<HTMLButtonElement>("button.primary")!.click();
+    expect(onApply).toHaveBeenCalledWith("\\t", true);
   });
 });

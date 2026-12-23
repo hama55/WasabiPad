@@ -39,10 +39,11 @@ describe("Feature: CSVプレビューのセル操作", () => {
     // Given: 320pxのプレビューに長いセルがある
     const content = document.querySelector<HTMLElement>("#viewer-content")!;
     Object.defineProperty(content, "clientWidth", { value: 320, configurable: true });
-    const button = document.querySelector<HTMLButtonElement>('[data-viewer-action="auto-width"]')!;
-    // When: 幅を自動調整する
-    expect(button.hidden).toBe(false);
-    button.click();
+    const fitLabel = document.querySelector<HTMLLabelElement>('label[data-viewer-action="fit-width"]')!;
+    const checkbox = fitLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    // When: 横幅一致をオンにする
+    expect(fitLabel.hidden).toBe(false);
+    checkbox.click();
     // Then: 全列が収まり、長いセルの元の値は残る
     const table = content.querySelector("table")!;
     expect(table.style.width).toBe("320px");

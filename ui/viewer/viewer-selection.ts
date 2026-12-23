@@ -70,6 +70,7 @@ export function sourcePositionFromPoint(
       column,
       displayOffset,
       row.dataset.delimiter ?? DEFAULT_CSV_DELIMITER,
+      row.dataset.collapseDelimiters === "1",
     );
     return csvSourcePositionAtOffset(raw, line, rawOffset);
   }

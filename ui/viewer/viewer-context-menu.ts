@@ -29,3 +29,12 @@ export function createViewerBrowserMenuItem(onClick: () => void): HTMLButtonElem
   item.addEventListener("click", onClick);
   return item;
 }
+
+export function createViewerCopyLatexMenuItem(onClick: () => void): HTMLButtonElement {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = "viewer-context-item";
+  item.append(createMenuIcon(MENU_ICON.copy), document.createTextNode("LaTeXソースをコピー"));
+  item.addEventListener("click", onClick);
+  return item;
+}

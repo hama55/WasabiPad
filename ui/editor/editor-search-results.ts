@@ -1,4 +1,5 @@
 import type { DocSearchAllBatch, DocSearchAllOutcome, DocSearchHit, FindResult } from "../api";
+import { isFindShortcut } from "../shared/commands";
 import type { SearchHighlightQuery } from "../shared/workspace-search-options";
 import { charToU16 } from "./editor-math";
 import { FloatingSearchResultsPanel, type FloatingPanelVerticalBounds } from "../shared/floating-search-results";
@@ -288,6 +289,7 @@ export class EditorSearchResults {
     if (event.key === "Escape" || event.key === "Tab" || ["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
       return;
     }
+    if (!event.shiftKey && isFindShortcut(event)) return;
     if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "a") {
       event.preventDefault();
       event.stopPropagation();

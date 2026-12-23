@@ -81,11 +81,11 @@ export function syncViewerActionButtons(host: HTMLElement, current: ViewerFormat
   const spec = viewerFormatSpec(current);
   const available = {
     delimiter: spec.supportsDelimiter,
-    "auto-width": current === "csv",
+    "fit-width": current === "csv",
     chart: spec.supportsChart,
   };
-  host.querySelectorAll<HTMLButtonElement>("[data-viewer-action]").forEach((button) => {
-    button.hidden = !available[button.dataset.viewerAction as keyof typeof available];
+  host.querySelectorAll<HTMLElement>("[data-viewer-action]").forEach((element) => {
+    element.hidden = !available[element.dataset.viewerAction as keyof typeof available];
   });
   host.hidden = !Object.values(available).some(Boolean);
 }

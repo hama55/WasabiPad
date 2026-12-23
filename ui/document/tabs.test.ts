@@ -3264,4 +3264,138 @@ describe("Feature: TabManager", () => {
     await manager.close("a");
     expect(privacyChanges).toEqual([false]);
   });
+
+  // Feature: お気に入りタブ名の適用・追従・解除・復元
+  // Scenario: お気に入りから開いたタブに登録名を適用し、グループ一括追加や復元でも維持する
+  // Given: 初期化した TabManager
+  // When: openInNewTab と addLinks で favoriteLabel 付きタブを開き、新 TabManager で init 復元する
+  // Then: favoriteLabel が表示・保存・復元され、既存の通常タブは addLinks で上書きされない
+  it("Scenario: お気に入りタブ名を適用・保存・復元し既存通常タブを上書きしない", async () => {
+    const { doc, host } = fixture();
+    const changes: StoredTabs[] = [];
+    const manager = new TabManager(host, doc, { onChange: (s) => changes.push(s) }, registeredCommandPorts);
+    await manager.init({ tabs: [{ id: "plain", path: "C:\\work\\plain.txt", kind: "file", label: "plain.txt" }], activeId: "plain" }, null);
+
+    await manager.openInNewTab("C:\\work\\a.txt", undefined, "仕事メモ");
+    await manager.openInNewTab("C:\\work\\a.txt", undefined, "仕事メモ");
+    manager.addLinks([
+      { path: "C:\\work\\plain.txt", kind: "file", favoriteLabel: "上書きされない" },
+      { path: "C:\\work\\docs", kind: "folder", favoriteLabel: "資料" },
+    ]);
+
+    expect([...host.querySelectorAll<HTMLElement>(".doc-tab-label")].map((el) => el.textContent))
+      .toEqual(["plain.txt", "仕事メモ", "仕事メモ (2)", "資料"]);
+    expect(manager.state.tabs.find((t) => t.path === "C:\\work\\plain.txt")?.favoriteLabel).toBeUndefined();
+    expect(changes.at(-1)?.tabs.find((t) => t.path === "C:\\work\\docs")?.favoriteLabel).toBe("資料");
+
+    const restoredFixture = fixture();
+    const restored = new TabManager(restoredFixture.host, restoredFixture.doc, { onChange: () => {} }, registeredCommandPorts);
+    await restored.init(changes.at(-1)!, null);
+    expect(restored.state.tabs.find((t) => t.path === "C:\\work\\a.txt")?.favoriteLabel).toBe("仕事メモ");
+    expect([...restoredFixture.host.querySelectorAll<HTMLElement>(".doc-tab-label")].map((el) => el.textContent))
+      .toEqual(["plain.txt", "仕事メモ", "仕事メモ (2)", "資料"]);
+  });
+
+  // Feature: お気に入りタブ名の追従と解除
+  // Scenario: 表示名変更・削除はパスと表示名が両方一致するタブだけに反映する
+  // Given: 同一パスの(1)favoriteLabel:"a.txt", (2)通常タブ, (3)favoriteLabel:"別名" と別パスの(4)favoriteLabel:"a.txt"
+  // When: renameFavoriteTabs と clearFavoriteTabs を呼ぶ
+  // Then: パスと表示名が一致するタブだけ更新・解除され、通常タブや別名・別パスタブは不変
+  it("Scenario: お気に入りの表示名変更と削除をパス＋表示名一致のタブのみへ反映する", async () => {
+    const { doc, host } = fixture();
+    const onChange = vi.fn();
+    const manager = new TabManager(host, doc, { onChange }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "t1", path: "C:\\work\\a.txt", kind: "file", label: "a.txt", favoriteLabel: "a.txt" },
+        { id: "t2", path: "C:\\work\\a.txt", kind: "file", label: "a.txt" },
+        { id: "t3", path: "C:\\work\\a.txt", kind: "file", label: "a.txt", favoriteLabel: "別名" },
+        { id: "t4", path: "C:\\other\\a.txt", kind: "file", label: "a.txt", favoriteLabel: "a.txt" },
+      ],
+      activeId: "t1",
+    }, null);
+    onChange.mockClear();
+
+    manager.renameFavoriteTabs("c:/WORK/a.txt", "a.txt", "議事録");
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(manager.state.tabs.map((t) => t.favoriteLabel)).toEqual(["議事録", undefined, "別名", "a.txt"]);
+
+    onChange.mockClear();
+    manager.renameFavoriteTabs("c:/WORK/a.txt", "存在しない", "新名");
+    expect(onChange).not.toHaveBeenCalled();
+
+    manager.clearFavoriteTabs([{ path: "c:/WORK/a.txt", name: "議事録" }]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(manager.state.tabs.map((t) => t.favoriteLabel)).toEqual([undefined, undefined, "別名", "a.txt"]);
+  });
+
+  // Feature: お気に入りタブ名の解除条件
+  // Scenario: 別名保存・履歴移動・rebasePaths・読込失敗空白化で通常名へ戻し、フォルダ内ファイル選択は維持する
+  // Given: favoriteLabel を持つファイルタブとフォルダタブ
+  // When: 別名保存(syncActive)、フォルダ内選択(navigateEntry)、履歴移動(goBack)、rebasePaths、読込失敗を実行する
+  // Then: パス変化や空白化では解除され、フォルダのルート不変の選択や履歴移動失敗時は維持される
+  it("Scenario: 別名保存・履歴移動・リネーム・失敗空白化で解除しフォルダ内移動では維持する", async () => {
+    const { doc, host } = fixture();
+    const onChange = vi.fn();
+    const manager = new TabManager(host, doc, { onChange }, registeredCommandPorts);
+    await manager.init({ tabs: [], activeId: null }, null);
+
+    await manager.openInNewTab("C:\\work\\a.txt", undefined, "仕事メモ");
+    doc.current.savePath = "C:\\work\\b.txt";
+    doc.current.displayPath = "C:\\work\\b.txt";
+    manager.syncActive(doc.current);
+    expect(manager.state.tabs.find((t) => t.id === manager.state.activeId)?.favoriteLabel).toBeUndefined();
+    expect(manager.state.tabs.find((t) => t.id === manager.state.activeId)?.label).toBe("b.txt");
+
+    // 履歴移動（別パス遷移で解除・失敗時はロールバック維持）
+    await manager.openInNewTab("C:\\work\\h1.txt", undefined, "履歴1");
+    await manager.navigatePath("C:\\work\\h2.txt");
+    expect(manager.state.tabs.find((t) => t.id === manager.state.activeId)?.favoriteLabel).toBeUndefined();
+
+    // h2 -> h1 の戻りではなく、favoriteLabel付きタブから別パス履歴へ戻るケース
+    await manager.init({
+      tabs: [{ id: "hist", path: "C:\\work\\h1.txt", kind: "file", label: "h1.txt" }],
+      activeId: "hist",
+    }, null);
+    await manager.navigatePath("C:\\work\\h2.txt");
+    // h2 に favoriteLabel を付けて goBack 失敗 → 維持、成功 → 解除
+    await manager.init({
+      tabs: [{ id: "h", path: "C:\\work\\h1.txt", kind: "file", label: "h1.txt", favoriteLabel: "お気に入りH" }],
+      activeId: "h",
+    }, null);
+    await manager.navigatePath("C:\\work\\h2.txt");
+    expect(manager.state.tabs[0].favoriteLabel).toBeUndefined();
+
+    // フォルダタブ内でのファイル選択は維持、rebasePaths で tab.path 変更は解除
+    const folderFx = folderTabViewFixture();
+    await folderFx.manager.init({ tabs: [], activeId: null }, null);
+    await folderFx.manager.openInNewTab("C:\\work\\docs", undefined, "資料");
+    await folderFx.manager.navigateEntry("sub/note.md");
+    expect(folderFx.manager.state.tabs.find((t) => t.id === folderFx.manager.state.activeId)?.favoriteLabel).toBe("資料");
+    folderFx.manager.rebasePaths({
+      oldAbsolute: "C:\\work\\docs\\sub\\note.md",
+      newAbsolute: "C:\\work\\docs\\sub\\renamed.md",
+      oldRelPath: "sub/note.md",
+      newRelPath: "sub/renamed.md",
+    });
+    expect(folderFx.manager.state.tabs.find((t) => t.id === folderFx.manager.state.activeId)?.favoriteLabel).toBe("資料");
+    folderFx.manager.rebasePaths({
+      oldAbsolute: "C:\\work\\docs",
+      newAbsolute: "C:\\work\\docs2",
+      oldRelPath: "",
+      newRelPath: "",
+    });
+    expect(folderFx.manager.state.tabs.find((t) => t.id === folderFx.manager.state.activeId)?.favoriteLabel).toBeUndefined();
+
+    // loadActive 失敗→空白フォールバックで解除
+    const failFx = fixture();
+    vi.mocked(failFx.doc.openPath).mockResolvedValueOnce(false);
+    const failManager = new TabManager(failFx.host, failFx.doc, { onChange: () => {} }, registeredCommandPorts);
+    await failManager.init({
+      tabs: [{ id: "f", path: "C:\\work\\missing.txt", kind: "file", label: "missing.txt", favoriteLabel: "消えた" }],
+      activeId: "f",
+    }, null);
+    expect(failManager.state.tabs[0].kind).toBe("blank");
+    expect(failManager.state.tabs[0].favoriteLabel).toBeUndefined();
+  });
 });

@@ -25,6 +25,7 @@ type ClosestTarget = EventTarget & { closest?: (selector: string) => Element | n
 
 export interface FindCommandActions {
   openEditorSearch: () => void;
+  focusEditorSearch?: () => void;
   focusWorkspaceSearch: () => void;
   openPreviewFind?: () => void;
 }
@@ -61,7 +62,10 @@ export function runFindForTarget(
     actions.openPreviewFind?.();
     return;
   }
-  if (element?.closest?.(".ve-find")) return;
+  if (element?.closest?.(".ve-find") || element?.closest?.(".editor-search-results")) {
+    actions.focusEditorSearch?.();
+    return;
+  }
   if (element?.closest?.(".ve")) actions.openEditorSearch();
 }
 

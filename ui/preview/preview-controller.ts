@@ -142,6 +142,13 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     host.setStatusbarPreviewFormat(null);
   }
 
+  function exitPreviewFullscreen() {
+    if (!previewFullscreen) return;
+    previewFullscreen = false;
+    previewFullscreenTabId = null;
+    host.onFullscreenExit?.();
+  }
+
   function clearPreview(session: Readonly<DocumentSession>) {
     const inlinePreview = host.getInlinePreview();
     const retiredOutputPath = externalPreviewOutputLifecycle.displayedOutputPath();
@@ -153,8 +160,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     inlinePreview.setPendingExternalOutputPath(null);
     inlinePreview.setSourcePath(null, session.archivePath, session.archiveEntry);
     previewDocument = null;
-    previewFullscreen = false;
-    previewFullscreenTabId = null;
+    exitPreviewFullscreen();
     host.setStatusbarPreviewFormat(null);
     pendingPreviewClear = inlinePreview.clear().then(() => {
       if (retiredOutputPath && externalPreviewOutputLifecycle.displayedOutputPath() === retiredOutputPath
@@ -196,8 +202,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       invalidatePreviewRequest(false);
       host.runBackground("プレビューの表示待ちを取り消せませんでした", () => editor.cancelPendingTextViewerOpens());
     }
-    previewFullscreen = false;
-    previewFullscreenTabId = null;
+    exitPreviewFullscreen();
     host.updatePreviewVisibility();
     if (returnFocusToOpenButton) {
       host.focusPreviewOpenButton(previewPlacement);
@@ -576,6 +581,10 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       if (!isStandardPreviewEnabled("git", enabledStandardPreviews)) {
         gitPreviewTarget = null;
       } else if (gitPreviewTarget.documentPath === path) {
+        if (previewFullscreen && previewFullscreenTabId !== activeTabId) {
+          exitPreviewFullscreen();
+          host.updatePreviewVisibility();
+        }
         if (!gitPreviewTarget.collapsed && !isCurrentPreviewDocument(previewDocument, activeTabId, gitPreviewTarget.path)) {
           openPreviewFormat(session, gitPreviewTarget.path, "git");
         }
@@ -616,6 +625,12 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       && externalAdapter
       && externalSelection === "external"
       && externalPreviewInputPath(session)) {
+      if (previewFullscreen && previewFullscreenTabId !== activeTabId) {
+        exitPreviewFullscreen();
+        if (!force && isCurrentPreviewDocument(previewDocument, activeTabId, path)) {
+          host.updatePreviewVisibility();
+        }
+      }
       if (!force && isCurrentPreviewDocument(previewDocument, activeTabId, path)) return;
       openPreviewFormat(
         session,
@@ -637,8 +652,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       activeTabId,
       format !== null,
     )) {
-      previewFullscreen = false;
-      previewFullscreenTabId = null;
+      exitPreviewFullscreen();
     }
     const isAssetPreview = isAssetViewerFormat(format);
     if (format === "sqlite" && !sqlitePreviewSourcePath(session)) {
@@ -752,7 +766,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
         { sqliteMismatch: "keep", keepPreviewRange: true, errorTitle: "ビューを切り替えられませんでした" },
       );
     },
-    onDelimiterChange: (delimiter) => host.getInlinePreview().setDelimiter(delimiter),
+    onDelimiterChange: (delimiter, collapseDelimiters) => host.getInlinePreview().setDelimiter(delimiter, collapseDelimiters),
     canEditCsv: () => !host.getDoc().current.readOnly && previewDocument?.format === "csv"
       && isCurrentPreviewDocument(previewDocument, host.getTabs()?.state.activeId ?? null, documentPathOf(host.getDoc().current)),
     onCsvEdit: async (row, line, start, end, text) => {
@@ -808,11 +822,16 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       );
     },
     onFullscreenChange: () => {
-      previewFullscreen = !previewFullscreen;
-      previewFullscreenTabId = previewFullscreen ? host.getTabs()?.state.activeId ?? null : null;
-      if (previewFullscreen) previewCollapsed = false;
+      if (previewFullscreen) {
+        exitPreviewFullscreen();
+      } else {
+        previewFullscreen = true;
+        previewFullscreenTabId = host.getTabs()?.state.activeId ?? null;
+        previewCollapsed = false;
+      }
       host.updatePreviewVisibility();
     },
+    onExpandPreview: () => host.onExpandPreview?.(),
     onMathContextMenu: (latex, clientX, clientY) => {
       const mathCommandServices = {
         ...host.registeredCommandPorts,

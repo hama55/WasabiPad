@@ -55,7 +55,7 @@ export interface InlinePreviewPorts {
   onAvailabilityChange?: (available: boolean, label: string) => void;
   onFormatChange?: (format: ViewerFormat) => void;
   onHtmlModeChange?: (dynamic: boolean) => void;
-  onDelimiterChange?: (delimiter: string) => void;
+  onDelimiterChange?: (delimiter: string, collapseDelimiters?: boolean) => void;
   canEditCsv?: () => boolean;
   onCsvEdit?: (row: string, line: number, start: number, end: number, text: string) => Promise<void>;
   onCsvSave?: () => void | Promise<void>;
@@ -64,6 +64,7 @@ export interface InlinePreviewPorts {
   onMarkdownSave?: (saveAs: boolean) => void | Promise<void>;
   onFontFamilyChange?: (family: string) => void;
   onFullscreenChange?: () => void | Promise<void>;
+  onExpandPreview?: () => void | Promise<void>;
   onClose?: (returnFocus: boolean) => void | Promise<void>;
   onRefresh?: () => void | Promise<void>;
   onRevealExternalOutput?: () => void | Promise<void>;
@@ -105,6 +106,7 @@ export class InlinePreview {
   private externalSourceKind: ExternalPreviewHeaderSourceKind | null = null;
   private externalSaving = false;
   private delimiter = DEFAULT_CSV_DELIMITER;
+  private collapseDelimiters = false;
   private pendingCsvEdit: Promise<void> | null = null;
   private editedCsvPayload: ViewerPayload | null = null;
   private csvEditToken = 0;
@@ -121,6 +123,7 @@ export class InlinePreview {
   private previewCacheDirectory: string | null | undefined = undefined;
   private readonly ackTimeoutMs: number;
   private fullscreen = false;
+  private canExpand = false;
   private visible = true;
   private pendingMarkdownFragment: string | null = null;
   private pendingDiffTargetPath: string | null = null;
@@ -241,7 +244,7 @@ export class InlinePreview {
           this.notifyPort(() => this.ports.onFormatChange?.(message.format));
           return;
         case INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE:
-          this.notifyPort(() => this.ports.onDelimiterChange?.(message.delimiter));
+          this.notifyPort(() => this.ports.onDelimiterChange?.(message.delimiter, message.collapseDelimiters ?? false));
           return;
         case INLINE_PREVIEW_MESSAGES.CSV_EDIT_MESSAGE: {
           const payload = this.payload;
@@ -286,6 +289,9 @@ export class InlinePreview {
           return;
         case FULLSCREEN_CHANGE_MESSAGE:
           this.notifyPort(() => this.ports.onFullscreenChange?.());
+          return;
+        case INLINE_PREVIEW_MESSAGES.EXPAND_PREVIEW_MESSAGE:
+          this.notifyPort(() => this.ports.onExpandPreview?.());
           return;
         case INLINE_PREVIEW_MESSAGES.CLOSE_MESSAGE:
           this.notifyPort(() => this.ports.onClose?.(message.return_focus));
@@ -443,8 +449,9 @@ export class InlinePreview {
       || this.pendingExternalOpen?.payload.external_output_path === path;
   }
 
-  setDelimiter(delimiter: string) {
+  setDelimiter(delimiter: string, collapseDelimiters = this.collapseDelimiters) {
     this.delimiter = delimiter;
+    this.collapseDelimiters = collapseDelimiters;
     this.send();
   }
 
@@ -506,9 +513,11 @@ export class InlinePreview {
     this.sendSettingsPatch({ previewCacheDirectory: this.previewCacheDirectory });
   }
 
-  setFullscreen(fullscreen: boolean) {
-    if (this.fullscreen === fullscreen) return;
+  setFullscreen(fullscreen: boolean, canExpand = false) {
+    const nextCanExpand = fullscreen && canExpand;
+    if (this.fullscreen === fullscreen && this.canExpand === nextCanExpand) return;
     this.fullscreen = fullscreen;
+    this.canExpand = nextCanExpand;
     this.sendFullscreenState();
   }
 
@@ -783,6 +792,7 @@ export class InlinePreview {
     target.postMessage({
       type: DELIMITER_MESSAGE,
       delimiter: this.delimiter,
+      collapseDelimiters: this.collapseDelimiters,
     }, window.location.origin);
     const editablePayload = payload.format === "csv" && !payload.external_output_path;
     if (editablePayload && this.csvTokenPayload !== payload) {
@@ -993,6 +1003,7 @@ export class InlinePreview {
     this.postToViewer({
       type: FULLSCREEN_STATE_MESSAGE,
       fullscreen: this.fullscreen,
+      ...(this.canExpand ? { canExpand: true } : {}),
     });
   }
 

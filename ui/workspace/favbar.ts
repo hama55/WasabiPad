@@ -4,6 +4,7 @@ import { promptFields } from "../shared/prompt";
 import { DRAG_THRESHOLD, isMiddleClick } from "../shared/interaction-constants";
 import { favoriteIconClass, MENU_ICON } from "../shared/menu-icons";
 import { MENU_LABELS } from "../shared/menu-labels";
+import { comparablePath } from "../shared/path";
 import { runAsyncBoundary } from "../shared/async-boundary";
 
 type NodePath = number[];
@@ -32,12 +33,20 @@ export const bookmarkStore: BookmarkStore = {
 };
 
 export interface FavBarPorts {
-  onOpen: (path: string, newTab: boolean) => void | Promise<unknown>;
+  onOpen: (path: string, newTab: boolean, favoriteLabel?: string) => void | Promise<unknown>;
   onOpenInNewWindow: (path: string) => void | Promise<unknown>;
-  onAddGroupToTabs: (items: { path: string; kind: "file" | "folder" }[]) => void;
+  onAddGroupToTabs: (items: { path: string; kind: "file" | "folder"; favoriteLabel?: string }[]) => void;
+  onFavoriteRenamed?: (path: string, oldName: string, newName: string) => void;
+  onFavoritesRemoved?: (items: { path: string; name: string }[]) => void;
   revealInExplorer: (path: string, isDir: boolean) => void | Promise<unknown>;
   currentFile: () => string | null;
   onError: (error: unknown) => Promise<void>;
+}
+
+function collectFavoriteEntries(node: BmNode): { path: string; name: string }[] {
+  return node.kind === "group"
+    ? node.children.flatMap(collectFavoriteEntries)
+    : [{ path: node.path, name: node.name }];
 }
 
 export class FavBar {
@@ -53,9 +62,11 @@ export class FavBar {
   } | null = null;
   private justDragged = false;
   private menuRoot = document.getElementById("dropdown");
-  private onOpen: (path: string, newTab: boolean) => void | Promise<unknown>;
+  private onOpen: FavBarPorts["onOpen"];
   private onOpenInNewWindow: FavBarPorts["onOpenInNewWindow"];
   private onAddGroupToTabs: FavBarPorts["onAddGroupToTabs"];
+  private onFavoriteRenamed?: FavBarPorts["onFavoriteRenamed"];
+  private onFavoritesRemoved?: FavBarPorts["onFavoritesRemoved"];
   private revealInExplorer: FavBarPorts["revealInExplorer"];
   private currentFile: () => string | null;
   private onError: (error: unknown) => Promise<void>;
@@ -68,6 +79,8 @@ export class FavBar {
     this.onOpen = ports.onOpen;
     this.onOpenInNewWindow = ports.onOpenInNewWindow;
     this.onAddGroupToTabs = ports.onAddGroupToTabs;
+    this.onFavoriteRenamed = ports.onFavoriteRenamed;
+    this.onFavoritesRemoved = ports.onFavoritesRemoved;
     this.revealInExplorer = ports.revealInExplorer;
     this.currentFile = ports.currentFile;
     this.onError = ports.onError;
@@ -125,9 +138,9 @@ export class FavBar {
       });
     } else {
       button.title = node.path;
-      button.addEventListener("click", () => this.runOpen(node.path, true));
+      button.addEventListener("click", () => this.runOpen(node.path, true, node.name));
       button.addEventListener("auxclick", (e) => {
-        if (isMiddleClick(e)) this.runOpen(node.path, true);
+        if (isMiddleClick(e)) this.runOpen(node.path, true, node.name);
       });
     }
 
@@ -164,7 +177,7 @@ export class FavBar {
             ...common,
             onContextMenu,
             label: child.name,
-            action: () => this.runOpen(child.path, true),
+            action: () => this.runOpen(child.path, true, child.name),
           };
     });
   }
@@ -180,6 +193,7 @@ export class FavBar {
             child.kind === "group" ? [] : [{
               path: child.path,
               kind: child.kind === "directory" ? "folder" as const : "file" as const,
+              favoriteLabel: child.name,
             }]
           )),
         },
@@ -190,7 +204,7 @@ export class FavBar {
       items.push(
         { label: MENU_LABELS.explorer, iconClass: MENU_ICON.explorer, action: () =>
           this.runMutation(() => this.revealInExplorer(node.path, node.kind === "directory")) },
-        { label: MENU_LABELS.newTab, iconClass: MENU_ICON.newTab, action: () => this.runOpen(node.path, true), sep: true },
+        { label: MENU_LABELS.newTab, iconClass: MENU_ICON.newTab, action: () => this.runOpen(node.path, true, node.name), sep: true },
         { label: MENU_LABELS.newWindow, iconClass: MENU_ICON.newWindow, action: () => this.runOpenInNewWindow(node.path) },
         { label: "編集...", iconClass: MENU_ICON.rename, action: () => this.runMutation(() => this.editPath(path)), sep: true }
       );
@@ -399,8 +413,8 @@ export class FavBar {
     runAsyncBoundary(operation, (error) => this.reportDropError(error));
   }
 
-  private runOpen(path: string, newTab: boolean) {
-    runAsyncBoundary(() => this.onOpen(path, newTab), (error) => this.reportDropError(error));
+  private runOpen(path: string, newTab: boolean, favoriteLabel?: string) {
+    runAsyncBoundary(() => this.onOpen(path, newTab, favoriteLabel), (error) => this.reportDropError(error));
   }
 
   private runOpenInNewWindow(path: string) {
@@ -498,6 +512,7 @@ export class FavBar {
       { label: "パス", value: node.path },
     ]);
     if (!result?.[0].trim() || !result[1].trim()) return;
+    const previous = { path: node.path, name: node.name };
     const next = {
       name: result[0].trim(),
       path: result[1].trim(),
@@ -506,12 +521,23 @@ export class FavBar {
     await this.mutateAndPersist(() => {
       Object.assign(node, next);
     });
+    if (comparablePath(previous.path) === comparablePath(next.path)) {
+      if (previous.name !== next.name) {
+        this.onFavoriteRenamed?.(previous.path, previous.name, next.name);
+      }
+    } else {
+      this.onFavoritesRemoved?.([previous]);
+    }
   }
 
   private async remove(path: NodePath) {
+    const node = this.nodeAt(path);
+    if (!node) return;
+    const removed = collectFavoriteEntries(node);
     await this.mutateAndPersist(() => {
       this.listAt(path.slice(0, -1))?.splice(path.at(-1)!, 1);
     });
+    if (removed.length > 0) this.onFavoritesRemoved?.(removed);
   }
 
   private async mutateAndPersist(mutate: () => void) {

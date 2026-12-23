@@ -750,6 +750,10 @@ export class VirtualEditor {
     this.findBar.open(sel);
   }
 
+  focusSearchInput() {
+    this.findBar.focusFindInput();
+  }
+
   toggleSearch() {
     if (this.findBar.showing) {
       this.findBar.close();
