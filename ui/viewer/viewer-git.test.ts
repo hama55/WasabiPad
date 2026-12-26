@@ -379,4 +379,52 @@ describe("Feature: Git履歴プレビュー画面", () => {
     diffCtrl.dispose();
     controller.dispose();
   });
+
+  // Feature: Gitプレビュー再描画時のリスナー解放とフォーカス保護
+  // Scenario: 再描画時に旧ブランチボタンのリスナーが解除され、パネル未表示時の load/setVisible(false) でフォーカスを奪わない
+  // Given: 他の入力要素にフォーカスがある Git プレビュー
+  // When: load() および setVisible(false) を呼び、さらにブランチ一覧を開いて検索入力で再描画する
+  // Then: パネル未表示の load/setVisible(false) では他要素のフォーカスが維持され、再描画で破棄された旧ブランチボタンをクリックしても load が発火しない
+  it("Scenario: 再描画で旧ブランチリスナーを解放し、パネル未表示時にフォーカスを奪わない", async () => {
+    const externalInput = document.createElement("input");
+    document.body.append(externalInput);
+    const { host, ports, controller } = mount({
+      branches: vi.fn(async () => [
+        { name: "main", oid: commitA, current: true, remote: false },
+        { name: "feat", oid: commitB, current: false, remote: false },
+      ]),
+    });
+    document.body.append(host);
+    try {
+      externalInput.focus();
+      expect(document.activeElement).toBe(externalInput);
+
+      await controller.load();
+      expect(document.activeElement).toBe(externalInput);
+
+      controller.setVisible(false);
+      expect(document.activeElement).toBe(externalInput);
+      controller.setVisible(true);
+      const branchBtn = host.querySelector<HTMLButtonElement>('button[aria-label="閲覧ブランチを選択"]')!;
+      await vi.waitFor(() => expect(branchBtn.disabled).toBe(false));
+
+      // ブランチパネルを開いて旧ボタン参照を取得し、検索入力で再描画
+      branchBtn.click();
+      await vi.waitFor(() => expect(host.querySelectorAll(".git-branch-panel button").length).toBeGreaterThan(0));
+      const staleBranchBtn = host.querySelector<HTMLButtonElement>(".git-branch-panel button")!;
+
+      const searchInput = host.querySelector<HTMLInputElement>('.git-branch-panel input[type="search"]')!;
+      searchInput.value = "main";
+      searchInput.dispatchEvent(new Event("input"));
+
+      const historyCallsBefore = (ports.history as ReturnType<typeof vi.fn>).mock.calls.length;
+      staleBranchBtn.click();
+      await Promise.resolve();
+      expect((ports.history as ReturnType<typeof vi.fn>).mock.calls.length).toBe(historyCallsBefore);
+    } finally {
+      controller.dispose();
+      host.remove();
+      externalInput.remove();
+    }
+  });
 });

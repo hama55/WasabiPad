@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("../api", () => ({
+  loadSettings: vi.fn(async () => "{}"),
+  updateSetting: vi.fn(async () => {}),
+}));
 import { Sidebar, type SidebarPorts } from "./sidebar";
 import { reopenFolderPreservingTree } from "./path-opener";
 import { resetUserSettings, setSetting } from "../settings/settings";
@@ -1888,27 +1892,35 @@ describe("Feature: Sidebar", () => {
     expect(host.querySelectorAll(".ws-group")).toHaveLength(0);
   });
 
-  // Feature: タブ別ファイルツリー検索状態
-  // Scenario: 検索結果の存在確認に失敗したときは結果を削除扱いにしない
-  // Given: 保存済み検索結果が表示され、次の存在確認IPCが失敗する
-  // When: 検索表示状態をもう一度復元する
-  // Then: 復元処理は失敗し、直前の検索結果表示と保存データを維持する
-  it("Scenario: 検索結果の存在確認失敗で結果を失わない", async () => {
-    const { ports, sidebar } = mount();
+  // Feature: タブ別ファイルツリー検索状態 (H-9)
+  // Scenario: 検索結果の存在確認に失敗しても restoreViewState を reject させず存在しない扱いとする
+  // Given: 保存済み検索結果があり、存在確認の onExpandFolder が reject する
+  // When: restoreViewState を実行する
+  // Then: reject せず完了し（タブ切替をロールバックさせず）、失敗フォルダの結果は除外され、元スナップショットは破壊されない
+  it("Scenario: 検索結果の存在確認失敗でも restoreViewState は reject せず存在しない扱いとする", async () => {
+    const { host, ports, sidebar } = mount();
     const keep: WorkspaceSearchResult = {
       rel_path: "keep.txt", line: 1, col: 2, preview: "keep needle", highlights: [[5, 6]],
       is_filename: false, score: 0,
     };
-    ports.onExpandFolder.mockResolvedValue([{ name: "keep.txt", is_dir: false, is_archive: false }]);
+    const missingDir: WorkspaceSearchResult = {
+      rel_path: "removed/note.txt", line: 1, col: 0, preview: "removed needle", highlights: [[8, 6]],
+      is_filename: false, score: 0,
+    };
+    ports.onExpandFolder.mockImplementation(async (dir) => {
+      if (dir === "removed") throw new Error("folder listing unavailable");
+      return [{ name: "keep.txt", is_dir: false, is_archive: false }];
+    });
     sidebar.setWorkspaceSearch("C:\\workspace");
     sidebar.setEntries([{ name: "keep.txt", is_dir: false, is_archive: false }]);
     const saved = sidebar.captureViewState();
     saved.search = {
       ...saved.search!,
+      open: true,
       pattern: "needle",
       outcome: {
-        results: [keep],
-        scanned_files: 1,
+        results: [keep, missingDir],
+        scanned_files: 2,
         skipped_files: 0,
         hit_file_limit: false,
         hit_result_limit: false,
@@ -1917,15 +1929,14 @@ describe("Feature: Sidebar", () => {
       },
       partial: [],
     };
-    await sidebar.restoreViewState(saved);
-    const before = sidebar.captureViewState();
-    const error = new Error("folder listing unavailable");
-    ports.onExpandFolder.mockRejectedValueOnce(error);
 
-    await expect(sidebar.restoreViewState(saved)).rejects.toBe(error);
+    await expect(sidebar.restoreViewState(saved)).resolves.toBeUndefined();
 
-    expect(sidebar.captureViewState().search).toEqual(before.search);
-    expect(saved.search?.outcome).toEqual(before.search?.outcome);
+    expect(host.querySelectorAll(".ws-group")).toHaveLength(1);
+    expect(host.querySelector(".ws-file")?.textContent).toBe("keep.txt");
+    expect(saved.search?.outcome && typeof saved.search.outcome === "object"
+      ? saved.search.outcome.results.map((r) => r.rel_path)
+      : []).toEqual(["keep.txt", "removed/note.txt"]);
   });
 
   // Feature: ファイルツリー全体の展開
@@ -2797,5 +2808,94 @@ describe("Feature: Sidebar", () => {
     // 再展開時に childrenLoaded が破棄されているためバックエンドへ再取得が走る
     clickArchive();
     await vi.waitFor(() => expect(ports.onExpandArchive).toHaveBeenCalledTimes(2));
+  });
+
+  // Feature: タブ復帰時の未展開アーカイブ保護と存在確認失敗吸収 (H-9)
+  // Scenario: 未展開の機密アーカイブの検索結果は復元時に自動展開（パスワード入力誘発）しない
+  // Given: secret.7z は未展開（expandedRelPaths に含まれない）だが、保存済み検索結果に secret.7z::memo.txt と keep.txt が含まれる
+  // When: restoreViewState を実行する
+  // Then: onExpandArchive("secret.7z") は一度も呼ばれず、keep.txt のみ残る
+  it("Scenario: 未展開の機密アーカイブは検索結果復元時に自動展開しない", async () => {
+    const { host, ports, sidebar } = mount();
+    ports.onExpandFolder.mockResolvedValue([
+      { name: "keep.txt", is_dir: false, is_archive: false },
+      { name: "secret.7z", is_dir: false, is_archive: true },
+    ]);
+    sidebar.setWorkspaceSearch("C:\\workspace");
+    sidebar.setEntries([
+      { name: "keep.txt", is_dir: false, is_archive: false },
+      { name: "secret.7z", is_dir: false, is_archive: true },
+    ]);
+    const saved = sidebar.captureViewState();
+    saved.search = {
+      ...saved.search!,
+      open: true,
+      pattern: "needle",
+      outcome: {
+        results: [
+          { rel_path: "secret.7z::memo.txt", line: 1, col: 0, preview: "secret needle", highlights: [[7, 6]], is_filename: false, score: 0 },
+          { rel_path: "keep.txt", line: 1, col: 0, preview: "keep needle", highlights: [[5, 6]], is_filename: false, score: 0 },
+        ],
+        scanned_files: 2,
+        skipped_files: 0,
+        hit_file_limit: false,
+        hit_result_limit: false,
+        pattern_error: null,
+        file_name_match_mode: "strict",
+      },
+      partial: [],
+    };
+
+    await expect(sidebar.restoreViewState(saved)).resolves.toBeUndefined();
+
+    expect(ports.onExpandArchive).not.toHaveBeenCalled();
+    expect(host.querySelectorAll(".ws-group")).toHaveLength(1);
+    expect(host.querySelector(".ws-file")?.textContent).toBe("keep.txt");
+  });
+
+  // Scenario: 展開済みアーカイブの存在確認で onExpandArchive が reject しても restoreViewState は失敗しない
+  // Given: data.zip が展開済みで、検索結果フィルタ時の onExpandArchive が reject する
+  // When: restoreViewState を実行する
+  // Then: reject せず完了し、data.zip の結果だけ除外される
+  it("Scenario: 展開済みアーカイブの存在確認が reject しても restoreViewState は失敗しない", async () => {
+    const { host, ports, sidebar } = mount();
+    ports.onExpandArchive
+      .mockResolvedValueOnce(["inside.txt"])
+      .mockRejectedValueOnce(new Error("password cancelled"));
+    sidebar.setWorkspaceSearch("C:\\workspace");
+    sidebar.setEntries([{ name: "data.zip", is_dir: false, is_archive: true }]);
+    const saved = sidebar.captureViewState();
+    saved.expandedRelPaths = ["data.zip"];
+    saved.search = {
+      ...saved.search!,
+      pattern: "needle",
+      outcome: {
+        results: [
+          { rel_path: "data.zip::inside.txt", line: 1, col: 0, preview: "needle", highlights: [[0, 6]], is_filename: false, score: 0 },
+        ],
+        scanned_files: 1,
+        skipped_files: 0,
+        hit_file_limit: false,
+        hit_result_limit: false,
+        pattern_error: null,
+        file_name_match_mode: "strict",
+      },
+      partial: [],
+    };
+
+    await expect(sidebar.restoreViewState(saved)).resolves.toBeUndefined();
+    expect(host.querySelectorAll(".ws-group")).toHaveLength(0);
+  });
+
+  // Feature: Sidebar.dispose (M-10)
+  // Scenario: dispose() でドラッグ状態と document リスナーを安全に解放する
+  // Given: Sidebar がマウントされている
+  // When: sidebar.dispose() を呼び、その後 document へ pointerdown を送る
+  // Then: 例外なく解放される
+  it("Scenario: dispose() でドラッグ状態とリスナーを解放する", () => {
+    const { sidebar } = mount();
+    sidebar.setEntries([{ name: "a.txt", is_dir: false, is_archive: false }]);
+    expect(() => sidebar.dispose()).not.toThrow();
+    document.dispatchEvent(new Event("pointerdown", { bubbles: true }));
   });
 });

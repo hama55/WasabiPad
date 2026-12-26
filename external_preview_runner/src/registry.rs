@@ -140,13 +140,22 @@ impl ExternalPreviewOperations {
             } else if let Some(completed) = jobs.completed.get(request_id) {
                 Some((completed.output_path.clone(), completed.work_root.clone()))
             } else {
-                validate_request_id(request_id)?;
-                if jobs.cancelled_before_start.len() >= MAX_CANCEL_TOMBSTONES {
-                    return Err("Too many pending external preview cancellations.".to_owned());
+                let command_key = format!("command-output://{request_id}");
+                let before_len = jobs.memory_outputs.len();
+                jobs.memory_outputs
+                    .retain(|_, entry| entry.input_key != command_key);
+                if jobs.memory_outputs.len() < before_len {
+                    jobs.latest_by_input.remove(&command_key);
+                    None
+                } else {
+                    validate_request_id(request_id)?;
+                    if jobs.cancelled_before_start.len() >= MAX_CANCEL_TOMBSTONES {
+                        return Err("Too many pending external preview cancellations.".to_owned());
+                    }
+                    jobs.cancelled_before_start
+                        .insert(request_id.to_owned(), Instant::now() + CANCEL_TOMBSTONE_TTL);
+                    None
                 }
-                jobs.cancelled_before_start
-                    .insert(request_id.to_owned(), Instant::now() + CANCEL_TOMBSTONE_TTL);
-                None
             }
         };
         if let Some((path, work_root)) = completed_path {

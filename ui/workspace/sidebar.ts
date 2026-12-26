@@ -433,9 +433,15 @@ export class Sidebar {
       const archiveRelPath = normalizeRelPath(archive.archiveRelPath);
       const entryName = normalizeRelPath(archive.entryName);
       if (!archiveRelPath || !entryName) return Promise.resolve(false);
+      // 未展開のアーカイブ（パスワード付き機密アーカイブ含む）は検索結果復元時に自動展開しない。
+      const archiveRow = this.findRowByRelPath(archiveRelPath);
+      if (!archiveRow || archiveRow.kind !== "archive" || !archiveRow.childrenLoaded) {
+        return Promise.resolve(false);
+      }
       const key = `archive:${archiveRelPath.toLowerCase()}`;
       const names = existence.get(key) ?? this.onExpandArchive(archiveRelPath)
-        .then((entries) => new Set(entries.map(normalizeRelPath)));
+        .then((entries) => new Set(entries.map(normalizeRelPath)))
+        .catch(() => new Set<string>());
       existence.set(key, names);
       return names.then((available) => available.has(entryName));
     }
@@ -444,7 +450,8 @@ export class Sidebar {
     const name = normalized.slice(parent ? parent.length + 1 : 0);
     const key = `folder:${parent.toLowerCase()}`;
     const names = existence.get(key) ?? this.onExpandFolder(parent)
-      .then((entries) => new Set(entries.map((entry) => pathKey(entry.name))));
+      .then((entries) => new Set(entries.map((entry) => pathKey(entry.name))))
+      .catch(() => new Set<string>());
     existence.set(key, names);
     return names.then((available) => available.has(pathKey(name)));
   }
@@ -1388,6 +1395,7 @@ export class Sidebar {
   }
 
   dispose(): void {
+    this.dragDrop.clearDragState();
     this.domListeners.abort();
   }
 

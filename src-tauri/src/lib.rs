@@ -59,6 +59,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(DocState(Doc::empty())))
         .manage(DocumentOpenGeneration::default())
+        .manage(state::ConfidentialArchiveGeneration::default())
         .manage(ViewerStore(Mutex::new(HashMap::new())))
         .manage(external_preview_runner::ExternalPreviewOperations::default())
         .manage(html_preview::HtmlPreviews::default())

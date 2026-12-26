@@ -150,10 +150,17 @@ export function createDiffResultView(
   let emptyText = "差分はありません。";
   let swapped = false;
   let lastResult: TextDiffResult | null = null;
+  let cachedSbsHunks: { hunk: DiffHunk; pairs: SideBySidePair[] }[] | null = null;
   let columnLabels: DiffColumnLabels | null = null;
   let activeChangeIndex = -1;
   let renderedRowLimit = DIFF_PAGE_ROWS;
   let hasMoreRows = false;
+  let activeTable: HTMLDivElement | null = null;
+  let activeLoadMoreEl: HTMLDivElement | null = null;
+  let renderedRowCount = 0;
+  let renderedHunkIndex = 0;
+  let renderedItemIndex = 0;
+  let totalDiffRows = 0;
 
   const root = document.createElement("div");
   root.className = "diff-preview";
@@ -257,39 +264,40 @@ export function createDiffResultView(
     options.onSummaryChange?.(summaryText);
   }
 
+  function getSbsHunks(result: TextDiffResult): { hunk: DiffHunk; pairs: SideBySidePair[] }[] {
+    if (!cachedSbsHunks) {
+      cachedSbsHunks = result.hunks.map((hunk) => ({ hunk, pairs: pairSideBySideRows(hunk.rows) }));
+    }
+    return cachedSbsHunks;
+  }
+
   function appendLoadMoreButton(table: HTMLElement, remaining: number) {
     const more = document.createElement("div");
     more.className = "diff-load-more";
     const btn = createButton(`さらに表示（残り ${remaining.toLocaleString("ja-JP")} 行）`, "load-more");
     btn.addEventListener("click", () => {
       renderedRowLimit += DIFF_PAGE_ROWS;
-      renderBody();
+      appendMoreRows();
     });
     more.appendChild(btn);
     table.appendChild(more);
+    activeLoadMoreEl = more;
   }
 
-  function appendUnifiedTable(result: TextDiffResult, frag: DocumentFragment) {
+  function appendUnifiedChunk(result: TextDiffResult, target: HTMLElement | DocumentFragment) {
     const fullContext = options.state.getFullContext();
-    const table = document.createElement("div");
-    table.className = "diff-table is-unified";
-    let rendered = 0;
-    let total = 0;
-    for (const hunk of result.hunks) {
-      total += hunk.rows.length;
-    }
-    hasMoreRows = total > renderedRowLimit;
-    outer: for (const hunk of result.hunks) {
-      if (rendered >= renderedRowLimit) break outer;
-      if (!fullContext) {
+    while (renderedHunkIndex < result.hunks.length && renderedRowCount < renderedRowLimit) {
+      const hunk = result.hunks[renderedHunkIndex];
+      if (renderedItemIndex === 0 && !fullContext) {
         const header = document.createElement("div");
         header.className = "diff-hunk-header";
         header.textContent = formatHunkHeader(hunk);
-        table.appendChild(header);
+        target.appendChild(header);
       }
-      for (const row of hunk.rows) {
-        if (rendered >= renderedRowLimit) break outer;
-        rendered += 1;
+      while (renderedItemIndex < hunk.rows.length && renderedRowCount < renderedRowLimit) {
+        const row = hunk.rows[renderedItemIndex];
+        renderedItemIndex += 1;
+        renderedRowCount += 1;
         const lineEl = document.createElement("div");
         lineEl.className = `diff-line is-${row.kind}`;
         if (row.changeGroup !== null) {
@@ -309,10 +317,27 @@ export function createDiffResultView(
         text.className = "diff-text";
         text.textContent = row.text;
         lineEl.append(leftNum, rightNum, marker, text);
-        table.appendChild(lineEl);
+        target.appendChild(lineEl);
+      }
+      if (renderedItemIndex >= hunk.rows.length) {
+        renderedHunkIndex += 1;
+        renderedItemIndex = 0;
       }
     }
-    if (hasMoreRows) appendLoadMoreButton(table, total - rendered);
+  }
+
+  function appendUnifiedTable(result: TextDiffResult, frag: DocumentFragment) {
+    const table = document.createElement("div");
+    table.className = "diff-table is-unified";
+    totalDiffRows = result.hunks.reduce((acc, hunk) => acc + hunk.rows.length, 0);
+    renderedRowCount = 0;
+    renderedHunkIndex = 0;
+    renderedItemIndex = 0;
+    activeTable = table;
+    activeLoadMoreEl = null;
+    appendUnifiedChunk(result, table);
+    hasMoreRows = renderedRowCount < totalDiffRows;
+    if (hasMoreRows) appendLoadMoreButton(table, totalDiffRows - renderedRowCount);
     frag.appendChild(table);
   }
 
@@ -335,25 +360,21 @@ export function createDiffResultView(
     return cell;
   }
 
-  function appendSideBySideTable(result: TextDiffResult, frag: DocumentFragment) {
+  function appendSideBySideChunk(result: TextDiffResult, target: HTMLElement | DocumentFragment) {
     const fullContext = options.state.getFullContext();
-    const table = document.createElement("div");
-    table.className = "diff-table is-sbs";
-    const hunkPairs = result.hunks.map((hunk) => ({ hunk, pairs: pairSideBySideRows(hunk.rows) }));
-    const total = hunkPairs.reduce((acc, item) => acc + item.pairs.length, 0);
-    let rendered = 0;
-    hasMoreRows = total > renderedRowLimit;
-    outer: for (const { hunk, pairs } of hunkPairs) {
-      if (rendered >= renderedRowLimit) break outer;
-      if (!fullContext) {
+    const hunkPairs = getSbsHunks(result);
+    while (renderedHunkIndex < hunkPairs.length && renderedRowCount < renderedRowLimit) {
+      const { hunk, pairs } = hunkPairs[renderedHunkIndex];
+      if (renderedItemIndex === 0 && !fullContext) {
         const header = document.createElement("div");
         header.className = "diff-hunk-header";
         header.textContent = formatHunkHeader(hunk);
-        table.appendChild(header);
+        target.appendChild(header);
       }
-      for (const pair of pairs) {
-        if (rendered >= renderedRowLimit) break outer;
-        rendered += 1;
+      while (renderedItemIndex < pairs.length && renderedRowCount < renderedRowLimit) {
+        const pair = pairs[renderedItemIndex];
+        renderedItemIndex += 1;
+        renderedRowCount += 1;
         const rowEl = document.createElement("div");
         rowEl.className = "diff-sbs-row";
         if (pair.changeGroup !== null) {
@@ -361,15 +382,54 @@ export function createDiffResultView(
           if (pair.changeGroup === activeChangeIndex) rowEl.classList.add("is-active-change");
         }
         rowEl.append(createSbsCell(pair.left, "left"), createSbsCell(pair.right, "right"));
-        table.appendChild(rowEl);
+        target.appendChild(rowEl);
+      }
+      if (renderedItemIndex >= pairs.length) {
+        renderedHunkIndex += 1;
+        renderedItemIndex = 0;
       }
     }
-    if (hasMoreRows) appendLoadMoreButton(table, total - rendered);
+  }
+
+  function appendSideBySideTable(result: TextDiffResult, frag: DocumentFragment) {
+    const table = document.createElement("div");
+    table.className = "diff-table is-sbs";
+    const hunkPairs = getSbsHunks(result);
+    totalDiffRows = hunkPairs.reduce((acc, item) => acc + item.pairs.length, 0);
+    renderedRowCount = 0;
+    renderedHunkIndex = 0;
+    renderedItemIndex = 0;
+    activeTable = table;
+    activeLoadMoreEl = null;
+    appendSideBySideChunk(result, table);
+    hasMoreRows = renderedRowCount < totalDiffRows;
+    if (hasMoreRows) appendLoadMoreButton(table, totalDiffRows - renderedRowCount);
     frag.appendChild(table);
+  }
+
+  function appendMoreRows() {
+    if (!activeTable || !body.contains(activeTable) || !lastResult || lastResult.status !== "ok") {
+      renderBody();
+      return;
+    }
+    activeLoadMoreEl?.remove();
+    activeLoadMoreEl = null;
+    const frag = document.createDocumentFragment();
+    if (options.state.getLayout() === "side-by-side") {
+      appendSideBySideChunk(lastResult, frag);
+    } else {
+      appendUnifiedChunk(lastResult, frag);
+    }
+    activeTable.appendChild(frag);
+    hasMoreRows = renderedRowCount < totalDiffRows;
+    if (hasMoreRows) appendLoadMoreButton(activeTable, totalDiffRows - renderedRowCount);
   }
 
   function renderBody() {
     syncToolbarState();
+    activeTable = null;
+    activeLoadMoreEl = null;
+    hasMoreRows = false;
     const frag = document.createDocumentFragment();
 
     if (!hasTarget) {
@@ -436,14 +496,16 @@ export function createDiffResultView(
     if (!lastResult || lastResult.status !== "ok" || changeIndex < 0) return;
     let index = 0;
     const isSbs = options.state.getLayout() === "side-by-side";
-    for (const hunk of lastResult.hunks) {
-      const items = isSbs ? pairSideBySideRows(hunk.rows) : hunk.rows;
+    const groups = isSbs
+      ? getSbsHunks(lastResult).map((item) => item.pairs)
+      : lastResult.hunks.map((hunk) => hunk.rows);
+    for (const items of groups) {
       for (const item of items) {
         index += 1;
         if (item.changeGroup === changeIndex) {
           if (index > renderedRowLimit) {
             renderedRowLimit = Math.ceil(index / DIFF_PAGE_ROWS) * DIFF_PAGE_ROWS;
-            renderBody();
+            appendMoreRows();
           }
           return;
         }
@@ -503,7 +565,7 @@ export function createDiffResultView(
     if (disposed || !hasMoreRows) return;
     if (body.scrollTop + body.clientHeight >= body.scrollHeight - 240) {
       renderedRowLimit += DIFF_PAGE_ROWS;
-      renderBody();
+      appendMoreRows();
     }
   };
   body.addEventListener("scroll", onBodyScroll, { passive: true });
@@ -523,6 +585,7 @@ export function createDiffResultView(
     },
     setResult(result: TextDiffResult | null, labels: DiffColumnLabels | null = null) {
       lastResult = result;
+      cachedSbsHunks = null;
       columnLabels = labels;
       activeChangeIndex = -1;
       renderedRowLimit = DIFF_PAGE_ROWS;

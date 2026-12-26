@@ -81,7 +81,7 @@ pub(crate) fn require_setting_update_allowed_for_label(
     Err("この設定はビューアウィンドウから変更できません".into())
 }
 
-fn is_unc_path_str(path: &str) -> bool {
+pub(crate) fn is_unc_path_str(path: &str) -> bool {
     if let Some(rest) = path
         .strip_prefix(r"\\?\")
         .or_else(|| path.strip_prefix(r"\\.\"))
@@ -207,7 +207,7 @@ pub(crate) fn asset_scope_needs_parent_dir(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .as_deref(),
-        Some("md" | "markdown" | "mkd" | "mdown" | "html" | "htm" | "svg" | "txt")
+        Some("md" | "markdown" | "mkd" | "mdown" | "html" | "htm" | "svg")
     )
 }
 
@@ -361,15 +361,16 @@ mod tests {
     }
 
     // Feature: assetProtocol スコープの最小権限化
-    // Scenario: 相対アセット参照を持つマークアップ文書のみ親ディレクトリ許可対象とし、メディア・バイナリ等はファイル単体許可に限定する
-    // Given: Markdown/HTML 文書と、動画・画像・PDF・SQLite・アーカイブのファイルパス
+    // Scenario: 相対アセット参照を持つマークアップ文書のみ親ディレクトリ許可対象とし、テキスト・メディア・バイナリ等はファイル単体許可に限定する
+    // Given: Markdown/HTML/SVG 文書と、プレーンテキスト・動画・画像・PDF・SQLite・アーカイブのファイルパス
     // When: asset_scope_needs_parent_dir を判定する
-    // Then: Markdown/HTML/SVG/TXT のみ true、動画・画像・PDF・SQLite・7z 等は false を返す
+    // Then: Markdown/HTML/SVG のみ true、TXT・動画・画像・PDF・SQLite・7z 等は false を返す
     #[test]
     fn asset_scope_limits_parent_directory_grant_to_markup_documents() {
         assert!(asset_scope_needs_parent_dir(Path::new("notes.md")));
         assert!(asset_scope_needs_parent_dir(Path::new("index.HTML")));
         assert!(asset_scope_needs_parent_dir(Path::new("diagram.svg")));
+        assert!(!asset_scope_needs_parent_dir(Path::new("notes.txt")));
         assert!(!asset_scope_needs_parent_dir(Path::new("video.mp4")));
         assert!(!asset_scope_needs_parent_dir(Path::new("photo.png")));
         assert!(!asset_scope_needs_parent_dir(Path::new("manual.pdf")));

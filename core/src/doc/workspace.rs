@@ -361,7 +361,10 @@ impl Doc {
                     .archives
                     .password_paths()
                     .into_iter()
-                    .filter(|held| list.iter().any(|target| equivalent_existing_path(held, target)))
+                    .filter(|held| {
+                        list.iter()
+                            .any(|target| equivalent_existing_path(held, target))
+                    })
                     .collect();
                 for path in &matched {
                     self.archives.clear_password(path);
@@ -434,7 +437,10 @@ mod confidential_archive_tests {
         assert_eq!(doc.confidential_archive_paths().len(), 2);
 
         let partial = doc.clear_confidential_archives(Some(std::slice::from_ref(&a)));
-        assert_eq!(partial.archive_paths, vec![a.to_string_lossy().into_owned()]);
+        assert_eq!(
+            partial.archive_paths,
+            vec![a.to_string_lossy().into_owned()]
+        );
         assert!(!partial.cleared_active_doc);
         assert!(!doc.is_confidential_archive(&a));
         assert!(doc.is_confidential_archive(&b));

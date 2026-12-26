@@ -3,10 +3,12 @@ use crate::buffer::TextBuffer;
 use crate::document_source::{is_pdf_classified_path, Target};
 use crate::document_types::OpenAs;
 use crate::filename::next_available_path;
+use crate::link::is_unc_path;
 use crate::preview_cache::{self, PreviewCache};
 use std::collections::HashSet;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 pub(crate) const FILE_ASSET_MAX_BYTES: u64 = crate::ziptext::MAX_ENTRY as u64;
 
@@ -540,23 +542,6 @@ pub(crate) struct AssetStorage<'a> {
     pub(crate) archives: &'a mut ArchiveSession,
 }
 
-fn is_unc_path(path: &Path) -> bool {
-    if path
-        .to_str()
-        .is_some_and(|text| text.starts_with(r"\\") || text.starts_with("//"))
-    {
-        return true;
-    }
-    matches!(
-        path.components().next(),
-        Some(std::path::Component::Prefix(prefix))
-            if matches!(
-                prefix.kind(),
-                std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
-            )
-    )
-}
-
 fn safe_relative_asset_path(src: &str) -> Option<PathBuf> {
     if src.is_empty() {
         return None;
@@ -987,7 +972,7 @@ impl DiagramAssets {
         {
             let archive = path.clone();
             let entry = entry.clone();
-            let password = storage.archives.password(&archive).to_string();
+            let password = Zeroizing::new(storage.archives.password(&archive).to_string());
             let memo_name = archive_entry_stem(&entry)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "文書名が不正です"))?;
             let directory = archive_join(

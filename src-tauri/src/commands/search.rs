@@ -94,7 +94,8 @@ pub(crate) async fn workspace_search(
         let emit_flag = Arc::clone(&flag);
         let emit = |results| {
             if app
-                .emit(
+                .emit_to(
+                    crate::access::MAIN_WINDOW_LABEL,
                     EVENT_WORKSPACE_SEARCH_BATCH,
                     WorkspaceSearchBatch { search_id, results },
                 )

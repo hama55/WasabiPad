@@ -296,7 +296,13 @@ pub(crate) fn open_buffer_as_with_classification(
     requested: Encoding,
     progress: Option<&mut LoadProgress<'_>>,
 ) -> io::Result<Opened> {
-    open_buffer_as_impl_with_progress(path, classified_path, requested, HUGE_FILE_THRESHOLD, progress)
+    open_buffer_as_impl_with_progress(
+        path,
+        classified_path,
+        requested,
+        HUGE_FILE_THRESHOLD,
+        progress,
+    )
 }
 
 fn is_sqlite_magic(classified_path: &Path, file: &File) -> bool {
@@ -433,7 +439,7 @@ fn decode_as(bytes: &[u8], requested: Encoding) -> io::Result<(String, Encoding)
         }
         Encoding::Utf16Le => {
             let body = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
-            let (text, _, had_errors) = encoding_rs::UTF_16LE.decode(body);
+            let (text, had_errors) = encoding_rs::UTF_16LE.decode_without_bom_handling(body);
             if had_errors {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -1313,5 +1319,18 @@ mod tests {
         assert!(events
             .last()
             .is_some_and(|p| p.phase == SaveProgressPhase::Syncing && p.percent == 99));
+    }
+
+    // Feature: UTF-16LE 指定デコード時の二重 BOM 保持
+    // Scenario: 先頭 BOM のみを除去し、本文先頭の2つ目の U+FEFF は保持する
+    // Given: 先頭に UTF-16LE BOM が2回連続するバイト列 ([0xFF, 0xFE, 0xFF, 0xFE, b'A', 0x00])
+    // When: decode_as(bytes, Encoding::Utf16Le) を呼ぶ
+    // Then: 先頭 BOM 1個分のみが除去され、"\u{FEFF}A" としてデコードされる
+    #[test]
+    fn decode_as_utf16le_strips_only_single_leading_bom() {
+        let bytes = [0xFF, 0xFE, 0xFF, 0xFE, b'A', 0x00];
+        let (text, enc) = decode_as(&bytes, Encoding::Utf16Le).unwrap();
+        assert_eq!(enc, Encoding::Utf16Le);
+        assert_eq!(text, "\u{FEFF}A");
     }
 }

@@ -21,40 +21,53 @@ pub(crate) async fn read_office_preview(
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        let (bytes, target_name, session_archive_path) = match (archive_path, archive_entry) {
-            (Some(arc_path), Some(arc_entry)) => {
-                access::authorize_viewer_archive_for_window(
-                    &app,
-                    &label,
-                    &arc_path,
-                    &arc_entry,
-                    |_| false,
-                    "Office preview archive entry is not authorized.",
-                )?;
-                let plan = {
-                    let state = app.state::<Mutex<DocState>>();
-                    state::with_doc(&state, |doc| {
-                        doc.prepare_archive_office_read(std::path::Path::new(&arc_path), &arc_entry)
-                    })??
-                };
-                let cache = access::validated_preview_cache_optional(cache_directory.as_deref())?;
-                let bytes = plan.read_with_cache(cache.as_ref())?;
-                (bytes, arc_entry, Some(std::path::PathBuf::from(&arc_path)))
-            }
-            _ => {
-                let raw_path =
-                    path.ok_or_else(|| IpcError::from("Officeファイルパスが指定されていません"))?;
-                let authorized = resolve_authorized_source_path(
-                    &app,
-                    &label,
-                    &raw_path,
-                    false,
-                    "Office preview path is not the active document.",
-                )?;
-                let bytes = office_preview::read_office_file_bytes(&authorized)?;
-                (bytes, raw_path, None)
-            }
-        };
+        let (bytes, target_name, session_archive_path, archive_generation) =
+            match (archive_path, archive_entry) {
+                (Some(arc_path), Some(arc_entry)) => {
+                    access::authorize_viewer_archive_for_window(
+                        &app,
+                        &label,
+                        &arc_path,
+                        &arc_entry,
+                        |_| false,
+                        "Office preview archive entry is not authorized.",
+                    )?;
+                    let generation = app
+                        .state::<state::ConfidentialArchiveGeneration>()
+                        .current();
+                    let plan = {
+                        let state = app.state::<Mutex<DocState>>();
+                        state::with_doc(&state, |doc| {
+                            doc.prepare_archive_office_read(
+                                std::path::Path::new(&arc_path),
+                                &arc_entry,
+                            )
+                        })??
+                    };
+                    let cache =
+                        access::validated_preview_cache_optional(cache_directory.as_deref())?;
+                    let bytes = plan.read_with_cache(cache.as_ref())?;
+                    (
+                        bytes,
+                        arc_entry,
+                        Some(std::path::PathBuf::from(&arc_path)),
+                        Some(generation),
+                    )
+                }
+                _ => {
+                    let raw_path = path
+                        .ok_or_else(|| IpcError::from("Officeファイルパスが指定されていません"))?;
+                    let authorized = resolve_authorized_source_path(
+                        &app,
+                        &label,
+                        &raw_path,
+                        false,
+                        "Office preview path is not the active document.",
+                    )?;
+                    let bytes = office_preview::read_office_file_bytes(&authorized)?;
+                    (bytes, raw_path, None, None)
+                }
+            };
         let kind = wasabipad_core::office_kind_for_path(
             std::path::Path::new(&target_name),
             effective_extension.as_deref(),
@@ -62,9 +75,19 @@ pub(crate) async fn read_office_preview(
         .ok_or_else(|| IpcError::from("対応していないOfficeファイル形式です"))?;
         let parsed = wasabipad_core::parse_office_document(&bytes, kind)
             .map_err(|e| IpcError::from(e.to_string()))?;
-        Ok(app
-            .state::<office_preview::OfficeSessionStore>()
-            .insert(label, session_archive_path, parsed))
+        let store = app.state::<office_preview::OfficeSessionStore>();
+        if let Some(expected_generation) = archive_generation {
+            let confidential_gen = app.state::<state::ConfidentialArchiveGeneration>();
+            store.insert_if_generation(
+                &confidential_gen,
+                expected_generation,
+                label,
+                session_archive_path,
+                parsed,
+            )
+        } else {
+            Ok(store.insert(label, session_archive_path, parsed))
+        }
     })
     .await?
 }

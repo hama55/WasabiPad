@@ -1,10 +1,11 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use tauri::http::{Request, Response};
 
 use crate::{
     ipc_error::IpcError,
     preview_store::{
-        not_found_response, parse_preview_request_path, read_bounded_asset, OwnedPreviewStore,
+        not_found_response, parse_preview_request_path, read_bounded_asset, scoped_preview_asset,
+        OwnedPreviewStore,
     },
 };
 
@@ -31,10 +32,12 @@ impl HtmlPreviews {
             .and_then(|path| Path::new(path).parent())
             .filter(|path| path.is_absolute())
             .and_then(|path| path.canonicalize().ok());
-        self.0.insert(
+        let estimated_bytes = html.len();
+        self.0.insert_with_size(
             id,
             owner_label,
             Preview { html, root },
+            estimated_bytes,
             "Invalid HTML preview id",
         )
     }
@@ -65,7 +68,7 @@ impl HtmlPreviews {
                 let path = percent_encoding::percent_decode_str(path)
                     .decode_utf8()
                     .ok()?;
-                let path = scoped_asset(root, &path)?;
+                let path = scoped_preview_asset(root, &path)?;
                 let mime = asset_type(&path)?;
                 let (_, bytes) = read_bounded_asset(&path, MAX_HTML_PREVIEW_ASSET_BYTES, false)?;
                 (mime, bytes)
@@ -98,21 +101,6 @@ impl HtmlPreviews {
         })();
         data.unwrap_or_else(not_found_response)
     }
-}
-
-fn scoped_asset(root: &Path, relative: &str) -> Option<PathBuf> {
-    if relative.contains(['\\', ':']) {
-        return None;
-    }
-    let relative = Path::new(relative);
-    if !relative
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)))
-    {
-        return None;
-    }
-    let path = root.join(relative).canonicalize().ok()?;
-    (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
 fn asset_type(path: &Path) -> Option<&'static str> {
@@ -158,6 +146,7 @@ mod tests {
         let assets = root.join("site");
         std::fs::create_dir_all(&assets).unwrap();
         std::fs::write(assets.join("app.js"), "console.log('local')").unwrap();
+        std::fs::write(assets.join(".hidden.js"), "console.log('hidden')").unwrap();
         std::fs::write(parent.join("private.js"), "console.log('private')").unwrap();
         let previews = HtmlPreviews::default();
         let id = "725b41d8-d3a4-40af-979c-e9feb50e9ee2";
@@ -191,6 +180,7 @@ mod tests {
             "text/javascript"
         );
         assert_eq!(script.body(), b"console.log('local')");
+        assert_eq!(previews.serve(request("site/.hidden.js")).status(), 404);
         assert_eq!(previews.serve(request("%2e%2e/private.js")).status(), 404);
         previews.remove("main", id).unwrap();
         assert_eq!(previews.serve(request("site/app.js")).status(), 404);

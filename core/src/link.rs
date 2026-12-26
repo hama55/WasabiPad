@@ -53,12 +53,22 @@ pub(crate) fn display_path_string(path: &Path) -> String {
     normalize_display_path(path).to_string_lossy().into_owned()
 }
 
-fn is_unc_path(path: &Path) -> bool {
+pub(crate) fn is_unc_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
+    if (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
         || s.starts_with("//")
-        || s.starts_with(r"\\?\UNC\")
-        || s.starts_with(r"\\?\unc\")
+        || s.len() >= 8 && s[..8].eq_ignore_ascii_case(r"\\?\unc\")
+    {
+        return true;
+    }
+    matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(
+                prefix.kind(),
+                std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
+            )
+    )
 }
 
 pub(crate) fn is_lnk_file(path: &Path, symlink_meta: &fs::Metadata) -> bool {

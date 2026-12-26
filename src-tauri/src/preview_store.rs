@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     io::Read,
     ops::Deref,
-    path::Path,
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use tauri::http::{Request, Response};
@@ -12,16 +12,82 @@ use crate::{
     state::{lock_or_err, lock_recover},
 };
 
+const MAX_PREVIEW_ENTRIES: usize = 64;
+const MAX_PREVIEW_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
 struct OwnedPreviewEntry<T> {
     owner_label: String,
     payload: T,
+    estimated_bytes: usize,
+    last_used: u64,
 }
 
-pub(crate) struct OwnedPreviewStore<T>(Mutex<HashMap<String, Arc<OwnedPreviewEntry<T>>>>);
+struct OwnedPreviewState<T> {
+    entries: HashMap<String, Arc<OwnedPreviewEntry<T>>>,
+    access_seq: u64,
+    max_entries: usize,
+    max_total_bytes: usize,
+}
+
+impl<T> OwnedPreviewState<T> {
+    fn new(max_entries: usize, max_total_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            access_seq: 0,
+            max_entries,
+            max_total_bytes,
+        }
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        self.access_seq
+    }
+
+    fn evict_if_needed(&mut self, protected_id: &str) {
+        while self.entries.len() > self.max_entries {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .filter(|(id, _)| id.as_str() != protected_id)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest_key);
+        }
+        while self.entries.len() > 1 {
+            let total_bytes: usize = self
+                .entries
+                .values()
+                .map(|entry| entry.estimated_bytes)
+                .sum();
+            if total_bytes <= self.max_total_bytes {
+                break;
+            }
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .filter(|(id, _)| id.as_str() != protected_id)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest_key);
+        }
+    }
+}
+
+pub(crate) struct OwnedPreviewStore<T>(Mutex<OwnedPreviewState<T>>);
 
 impl<T> Default for OwnedPreviewStore<T> {
     fn default() -> Self {
-        Self(Mutex::new(HashMap::new()))
+        Self(Mutex::new(OwnedPreviewState::new(
+            MAX_PREVIEW_ENTRIES,
+            MAX_PREVIEW_TOTAL_BYTES,
+        )))
     }
 }
 
@@ -54,6 +120,36 @@ pub(crate) fn not_found_response() -> Response<Vec<u8>> {
     Response::builder().status(404).body(Vec::new()).unwrap()
 }
 
+pub(crate) fn scoped_preview_asset(root: &Path, relative: &str) -> Option<PathBuf> {
+    if relative.is_empty() || relative.contains(['\\', ':', '\0']) {
+        return None;
+    }
+    let relative_path = Path::new(relative);
+    let mut current = root.to_path_buf();
+    let mut has_component = false;
+    for component in relative_path.components() {
+        match component {
+            Component::Normal(segment) => {
+                if segment.to_str().is_some_and(|s| s.starts_with('.')) {
+                    return None;
+                }
+                has_component = true;
+                current.push(segment);
+                let meta = std::fs::symlink_metadata(&current).ok()?;
+                if crate::external_preview_runner::is_symlink_or_reparse_point(&meta) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if !has_component {
+        return None;
+    }
+    let path = current.canonicalize().ok()?;
+    (path.starts_with(root) && path.is_file()).then_some(path)
+}
+
 pub(crate) fn read_bounded_asset(
     path: &Path,
     max_bytes: u64,
@@ -80,6 +176,14 @@ pub(crate) fn read_bounded_asset(
 }
 
 impl<T> OwnedPreviewStore<T> {
+    #[cfg(test)]
+    fn with_limits(max_entries: usize, max_total_bytes: usize) -> Self {
+        Self(Mutex::new(OwnedPreviewState::new(
+            max_entries,
+            max_total_bytes,
+        )))
+    }
+
     pub(crate) fn insert(
         &self,
         id: String,
@@ -87,36 +191,67 @@ impl<T> OwnedPreviewStore<T> {
         payload: T,
         invalid_id_message: &'static str,
     ) -> Result<(), IpcError> {
+        self.insert_with_size(id, owner_label, payload, 0, invalid_id_message)
+    }
+
+    pub(crate) fn insert_with_size(
+        &self,
+        id: String,
+        owner_label: String,
+        payload: T,
+        estimated_bytes: usize,
+        invalid_id_message: &'static str,
+    ) -> Result<(), IpcError> {
         validate_preview_id(&id, invalid_id_message)?;
-        lock_or_err(&self.0, "プレビュー登録状態")?.insert(
-            id,
+        let mut state = lock_or_err(&self.0, "プレビュー登録状態")?;
+        if let Some(existing) = state.entries.get(&id) {
+            if existing.owner_label != owner_label {
+                return Err(IpcError::from(
+                    "他のウィンドウが登録済みのプレビューIDは上書きできません",
+                ));
+            }
+        }
+        let seq = state.next_seq();
+        state.entries.insert(
+            id.clone(),
             Arc::new(OwnedPreviewEntry {
                 owner_label,
                 payload,
+                estimated_bytes,
+                last_used: seq,
             }),
         );
+        state.evict_if_needed(&id);
         Ok(())
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<OwnedPreview<T>> {
-        self.0.lock().ok()?.get(id).cloned().map(OwnedPreview)
+        let mut state = self.0.lock().ok()?;
+        let seq = state.next_seq();
+        let entry = state.entries.get_mut(id)?;
+        if let Some(mutable) = Arc::get_mut(entry) {
+            mutable.last_used = seq;
+        }
+        Some(OwnedPreview(Arc::clone(entry)))
     }
 
     pub(crate) fn remove(&self, caller_label: &str, id: &str) -> Result<(), IpcError> {
-        let mut map = lock_or_err(&self.0, "プレビュー登録状態")?;
-        if let Some(entry) = map.get(id) {
+        let mut state = lock_or_err(&self.0, "プレビュー登録状態")?;
+        if let Some(entry) = state.entries.get(id) {
             crate::access::require_matching_viewer_label_str(caller_label, &entry.owner_label)?;
-            map.remove(id);
+            state.entries.remove(id);
         }
         Ok(())
     }
 
     pub(crate) fn remove_for_owner(&self, owner_label: &str) {
-        lock_recover(&self.0).retain(|_, entry| entry.owner_label != owner_label);
+        lock_recover(&self.0)
+            .entries
+            .retain(|_, entry| entry.owner_label != owner_label);
     }
 
     pub(crate) fn clear(&self) {
-        lock_recover(&self.0).clear();
+        lock_recover(&self.0).entries.clear();
     }
 }
 
@@ -156,6 +291,59 @@ mod tests {
 
         store.clear();
         assert!(store.get(id2).is_none());
+    }
+
+    // Feature: プレビュープロトコル共通ストアの所有者保護と容量上限 LRU 回収
+    // Scenario: 別所有者からの既存ID上書きを拒否し、件数・バイト数上限超過時は LRU 順で回収する
+    // Given: max_entries=2, max_total_bytes=10 の OwnedPreviewStore
+    // When: viewer-1 が id1 を登録後に viewer-2 が同 ID 上書きを試み、続いて id2・id3 を登録する
+    // Then: 別所有者の上書きは拒否され、上限超過時は最も古いエントリが LRU 回収される
+    #[test]
+    fn rejects_cross_owner_overwrite_and_evicts_lru_on_limits() {
+        let store = OwnedPreviewStore::<String>::with_limits(2, 10);
+        let id1 = "725b41d8-d3a4-40af-979c-e9feb50e9e11";
+        let id2 = "725b41d8-d3a4-40af-979c-e9feb50e9e12";
+        let id3 = "725b41d8-d3a4-40af-979c-e9feb50e9e13";
+
+        store
+            .insert_with_size(id1.into(), "viewer-1".into(), "a".into(), 6, "Invalid id")
+            .unwrap();
+        assert!(store
+            .insert_with_size(
+                id1.into(),
+                "viewer-2".into(),
+                "hijack".into(),
+                6,
+                "Invalid id"
+            )
+            .is_err());
+        assert_eq!(store.get(id1).as_deref().map(String::as_str), Some("a"));
+
+        // 同一所有者の上書きは許可
+        store
+            .insert_with_size(id1.into(), "viewer-1".into(), "a2".into(), 6, "Invalid id")
+            .unwrap();
+        // 総バイト数 6 + 6 = 12 > 10 なので id1 が LRU 回収される
+        store
+            .insert_with_size(id2.into(), "viewer-2".into(), "b".into(), 6, "Invalid id")
+            .unwrap();
+        assert!(store.get(id1).is_none());
+        assert_eq!(store.get(id2).as_deref().map(String::as_str), Some("b"));
+
+        // 件数上限テスト: id2(2B) + id3(2B) -> id2 参照で id2 が最新 -> id1(2B) 追加で id3 が回収
+        store
+            .insert_with_size(id2.into(), "viewer-2".into(), "b2".into(), 2, "Invalid id")
+            .unwrap();
+        store
+            .insert_with_size(id3.into(), "viewer-2".into(), "c".into(), 2, "Invalid id")
+            .unwrap();
+        assert!(store.get(id2).is_some());
+        store
+            .insert_with_size(id1.into(), "viewer-1".into(), "a3".into(), 2, "Invalid id")
+            .unwrap();
+        assert!(store.get(id3).is_none());
+        assert!(store.get(id2).is_some());
+        assert!(store.get(id1).is_some());
     }
 
     // Feature: プレビュープロトコル共通ストアのpoison耐性

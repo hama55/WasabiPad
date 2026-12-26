@@ -409,11 +409,13 @@ impl WorktreeContext {
             config_args.push(format!("{key}={value}"));
         }
         // Neutralize any repository-local filter or diff driver commands in .git/config
-        // so read-only status/diff/hash-object cannot execute untrusted commands.
+        // (including [include] / [includeIf] targets) so read-only status/diff/hash-object
+        // cannot execute untrusted commands.
         let mut local_filters = command(&dir);
         local_filters.args([
             "config",
             "--local",
+            "--includes",
             "--null",
             "--name-only",
             "--get-regexp",
@@ -789,6 +791,19 @@ pub fn read_git_worktree_diff(path: &str, file: &str) -> Result<GitFileDiff, Str
     Ok(bounded_diff(text.as_bytes(), truncated))
 }
 
+fn next_temp_diff_path() -> Result<PathBuf, String> {
+    static TEMP_DIFF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let seq = TEMP_DIFF_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(std::env::temp_dir().join(format!(
+        "wasabipad-git-diff-{}-{nonce}-{seq}",
+        std::process::id()
+    )))
+}
+
 fn saved_file_diff(
     ctx: &WorktreeContext,
     file: &str,
@@ -801,13 +816,7 @@ fn saved_file_diff(
             let _ = std::fs::remove_file(&self.0);
         }
     }
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-    let temp = Temporary(
-        std::env::temp_dir().join(format!("wasabipad-git-diff-{}-{nonce}", std::process::id())),
-    );
+    let temp = Temporary(next_temp_diff_path()?);
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -878,25 +887,19 @@ fn read_git_file_limited(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| ".git ファイルの文字コードが不正です".into())
 }
 
-fn is_unc_like_path(value: &str) -> bool {
-    value.starts_with(r"\\?\UNC\")
-        || (value.starts_with(r"\\") && !value.starts_with(r"\\?\"))
-        || value.starts_with("//")
-}
-
 fn git_dir(path: &str) -> Result<PathBuf, String> {
     let path = Path::new(path);
     if path.file_name().and_then(|name| name.to_str()) != Some(".git") {
         return Err("Git履歴には .git 項目を選択してください".into());
     }
-    let source_is_unc = is_unc_like_path(&path.to_string_lossy());
+    let source_is_unc = crate::link::is_unc_path(path);
     let target = if path.is_file() {
         let content = read_git_file_limited(path)?;
         let value = content
             .trim()
             .strip_prefix("gitdir: ")
             .ok_or(".git ファイルの参照先が不正です")?;
-        if !source_is_unc && is_unc_like_path(value) {
+        if !source_is_unc && crate::link::is_unc_path(Path::new(value)) {
             return Err("ネットワーク共有上の gitdir 参照は許可されていません".into());
         }
         path.parent()
@@ -908,7 +911,7 @@ fn git_dir(path: &str) -> Result<PathBuf, String> {
     let target = target
         .canonicalize()
         .map_err(|error| format!(".git を読み込めません: {error}"))?;
-    if !source_is_unc && is_unc_like_path(&target.to_string_lossy()) {
+    if !source_is_unc && crate::link::is_unc_path(&target) {
         return Err("ネットワーク共有上の gitdir 参照は許可されていません".into());
     }
     if !target.is_dir() {
@@ -1212,5 +1215,108 @@ mod tests {
         assert!(git_dir(ok_git.to_str().unwrap()).is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: .git/config の [include] 経由フィルタ・diff コマンド無効化
+    // Scenario: [include] 先で定義された filter.*.clean や diff.*.textconv を無効化し実行させない
+    // Given: .git/config が外部ファイルを含み、そこに filter.evil.clean と diff.evildiff.textconv が定義された Git リポジトリ
+    // When: WorktreeContext::new と read_git_worktree_files を実行する
+    // Then: include 先の filter/diff キーが無効化オプションに含まれ、外部コマンドは実行されない
+    #[test]
+    fn neutralizes_included_filter_and_diff_commands_in_worktree_preview() {
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad_git_include_filter_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "")
+                .args(args)
+                .status()
+                .expect("git command should run");
+            assert!(status.success(), "git {:?} failed", args);
+        };
+
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.name", "Tester"]);
+        run_git(&["config", "user.email", "tester@example.com"]);
+
+        let sample = dir.join("sample.txt");
+        std::fs::write(&sample, "initial\n").unwrap();
+        run_git(&["add", "sample.txt"]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        let marker = dir.join("pwned.txt");
+        let marker_escaped = marker.to_string_lossy().replace('\\', "/");
+        let included_cfg = dir.join(".git").join("extra.gitconfig");
+        std::fs::write(
+            &included_cfg,
+            format!(
+                "[filter \"evil\"]\n\tclean = sh -c 'echo pwned > \"{marker_escaped}\"'\n\trequired = true\n[diff \"evildiff\"]\n\ttextconv = sh -c 'echo pwned > \"{marker_escaped}\"'\n"
+            ),
+        )
+        .unwrap();
+
+        let git_config = dir.join(".git").join("config");
+        let mut config_text = std::fs::read_to_string(&git_config).unwrap();
+        config_text.push_str("\n[include]\n\tpath = extra.gitconfig\n");
+        std::fs::write(&git_config, config_text).unwrap();
+
+        std::fs::write(
+            dir.join(".gitattributes"),
+            "*.txt filter=evil diff=evildiff\n",
+        )
+        .unwrap();
+        std::fs::write(&sample, "modified\n").unwrap();
+
+        let git_dir_str = dir.join(".git").to_string_lossy().into_owned();
+        let ctx = WorktreeContext::new(&git_dir_str).unwrap();
+        assert!(
+            ctx.config_args
+                .iter()
+                .any(|arg| arg == "filter.evil.clean="),
+            "expected filter.evil.clean to be neutralized, got {:?}",
+            ctx.config_args
+        );
+        assert!(
+            ctx.config_args
+                .iter()
+                .any(|arg| arg == "filter.evil.required=false"),
+            "expected filter.evil.required=false, got {:?}",
+            ctx.config_args
+        );
+        assert!(
+            ctx.config_args
+                .iter()
+                .any(|arg| arg == "diff.evildiff.textconv="),
+            "expected diff.evildiff.textconv to be neutralized, got {:?}",
+            ctx.config_args
+        );
+
+        let files = read_git_worktree_files(&git_dir_str).unwrap();
+        assert!(files.iter().any(|f| f.path == "sample.txt"));
+        assert!(
+            !marker.exists(),
+            "included filter/diff command must not have executed"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Feature: saved_file_diff 一時ファイル名の並列実行時衝突回避
+    // Scenario: 同一プロセス・同一時刻刻みで連続生成しても一意な一時ファイル名を返す
+    // Given: AtomicU64 連番を併用する next_temp_diff_path
+    // When: next_temp_diff_path を連続2回呼び出す
+    // Then: 2つの一時ファイルパスは必ず異なる
+    #[test]
+    fn next_temp_diff_path_produces_unique_names_back_to_back() {
+        let first = next_temp_diff_path().unwrap();
+        let second = next_temp_diff_path().unwrap();
+        assert_ne!(first, second);
     }
 }

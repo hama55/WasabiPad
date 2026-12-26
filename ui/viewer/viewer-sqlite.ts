@@ -1,4 +1,5 @@
 import type { SqliteCell, SqliteObject, SqlitePreview } from "../api";
+import { ViewportMetrics } from "../shared/viewport-metrics";
 
 const SQLITE_ROW_HEIGHT = 28;
 const SQLITE_OVERSCAN_ROWS = 20;
@@ -158,6 +159,20 @@ export function createSqlitePreviewController(
   let tableBody: HTMLTableSectionElement | null = null;
   let topSpacer: HTMLTableRowElement | null = null;
   let bottomSpacer: HTMLTableRowElement | null = null;
+  const metrics = new ViewportMetrics(
+    () => {
+      const clientHeight = bodyHost.clientHeight || 600;
+      const maxScroll = Math.max(0, metrics.scrollHeight - clientHeight);
+      return { clientHeight, maxScroll };
+    },
+    SQLITE_ROW_HEIGHT,
+  );
+
+  function syncMetricsLineCount(): number {
+    const layoutRows = totalRows ?? knownRows + (hasMore ? pageSize : 0);
+    metrics.lineCount = Math.max(1, layoutRows);
+    return layoutRows;
+  }
 
   function isCurrent(id: number): boolean {
     return !disposed && id === generation;
@@ -320,7 +335,7 @@ export function createSqlitePreviewController(
     return row;
   }
 
-  function renderWindow(start: number, end: number) {
+  function renderWindow(start: number, end: number, anchorRow = start) {
     if (!tableBody || !topSpacer || !bottomSpacer) return;
     currentWindowStart = start;
     currentWindowEnd = end;
@@ -332,21 +347,34 @@ export function createSqlitePreviewController(
     }
     fragment.append(bottomSpacer);
     tableBody.replaceChildren(fragment);
-    const layoutRows = totalRows ?? knownRows + (hasMore ? pageSize : 0);
-    const bottom = Math.max(0, layoutRows - end) * SQLITE_ROW_HEIGHT;
-    topSpacer.firstElementChild!.setAttribute("style", `height:${start * SQLITE_ROW_HEIGHT}px`);
-    bottomSpacer.firstElementChild!.setAttribute("style", `height:${bottom}px`);
+    const layoutRows = syncMetricsLineCount();
+    let topHeight: number;
+    let bottomHeight: number;
+    if (!metrics.scaleMode) {
+      topHeight = start * SQLITE_ROW_HEIGHT;
+      bottomHeight = Math.max(0, layoutRows - end) * SQLITE_ROW_HEIGHT;
+    } else {
+      const renderedHeight = Math.max(0, end - start) * SQLITE_ROW_HEIGHT;
+      const maxTop = Math.max(0, metrics.scrollHeight - renderedHeight);
+      const anchorPx = Math.round(metrics.lineToPx(anchorRow));
+      topHeight = Math.max(0, Math.min(maxTop, anchorPx - Math.max(0, anchorRow - start) * SQLITE_ROW_HEIGHT));
+      bottomHeight = Math.max(0, metrics.scrollHeight - topHeight - renderedHeight);
+    }
+    topSpacer.firstElementChild!.setAttribute("style", `height:${topHeight}px`);
+    bottomSpacer.firstElementChild!.setAttribute("style", `height:${bottomHeight}px`);
     setSummary();
   }
 
   function windowRange() {
-    const firstVisible = Math.max(0, Math.floor(bodyHost.scrollTop / SQLITE_ROW_HEIGHT));
+    syncMetricsLineCount();
+    const firstVisible = Math.max(0, metrics.pxToLine(bodyHost.scrollTop));
     const visibleRows = Math.max(1, Math.ceil((bodyHost.clientHeight || 600) / SQLITE_ROW_HEIGHT));
     const lastPossible = totalRows ?? Math.max(
       knownRows + (hasMore ? pageSize : 0),
       firstVisible + visibleRows + SQLITE_OVERSCAN_ROWS,
     );
     return {
+      firstVisible,
       start: Math.max(0, firstVisible - SQLITE_OVERSCAN_ROWS),
       end: Math.min(lastPossible, firstVisible + visibleRows + SQLITE_OVERSCAN_ROWS),
     };
@@ -431,7 +459,7 @@ export function createSqlitePreviewController(
           await ensurePages(knownRows, knownRows + pageSize, id);
           range = windowRange();
         }
-        renderWindow(range.start, range.end);
+        renderWindow(range.start, range.end, range.firstVisible);
       }
     } catch (error) {
       if (isCurrent(id)) setError(error);
@@ -498,9 +526,10 @@ export function createSqlitePreviewController(
     try {
       if (!pages.has(offset) && !await readPage(offset, false, id)) return;
       if (!isCurrent(id)) return;
+      syncMetricsLineCount();
       const end = Math.min(total, offset + pageSize);
-      renderWindow(offset, end);
-      bodyHost.scrollTop = index * SQLITE_ROW_HEIGHT;
+      renderWindow(offset, end, index);
+      bodyHost.scrollTop = Math.round(metrics.lineToPx(index));
     } catch (error) {
       if (isCurrent(id)) setPageError(error, offset);
     } finally {

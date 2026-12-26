@@ -718,4 +718,48 @@ describe("Feature: settings", () => {
     }
   });
 
+  // Feature: 既定値の深い複製とレガシー移行失敗時の設定保護 (M-12)
+  // Scenario: parseSettingsResult の破損フォールバックと resetUserSettings は既定値オブジェクトを参照共有しない
+  // Given: 破損JSONのパース結果と resetUserSettings() 後の設定値
+  // When: 返された配列・オブジェクトを破壊的に変更してから再度パース/リセットする
+  // Then: DEFAULTS が汚染されず常にクリーンな既定値が返る
+  it("Scenario: 破損フォールバックと resetUserSettings が既定値を深く複製し汚染しない", async () => {
+    const broken = parseSettingsResult("{invalid");
+    expect(broken.corrupted).toBe(true);
+    broken.settings.registeredStrings.push("polluted");
+    broken.settings.autoOpenStandardPreviews.markdown = false;
+
+    const fresh = parseSettingsResult("{invalid");
+    expect(fresh.settings.registeredStrings).toEqual([]);
+    expect(fresh.settings.autoOpenStandardPreviews.markdown).toBe(true);
+
+    await initSettings();
+    resetUserSettings();
+    getSetting("registeredStrings").push("mutated-after-reset");
+    getSetting("autoOpenStandardPreviews").markdown = false;
+
+    resetUserSettings();
+    expect(getSetting("registeredStrings")).toEqual([]);
+    expect(getSetting("autoOpenStandardPreviews").markdown).toBe(true);
+  });
+
+  // Scenario: initSettings のレガシー外部プレビュー移行保存が失敗しても他の読み込み済み設定を保持する
+  // Given: fontSize=22 とレガシー形式の externalPreviewAdapters を持つ設定JSONがあり、updateSetting が失敗する
+  // When: initSettings(onWarning) を実行する
+  // Then: onWarning が呼ばれるが、fontSize=22 は既定値で上書きされず保持される
+  it("Scenario: レガシー移行の flushSettings 失敗時に他の読み込み済み設定を消失させない", async () => {
+    loadSettingsMock.mockResolvedValueOnce(JSON.stringify({
+      fontSize: 22,
+      externalPreviewAdapters: [{ label: "legacy", command: "tool.exe" }],
+    }));
+    updateSettingMock.mockRejectedValueOnce(new Error("disk full"));
+    const onWarning = vi.fn();
+
+    await initSettings(onWarning);
+
+    expect(onWarning).toHaveBeenCalledTimes(1);
+    expect(getSetting("fontSize")).toBe(22);
+    expect(getSetting("externalPreviewAdapters")).toEqual([]);
+  });
+
 });

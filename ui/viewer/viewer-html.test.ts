@@ -124,4 +124,52 @@ describe("Feature: static HTML preview", () => {
     fragmentLink.dispatchEvent(fragmentClick);
     expect(fragmentClick.defaultPrevented).toBe(false);
   });
+
+  // Feature: 静的HTMLプレビューのナビゲーション制限
+  // Scenario: インラインSVG内のxlink:href外部リンク遷移を遮断し、文書内フラグメントだけ許可する
+  // Given: 静的HTMLプレビューのSVG内にxlink:href外部リンク・非名前空間xlink:href外部リンク・文書内#リンクがある
+  // When: それぞれのSVGリンクをクリックする
+  // Then: 外部リンクはpreventDefaultとstopPropagationで遮断し、文書内#リンクだけ許可する
+  it("Scenario: blocks SVG xlink:href external navigation while allowing fragment xlink:href", () => {
+    const { frame } = createHtmlPreview({
+      name: "index.html",
+      html: "<p>hello</p>",
+      baseUrl: null,
+      onContextMenu: () => undefined,
+    });
+    const child = document.implementation.createHTMLDocument("preview");
+    const svgNs = "http://www.w3.org/2000/svg";
+    const xlinkNs = "http://www.w3.org/1999/xlink";
+    const svg = child.createElementNS(svgNs, "svg");
+
+    const externalNsLink = child.createElementNS(svgNs, "a");
+    externalNsLink.setAttributeNS(xlinkNs, "xlink:href", "https://evil.example/phish");
+    const externalAttrLink = child.createElementNS(svgNs, "a");
+    externalAttrLink.setAttribute("xlink:href", "https://evil.example/plain");
+    const fragmentNsLink = child.createElementNS(svgNs, "a");
+    fragmentNsLink.setAttributeNS(xlinkNs, "xlink:href", "#section-svg");
+
+    svg.append(externalNsLink, externalAttrLink, fragmentNsLink);
+    child.body.append(svg);
+    Object.defineProperty(frame, "contentDocument", { configurable: true, value: child });
+    frame.dispatchEvent(new Event("load"));
+
+    let bubbledCount = 0;
+    child.body.addEventListener("click", () => { bubbledCount += 1; });
+
+    const nsClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    externalNsLink.dispatchEvent(nsClick);
+    expect(nsClick.defaultPrevented).toBe(true);
+    expect(bubbledCount).toBe(0);
+
+    const attrClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    externalAttrLink.dispatchEvent(attrClick);
+    expect(attrClick.defaultPrevented).toBe(true);
+    expect(bubbledCount).toBe(0);
+
+    const fragmentClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fragmentNsLink.dispatchEvent(fragmentClick);
+    expect(fragmentClick.defaultPrevented).toBe(false);
+    expect(bubbledCount).toBe(1);
+  });
 });

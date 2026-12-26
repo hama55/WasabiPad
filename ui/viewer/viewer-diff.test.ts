@@ -338,4 +338,51 @@ describe("viewer-diff", () => {
     expect(contentEl.querySelector(".diff-notice.is-error")?.textContent).toContain("テキストではないため比較できません");
     errorController.dispose();
   });
+
+  // Feature: Diff ビューアの追加読み込みインクリメンタル追記
+  // Scenario: 「さらに表示」で既存行 DOM を再構築せず新規 500 行のみを追記する（Unified / Side by Side 両対応）
+  // Given: 1200 行の差分結果を表示した Diff プレビュー
+  // When: Side by Side へ切替えて先頭行の DOM 参照を保持し、「さらに表示」をクリックする
+  // Then: 先頭行の DOM ノード参照が維持されたまま行数が 500 → 1000 行へ増加する
+  it("Scenario: 追加読み込み時に既存行DOMを再構築せず新規行だけを追記する", async () => {
+    const manyRows: TextDiffResult = {
+      status: "ok",
+      message: null,
+      addedLines: 1,
+      removedLines: 0,
+      changeCount: 1,
+      fallback: false,
+      hunks: [{
+        leftStart: 1,
+        leftCount: 1199,
+        rightStart: 1,
+        rightCount: 1200,
+        rows: Array.from({ length: 1200 }, (_, i) => (
+          i === 0
+            ? { kind: "added" as const, leftLine: null, rightLine: 1, text: "line-1", changeGroup: 0 }
+            : { kind: "context" as const, leftLine: i, rightLine: i + 1, text: `line-${i + 1}`, changeGroup: null }
+        )),
+      }],
+    };
+    const controller = createDiffPreviewController(contentEl, summaryEl, {
+      pickTargetFile: vi.fn(),
+      computeDiff: vi.fn().mockResolvedValue(manyRows),
+    }, {
+      docText: "a",
+      docLabel: "a.txt",
+      defaultDir: "C:\\work\\a.txt",
+      initialTargetPath: "C:\\work\\b.txt",
+    });
+
+    await vi.waitFor(() => expect(contentEl.querySelectorAll(".diff-line")).toHaveLength(500));
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="layout-sbs"]')!.click();
+    const firstSbsRowBefore = contentEl.querySelector(".diff-sbs-row");
+    expect(firstSbsRowBefore).not.toBeNull();
+    expect(contentEl.querySelectorAll(".diff-sbs-row")).toHaveLength(500);
+
+    contentEl.querySelector<HTMLButtonElement>('[data-diff-action="load-more"]')!.click();
+    expect(contentEl.querySelectorAll(".diff-sbs-row")).toHaveLength(1000);
+    expect(contentEl.querySelector(".diff-sbs-row")).toBe(firstSbsRowBefore);
+    controller.dispose();
+  });
 });

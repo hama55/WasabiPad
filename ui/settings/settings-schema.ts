@@ -192,10 +192,10 @@ export function parseSettingsResult(text: string): SettingsParseResult {
   try {
     value = JSON.parse(text) as Partial<Settings>;
   } catch {
-    return { settings: { ...DEFAULTS }, corrupted: true };
+    return { settings: structuredClone(DEFAULTS), corrupted: true };
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { settings: { ...DEFAULTS }, corrupted: true };
+    return { settings: structuredClone(DEFAULTS), corrupted: true };
   }
   const rawExternalAdapters = value.externalPreviewAdapters;
   const legacyExternalPreviewAdapters = Array.isArray(rawExternalAdapters)

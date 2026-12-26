@@ -224,6 +224,39 @@ describe("Feature: trusted external preview output", () => {
     expect(wrapper.isConnected).toBe(false);
   });
 
+  // Feature: 外部プレビューのiframe置換タイムアウト保護
+  // Scenario: iframeがload/errorを発火しない場合、上限タイムアウトで失敗扱いにして旧表示を保つ
+  // Given: 旧生成物が表示され、新しいiframeがloadもerrorも発火しない
+  // When: 注入した上限タイムアウト（100ms）が経過する
+  // Then: falseで解決し、保留中iframeを破棄して旧表示を維持する
+  it("Scenario: times out and rolls back when the iframe never emits load or error", async () => {
+    vi.useFakeTimers();
+    try {
+      const content = document.createElement("section");
+      const oldWrapper = document.createElement("div");
+      content.appendChild(oldWrapper);
+      const wrapper = document.createElement("div");
+      const frame = document.createElement("iframe");
+      wrapper.appendChild(frame);
+
+      const opening = commitTrustedExternalHtmlPreview(
+        content,
+        wrapper,
+        frame,
+        () => true,
+        new AbortController().signal,
+        100,
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(opening).resolves.toBe(false);
+      expect(content.firstElementChild).toBe(oldWrapper);
+      expect(wrapper.isConnected).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Feature: 外部プレビュー生成物の悪い入力診断
   // Scenario: 相対パスや未対応拡張子を拒否する
   // Given: 外部出力の候補パスがある

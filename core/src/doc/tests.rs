@@ -4539,3 +4539,68 @@ fn prepare_list_archive_entries_reads_entries_outside_doc() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Feature: HugeBuf 索引未完了時の競合退避保存におけるデータ保全
+// Scenario: インデックス構築が完了していない巨大ファイルで外部変更競合が発生した状態で保存しても退避ファイルが切り捨てられない
+// Given: 初回部分索引状態の巨大ファイルを読み込んだ Doc があり、ディスク上の同ファイルに外部追記が行われている
+// When: 先頭行を編集して元パスへ save() を実行する
+// Then: SaveOutcome::Conflict が返り、退避ファイルに編集済み先頭行から末尾行まで全行が欠落なく保存される
+#[test]
+fn conflicting_save_waits_for_huge_index_before_writing_sidecar() {
+    let dir = std::env::temp_dir().join(format!(
+        "wasabipad_doc_conflict_huge_index_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("conflict_big.txt");
+
+    let pad = "x".repeat(90);
+    let total_lines = 55_000usize;
+    let mut raw = String::with_capacity(total_lines * 100);
+    for i in 0..total_lines {
+        if i > 0 {
+            raw.push('\n');
+        }
+        raw.push_str(&format!("line_{i:06}:{pad}"));
+    }
+    std::fs::write(&path, &raw).unwrap();
+    let initial_stamp = crate::fileio::stamp(&path).unwrap();
+
+    let mut doc = Doc::empty();
+    let file = crate::fileio::open_shared(&path).unwrap();
+    let (huge, enc, eol) = crate::hugebuf::HugeBuf::open(file).unwrap();
+    assert!(!huge.is_index_complete());
+    doc.buf = TextBuffer::from_huge(huge);
+    doc.enc = enc;
+    doc.eol = eol;
+    doc.source = DocumentSource::file(path.clone(), None, Some(initial_stamp));
+
+    doc.edit(p(0, 0), p(0, 0), p(0, 0), "EDITED_", false)
+        .unwrap();
+
+    // 外部変更を模擬（更新時刻を変更してスタンプ競合を発生させる）
+    let ext = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    ext.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    drop(ext);
+    assert_ne!(crate::fileio::stamp(&path).unwrap(), initial_stamp);
+
+    let saved_to = match doc.save(&path, enc, eol).unwrap() {
+        SaveOutcome::Conflict { saved_to } => PathBuf::from(saved_to),
+        other => panic!("expected Conflict outcome, got {other:?}"),
+    };
+
+    assert!(doc.buf.is_index_complete());
+    let sidecar = std::fs::read_to_string(&saved_to).unwrap();
+    let lines: Vec<&str> = sidecar.lines().collect();
+    assert_eq!(lines.len(), total_lines);
+    assert!(lines[0].starts_with("EDITED_line_000000:"));
+    assert_eq!(
+        lines[total_lines - 1],
+        format!("line_{:06}:{pad}", total_lines - 1)
+    );
+
+    drop(doc);
+    let _ = std::fs::remove_dir_all(&dir);
+}

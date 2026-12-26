@@ -1,5 +1,5 @@
 use std::{
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use tauri::http::{Method, Request, Response};
@@ -8,8 +8,8 @@ use crate::{
     html_preview::MAX_HTML_PREVIEW_ASSET_BYTES,
     ipc_error::IpcError,
     preview_store::{
-        not_found_response, parse_preview_request_path, read_bounded_asset, validate_preview_id,
-        OwnedPreviewStore,
+        not_found_response, parse_preview_request_path, read_bounded_asset, scoped_preview_asset,
+        validate_preview_id, OwnedPreviewStore,
     },
 };
 
@@ -88,7 +88,8 @@ impl ExternalHtmlPreviews {
         if bytes.len() as u64 > MAX_HTML_PREVIEW_ASSET_BYTES {
             return Err("External memory preview exceeds asset size limit".into());
         }
-        self.0.insert(
+        let estimated_bytes = bytes.len();
+        self.0.insert_with_size(
             id,
             owner_label,
             ExternalHtmlPreviewSource::Memory {
@@ -96,6 +97,7 @@ impl ExternalHtmlPreviews {
                 mime,
                 bytes,
             },
+            estimated_bytes,
             "Invalid external HTML preview id",
         )
     }
@@ -125,7 +127,7 @@ impl ExternalHtmlPreviews {
                 .ok()?;
             let (mime, len, bytes) = match &*preview {
                 ExternalHtmlPreviewSource::Directory(root) => {
-                    let path = scoped_asset(root, &decoded)?;
+                    let path = scoped_preview_asset(root, &decoded)?;
                     let mime = external_asset_type(&path)?;
                     let (len, bytes) = read_bounded_asset(
                         &path,
@@ -180,36 +182,6 @@ impl ExternalHtmlPreviews {
         })();
         data.unwrap_or_else(not_found_response)
     }
-}
-
-fn scoped_asset(root: &Path, relative: &str) -> Option<PathBuf> {
-    if relative.is_empty() || relative.contains(['\\', ':', '\0']) {
-        return None;
-    }
-    let relative_path = Path::new(relative);
-    let mut current = root.to_path_buf();
-    let mut has_component = false;
-    for component in relative_path.components() {
-        match component {
-            Component::Normal(segment) => {
-                if segment.to_str().is_some_and(|s| s.starts_with('.')) {
-                    return None;
-                }
-                has_component = true;
-                current.push(segment);
-                let meta = std::fs::symlink_metadata(&current).ok()?;
-                if crate::external_preview_runner::is_symlink_or_reparse_point(&meta) {
-                    return None;
-                }
-            }
-            _ => return None,
-        }
-    }
-    if !has_component {
-        return None;
-    }
-    let path = current.canonicalize().ok()?;
-    (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
 fn external_asset_type(path: &Path) -> Option<&'static str> {

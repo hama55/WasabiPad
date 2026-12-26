@@ -331,13 +331,30 @@ export function createViewerMarkdownController(host: ViewerMarkdownControllerHos
     };
     applyDragPos(startPos);
     dragging = true;
+    let dragRafId: number | null = null;
+    let pendingMove: { clientX: number; clientY: number } | null = null;
+    const flushMove = () => {
+      dragRafId = null;
+      if (!dragging || !pendingMove) return;
+      const { clientX, clientY } = pendingMove;
+      pendingMove = null;
+      const pos = markdownPositionFromPoint(article, host.getCurrentState().text, clientX, clientY);
+      if (pos) applyDragPos(pos);
+    };
     const onMove = (moveEvent: MouseEvent) => {
       if (!dragging) return;
-      const pos = markdownPositionFromPoint(article, host.getCurrentState().text, moveEvent.clientX, moveEvent.clientY);
-      if (pos) applyDragPos(pos);
+      pendingMove = { clientX: moveEvent.clientX, clientY: moveEvent.clientY };
+      if (dragRafId === null) {
+        dragRafId = window.requestAnimationFrame(flushMove);
+      }
     };
     const onUp = () => {
       dragging = false;
+      pendingMove = null;
+      if (dragRafId !== null) {
+        window.cancelAnimationFrame(dragRafId);
+        dragRafId = null;
+      }
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       window.removeEventListener("blur", onUp);
@@ -412,12 +429,30 @@ export function createViewerMarkdownController(host: ViewerMarkdownControllerHos
       : undefined;
     const file = imageItem?.getAsFile();
     if (file) {
+      const capturedToken = editToken;
+      const capturedSourcePath = host.getCurrentState().sourcePath;
+      if (capturedToken === undefined) return;
       void file.arrayBuffer().then((buffer) => {
+        if (
+          host.domSignal.aborted
+          || editToken !== capturedToken
+          || host.getCurrentState().sourcePath !== capturedSourcePath
+        ) {
+          return;
+        }
         sendCommand({
           kind: "pasteImage",
           bytes: Array.from(new Uint8Array(buffer)),
           mimeType: file.type || "image/png",
         });
+      }).catch((error) => {
+        if (
+          !host.domSignal.aborted
+          && editToken === capturedToken
+          && host.getCurrentState().sourcePath === capturedSourcePath
+        ) {
+          console.error("貼り付け画像の読み込みに失敗しました", error);
+        }
       });
       return;
     }

@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 pub(crate) const DISALLOWED_SHELL_EXECUTABLES: &[&str] = &[
     "cmd",
@@ -60,23 +61,118 @@ pub(crate) fn is_known_shell_or_interpreter_name(name_lower: &str) -> bool {
     is_known_shell_name(name_lower) || DISALLOWED_INTERPRETER_EXECUTABLES.contains(&name_lower)
 }
 
-pub fn ensure_non_shell_preview_executable(executable: &str) -> Result<(), String> {
+fn normalized_file_name_lower(executable: &str) -> String {
+    let normalized = executable.trim().trim_matches('"');
+    Path::new(normalized)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(normalized)
+        .trim_end_matches(['.', ' '])
+        .to_ascii_lowercase()
+}
+
+fn matches_disallowed_name(name_lower: &str, include_interpreters: bool) -> bool {
+    let known = if include_interpreters {
+        is_known_shell_or_interpreter_name(name_lower)
+    } else {
+        is_known_shell_name(name_lower)
+    };
+    known || has_shell_or_script_extension(name_lower)
+}
+
+fn resolve_executable_via_pathext(
+    executable: &str,
+    path_env: Option<&OsStr>,
+    pathext_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let normalized = executable
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['.', ' ']);
+    if normalized.is_empty() {
+        return None;
+    }
+    let path = Path::new(normalized);
+    if path.extension().is_some() {
+        return None;
+    }
+    let pathext_str = pathext_env
+        .and_then(|v| v.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH");
+    let exts: Vec<&str> = pathext_str
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| ext.starts_with('.') && ext.len() > 1)
+        .collect();
+    if normalized.contains('\\') || normalized.contains('/') || normalized.contains(':') {
+        for ext in &exts {
+            let candidate = PathBuf::from(format!("{normalized}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        return None;
+    }
+    let path_env = path_env?;
+    for dir in std::env::split_paths(path_env) {
+        for ext in &exts {
+            let candidate = dir.join(format!("{normalized}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn is_disallowed_shell_executable_with_env(
+    executable: &str,
+    include_interpreters: bool,
+    path_env: Option<&OsStr>,
+    pathext_env: Option<&OsStr>,
+) -> bool {
+    let file_name = normalized_file_name_lower(executable);
+    if matches_disallowed_name(&file_name, include_interpreters) {
+        return true;
+    }
+    if let Some(resolved) = resolve_executable_via_pathext(executable, path_env, pathext_env) {
+        if let Some(resolved_name) = resolved.file_name().and_then(|name| name.to_str()) {
+            let resolved_lower = resolved_name
+                .trim_end_matches(['.', ' '])
+                .to_ascii_lowercase();
+            if matches_disallowed_name(&resolved_lower, include_interpreters) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn ensure_non_shell_preview_executable_with_env(
+    executable: &str,
+    path_env: Option<&OsStr>,
+    pathext_env: Option<&OsStr>,
+) -> Result<(), String> {
     let trimmed = executable.trim();
     if trimmed.is_empty() {
         return Err("実行ファイルが指定されていません".to_string());
     }
-    let file_name = Path::new(trimmed)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or(trimmed)
-        .to_ascii_lowercase();
-    if is_known_shell_name(&file_name) || has_shell_or_script_extension(&file_name) {
+    if is_disallowed_shell_executable_with_env(trimmed, false, path_env, pathext_env) {
         return Err(
             "コマンド出力プレビューではシェルやスクリプト実行ファイルを直接指定できません"
                 .to_string(),
         );
     }
     Ok(())
+}
+
+pub fn ensure_non_shell_preview_executable(executable: &str) -> Result<(), String> {
+    ensure_non_shell_preview_executable_with_env(
+        executable,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("PATHEXT").as_deref(),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,5 +300,74 @@ mod tests {
             vec!["tool.exe", r#"--arg="v""#, "{path}"]
         );
         assert!(split_template_tokens("tool.exe \"unclosed").is_none());
+    }
+
+    // Feature: 外部プレビュー実行ファイルの Windows 末尾ドット・空白正規化と PATHEXT 解決検証
+    // Scenario: 末尾ドット・空白付きのシェルやスクリプト実行ファイル名を拒否する
+    //   Given 末尾ドットや空白が付与された cmd.exe. / powershell.exe.. / run.bat. / script.cmd. などの指定
+    //   When ensure_non_shell_preview_executable_with_env を呼ぶ
+    //   Then すべてシェル・スクリプト扱いとしてエラーを返す
+    #[test]
+    fn rejects_trailing_dots_and_spaces_on_shell_and_script_names() {
+        for candidate in [
+            "cmd.exe.",
+            "C:\\Windows\\System32\\cmd.exe..",
+            "powershell.exe. ",
+            "run.bat.",
+            "C:\\tools\\script.cmd. .",
+        ] {
+            assert!(
+                ensure_non_shell_preview_executable_with_env(candidate, None, None).is_err(),
+                "expected rejection for {candidate}"
+            );
+        }
+        assert!(ensure_non_shell_preview_executable_with_env("plantuml.exe.", None, None).is_ok());
+    }
+
+    // Scenario: 拡張子なし実行ファイルが PATHEXT で .bat / .cmd に解決される場合は拒否し、.exe 優先時は許可する
+    //   Given 一時ディレクトリに wrap.bat、cmdwrap.cmd、dual.exe + dual.cmd を配置し PATH と PATHEXT を指定する
+    //   When ensure_non_shell_preview_executable_with_env をそれぞれ呼ぶ
+    //   Then wrap と cmdwrap は拒否され、.exe が先に解決される dual は許可される
+    #[test]
+    fn rejects_pathext_resolved_batch_and_cmd_in_preview_executable() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad_preview_pathext_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("wrap.bat"), "@echo off\r\n").unwrap();
+        std::fs::write(root.join("cmdwrap.cmd"), "@echo off\r\n").unwrap();
+        std::fs::write(root.join("dual.exe"), b"MZ").unwrap();
+        std::fs::write(root.join("dual.cmd"), "@echo off\r\n").unwrap();
+
+        let path_env = root.as_os_str();
+        let pathext = OsStr::new(".EXE;.CMD;.BAT");
+        assert!(ensure_non_shell_preview_executable_with_env(
+            "wrap",
+            Some(path_env),
+            Some(pathext)
+        )
+        .is_err());
+        assert!(ensure_non_shell_preview_executable_with_env(
+            "wrap.",
+            Some(path_env),
+            Some(pathext)
+        )
+        .is_err());
+        assert!(ensure_non_shell_preview_executable_with_env(
+            "cmdwrap",
+            Some(path_env),
+            Some(pathext)
+        )
+        .is_err());
+        assert!(ensure_non_shell_preview_executable_with_env(
+            "dual",
+            Some(path_env),
+            Some(pathext)
+        )
+        .is_ok());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

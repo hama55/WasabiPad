@@ -532,4 +532,60 @@ describe("Feature: SQLite viewer", () => {
     );
     controller.dispose();
   });
+
+  // Feature: SQLiteプレビューの大規模テーブル向けスケーリング仮想スクロール
+  // Scenario: 200万行テーブルでもスペーサー合計高さがブラウザ上限を超過せず、後半行へ移動できる
+  // Given: totalRows=2,000,000 の SQLite テーブル
+  // When: 初期表示し、さらに 1,500,000 行目へ「表示位置へ移動」する
+  // Then: スペーサー高さは 5,000,000px 以内に収まり、1,500,000 行目を含むページが取得・描画される
+  it("Scenario: 200万行テーブルを MAX_SAFE_HEIGHT 以内にスケーリングし後半行へ移動できる", async () => {
+    const host = document.createElement("div");
+    const summary = document.createElement("span");
+    const totalRows = 2_000_000;
+    const read = vi.fn(async (
+      _path: string,
+      _selectedName: string | null,
+      offset: number,
+      limit: number,
+    ) => preview({
+      rows: Array.from({ length: Math.min(limit, totalRows - offset) }, (_, i) => [
+        { kind: "integer", value: String(offset + i + 1) },
+      ]),
+      hasMore: offset + limit < totalRows,
+      totalRows,
+    }));
+    const controller = createSqlitePreviewController(host, summary, "C:\\work\\huge.sqlite", {
+      read,
+      getRowLimit: () => 50,
+    });
+    const bodyHost = host.querySelector<HTMLElement>(".sqlite-table-wrap")!;
+    Object.defineProperty(bodyHost, "clientHeight", { configurable: true, value: 600 });
+
+    await controller.load();
+    const spacerPx = (pos: "top" | "bottom") => {
+      const style = host.querySelector<HTMLElement>(`.sqlite-spacer-${pos} > td`)?.getAttribute("style") ?? "";
+      const match = style.match(/height:(\d+)px/);
+      return match ? Number(match[1]) : 0;
+    };
+    expect(spacerPx("top") + spacerPx("bottom")).toBeLessThanOrEqual(5_000_000);
+
+    const gotoInput = host.querySelector<HTMLInputElement>("[data-action=sqlite-goto-input]")!;
+    gotoInput.value = "1500000";
+    host.querySelector<HTMLFormElement>(".sqlite-goto")!
+      .dispatchEvent(new SubmitEvent("submit", { cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(read).toHaveBeenCalledWith(
+        "C:\\work\\huge.sqlite",
+        "items",
+        1_499_950,
+        50,
+        false,
+      );
+      expect(spacerPx("top")).toBeGreaterThan(0);
+    });
+    expect(spacerPx("top") + spacerPx("bottom")).toBeLessThanOrEqual(5_000_000);
+    expect(bodyHost.scrollTop).toBeLessThanOrEqual(5_000_000);
+    controller.dispose();
+  });
 });

@@ -507,24 +507,75 @@ export function markdownPositionFromPoint(
   }
   const textNode = bestSpan.textNode;
   const len = textNode.length;
-  let bestOffset = 0;
-  let bestDist = Infinity;
-  const range = document.createRange();
-  for (let i = 0; i <= len; i++) {
-    range.setStart(textNode, i);
-    range.collapse(true);
-    const rect = firstUsableRect(range.getClientRects?.() ?? [], rangeBoundingRect(range));
-    if (!rect) continue;
-    const dy = clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
-    const dx = Math.abs(clientX - rect.left);
-    const dist = dy * 1000 + dx;
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestOffset = i;
-    }
-  }
+  const bestOffset = findNearestTextOffset(textNode, clientX, clientY);
   const sourceOffset = markdownSourceOffsetForDisplayOffset(bestSpan.start, bestSpan.end, len, bestOffset);
   return markdownSourcePositionAtOffset(sourceText, sourceOffset);
+}
+
+function caretOffsetFromDocumentPoint(textNode: Text, clientX: number, clientY: number): number | null {
+  const doc = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node | null; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  if (typeof doc.caretPositionFromPoint === "function") {
+    const pos = doc.caretPositionFromPoint(clientX, clientY);
+    if (pos && pos.offsetNode === textNode) return Math.max(0, Math.min(textNode.length, pos.offset));
+  }
+  if (typeof doc.caretRangeFromPoint === "function") {
+    const range = doc.caretRangeFromPoint(clientX, clientY);
+    if (range && range.startContainer === textNode) return Math.max(0, Math.min(textNode.length, range.startOffset));
+  }
+  return null;
+}
+
+function findNearestTextOffset(textNode: Text, clientX: number, clientY: number): number {
+  const nativeOffset = caretOffsetFromDocumentPoint(textNode, clientX, clientY);
+  if (nativeOffset !== null) return nativeOffset;
+
+  const len = textNode.length;
+  if (len === 0) return 0;
+  const range = document.createRange();
+  const rectAt = (offset: number): DOMRect | null => {
+    range.setStart(textNode, offset);
+    range.collapse(true);
+    return firstUsableRect(range.getClientRects?.() ?? [], rangeBoundingRect(range));
+  };
+  const distOf = (rect: DOMRect): number => {
+    const dy = clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
+    const dx = Math.abs(clientX - rect.left);
+    return dy * 1000 + dx;
+  };
+
+  let lo = 0;
+  let hi = len;
+  let bestOffset = 0;
+  let bestDist = Infinity;
+  const consider = (offset: number, rect: DOMRect | null) => {
+    if (!rect) return;
+    const dist = distOf(rect);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestOffset = offset;
+    }
+  };
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const rect = rectAt(mid);
+    if (!rect) break;
+    consider(mid, rect);
+    if (clientY < rect.top || (clientY <= rect.bottom && clientX < rect.left)) {
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  for (const candidate of [lo - 1, lo, hi, hi + 1]) {
+    if (candidate >= 0 && candidate <= len) {
+      consider(candidate, rectAt(candidate));
+    }
+  }
+  return bestOffset;
 }
 
 export function scrollMarkdownOverlayCaret(

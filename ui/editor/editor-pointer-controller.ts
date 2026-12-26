@@ -137,6 +137,7 @@ export class EditorPointerController {
       return;
     }
     this.host.moveTo(pos, e.shiftKey);
+    this.host.getDragCleanup()?.();
     const move = (ev: MouseEvent) => {
       const hit = document.elementFromPoint?.(ev.clientX, ev.clientY);
       const p = hit?.closest(".ve-gutter")
@@ -148,9 +149,11 @@ export class EditorPointerController {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       window.removeEventListener("blur", cancel);
+      if (this.host.getDragCleanup() === cleanup) this.host.setDragCleanup(null);
     };
     const up = () => cleanup();
     const cancel = () => cleanup();
+    this.host.setDragCleanup(cleanup);
     window.addEventListener("blur", cancel);
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
@@ -200,11 +203,13 @@ export class EditorPointerController {
       this.host.notifyCursor();
     };
     update(e);
+    this.host.getDragCleanup()?.();
     const move = (ev: MouseEvent) => update(ev);
     const cleanup = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       window.removeEventListener("blur", cancel);
+      if (this.host.getDragCleanup() === cleanup) this.host.setDragCleanup(null);
     };
     const cancel = () => {
       cleanup();
@@ -214,6 +219,7 @@ export class EditorPointerController {
       cleanup();
       this.host.syncCaretVisibility();
     };
+    this.host.setDragCleanup(cleanup);
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
     window.addEventListener("blur", cancel);

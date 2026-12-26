@@ -158,7 +158,8 @@ pub(crate) async fn doc_find(
         let emit_flag = Arc::clone(&flag);
         let on_progress = |scanned_bytes, total_bytes, scanned_lines, total_lines| {
             if app
-                .emit(
+                .emit_to(
+                    crate::access::MAIN_WINDOW_LABEL,
                     EVENT_DOC_FIND_PROGRESS,
                     DocFindProgress {
                         search_id,
@@ -225,7 +226,14 @@ pub(crate) async fn doc_search_all(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let emit_flag = Arc::clone(&flag);
         let on_batch = |batch| {
-            if app.emit(EVENT_DOC_SEARCH_ALL_BATCH, batch).is_err() {
+            if app
+                .emit_to(
+                    crate::access::MAIN_WINDOW_LABEL,
+                    EVENT_DOC_SEARCH_ALL_BATCH,
+                    batch,
+                )
+                .is_err()
+            {
                 emit_flag.store(true, Ordering::Relaxed);
             }
         };

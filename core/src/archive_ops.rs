@@ -24,7 +24,25 @@ pub(crate) enum ArchiveCommandOutcome {
 struct CachedArchiveAsset {
     archive: PathBuf,
     entry: String,
-    bytes: Vec<u8>,
+    bytes: Zeroizing<Vec<u8>>,
+}
+
+fn archive_password_key(path: &Path) -> PathBuf {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let normalized = crate::link::normalize_display_path(&resolved);
+    #[cfg(windows)]
+    {
+        PathBuf::from(
+            normalized
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_ascii_lowercase(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        normalized
+    }
 }
 
 pub(crate) fn is_7z_classified_path(path: &Path, open_as: Option<OpenAs>) -> bool {
@@ -71,7 +89,7 @@ pub struct ArchiveAssetReadPlan {
     password: Zeroizing<String>,
     archive_port: Arc<dyn ArchivePort>,
     asset_is_pdf: bool,
-    prepared_bytes: Option<Vec<u8>>,
+    prepared_bytes: Option<Zeroizing<Vec<u8>>>,
     max_bytes: usize,
     size_error_label: &'static str,
     allow_legacy_zip_fallback: bool,
@@ -90,7 +108,7 @@ impl ArchiveAssetReadPlan {
         let fingerprint = cache_allowed
             .then(|| preview_cache::fingerprint(&self.archive))
             .flatten();
-        if let Some(bytes) = self.prepared_bytes {
+        if let Some(mut bytes) = self.prepared_bytes {
             if bytes.len() > self.max_bytes {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -98,7 +116,7 @@ impl ArchiveAssetReadPlan {
                 ));
             }
             preview_cache::save_cached(cache, cache_key.as_deref(), fingerprint.as_deref(), &bytes);
-            return Ok(bytes);
+            return Ok(std::mem::take(&mut *bytes));
         }
         if let Some(bytes) =
             preview_cache::load_cached(cache, cache_key.as_deref(), fingerprint.as_deref())
@@ -198,7 +216,8 @@ pub(crate) struct ArchiveSession {
     asset: Option<CachedArchiveAsset>,
     // 7z/zip のパスワードをアーカイブ絶対パス単位でメモリ保持する (ディスクへは残さず Drop 時にゼロ化)。
     // 同じフォルダ内の複数の 7z を行き来しても都度入力し直さずに済む。
-    passwords: HashMap<PathBuf, Zeroizing<String>>,
+    // Windows の大小文字・区切り文字・\\?\ プレフィックス差異を吸収するため正規化キーで管理する。
+    passwords: HashMap<PathBuf, (PathBuf, Zeroizing<String>)>,
     port: Arc<dyn ArchivePort>,
 }
 
@@ -228,11 +247,9 @@ impl ArchiveSession {
     }
 
     pub(crate) fn clear_cached_asset_for(&mut self, archive: &Path) {
-        if self
-            .asset
-            .as_ref()
-            .is_some_and(|asset| crate::document_source::equivalent_existing_path(&asset.archive, archive))
-        {
+        if self.asset.as_ref().is_some_and(|asset| {
+            crate::document_source::equivalent_existing_path(&asset.archive, archive)
+        }) {
             self.asset = None;
         }
     }
@@ -256,33 +273,39 @@ impl ArchiveSession {
 
     pub(crate) fn password(&self, archive: &Path) -> &str {
         self.passwords
-            .get(archive)
-            .map(|value| value.as_str())
+            .get(&archive_password_key(archive))
+            .map(|(_, value)| value.as_str())
             .unwrap_or("")
     }
 
     pub(crate) fn has_password(&self, archive: &Path) -> bool {
-        self.passwords.contains_key(archive)
+        self.passwords.contains_key(&archive_password_key(archive))
     }
 
     pub(crate) fn password_paths(&self) -> Vec<PathBuf> {
-        self.passwords.keys().cloned().collect()
+        self.passwords
+            .values()
+            .map(|(path, _)| path.clone())
+            .collect()
     }
 
     pub(crate) fn clear_password(&mut self, archive: &Path) -> bool {
-        self.passwords.remove(archive).is_some()
+        self.passwords
+            .remove(&archive_password_key(archive))
+            .is_some()
     }
 
     pub(crate) fn clear_all_passwords(&mut self) -> Vec<PathBuf> {
-        self.passwords.drain().map(|(path, _)| path).collect()
+        self.passwords.drain().map(|(_, (path, _))| path).collect()
     }
 
     pub(crate) fn set_password(&mut self, path: PathBuf, password: &str) {
+        let key = archive_password_key(&path);
         if password.is_empty() {
-            self.passwords.remove(&path);
+            self.passwords.remove(&key);
         } else {
             self.passwords
-                .insert(path, Zeroizing::new(password.to_string()));
+                .insert(key, (path, Zeroizing::new(password.to_string())));
         }
     }
 
@@ -307,7 +330,7 @@ impl ArchiveSession {
                 crate::archive_port::PASSWORD_ERROR_MARKER
             ))
         {
-            self.passwords.remove(archive);
+            self.passwords.remove(&archive_password_key(archive));
         }
         annotated
     }
@@ -400,7 +423,7 @@ impl ArchiveSession {
                 self.asset = Some(CachedArchiveAsset {
                     archive: archive.to_path_buf(),
                     entry: entry.to_string(),
-                    bytes,
+                    bytes: Zeroizing::new(bytes),
                 });
                 return Ok((String::new(), None, true, entry_open_as));
             }
@@ -441,7 +464,7 @@ impl ArchiveSession {
                     self.asset = Some(CachedArchiveAsset {
                         archive: archive.to_path_buf(),
                         entry: entry.to_string(),
-                        bytes,
+                        bytes: Zeroizing::new(bytes),
                     });
                     return Ok((String::new(), None, true, entry_open_as));
                 }
@@ -478,7 +501,7 @@ impl ArchiveSession {
             self.asset = Some(CachedArchiveAsset {
                 archive: archive.to_path_buf(),
                 entry: entry.to_string(),
-                bytes,
+                bytes: Zeroizing::new(bytes),
             });
             return Ok((String::new(), None, true, entry_open_as));
         }
@@ -492,7 +515,7 @@ impl ArchiveSession {
                 self.asset = Some(CachedArchiveAsset {
                     archive: archive.to_path_buf(),
                     entry: entry.to_string(),
-                    bytes,
+                    bytes: Zeroizing::new(bytes),
                 });
             }
             return Ok((sanitized, None, true, entry_open_as));
@@ -745,7 +768,7 @@ mod tests {
             password: Zeroizing::new(String::new()),
             archive_port: Arc::new(StubArchivePort),
             asset_is_pdf: false,
-            prepared_bytes: Some(vec![0u8; 8]),
+            prepared_bytes: Some(Zeroizing::new(vec![0u8; 8])),
             max_bytes: 4,
             size_error_label: "too large",
             allow_legacy_zip_fallback: false,
@@ -769,7 +792,7 @@ mod tests {
         session.asset = Some(CachedArchiveAsset {
             archive: a.clone(),
             entry: "pic.png".to_string(),
-            bytes: vec![1, 2, 3],
+            bytes: Zeroizing::new(vec![1, 2, 3]),
         });
 
         assert!(session.has_password(&a));
@@ -784,5 +807,34 @@ mod tests {
         let remaining = session.clear_all_passwords();
         assert_eq!(remaining, vec![b]);
         assert!(session.password_paths().is_empty());
+    }
+
+    // Feature: Windows パス表記揺れを吸収した機密アーカイブパスワード管理
+    // Scenario: 大小文字・区切り文字・\\?\ プレフィックス違いの同一パスでパスワード取得・誤パスワード破棄・選択破棄が一貫動作する
+    // Given: C:\Work\Secret.7z でパスワードを登録した ArchiveSession
+    // When: c:/work/secret.7z や \\?\C:\WORK\SECRET.7Z で password / has_password / annotate_and_prune_error / clear_password を呼ぶ
+    // Then: 表記揺れがあっても同一アーカイブとして取得・破棄できる
+    #[cfg(windows)]
+    #[test]
+    fn normalizes_windows_path_variants_for_archive_passwords() {
+        let mut session = ArchiveSession::new(Arc::new(StubArchivePort));
+        let original = PathBuf::from(r"C:\Work\Secret.7z");
+        let slash_lower = Path::new("c:/work/secret.7z");
+        let verbatim_upper = Path::new(r"\\?\C:\WORK\SECRET.7Z");
+
+        session.set_password(original.clone(), "top-secret");
+        assert!(session.has_password(slash_lower));
+        assert!(session.has_password(verbatim_upper));
+        assert_eq!(session.password(slash_lower), "top-secret");
+        assert_eq!(session.password(verbatim_upper), "top-secret");
+
+        let wrong_err = io::Error::new(io::ErrorKind::PermissionDenied, "Wrong password");
+        let annotated = session.annotate_and_prune_error(verbatim_upper, wrong_err);
+        assert!(annotated.to_string().contains(":wrong"));
+        assert!(!session.has_password(&original));
+
+        session.set_password(original.clone(), "pass-2");
+        assert!(session.clear_password(slash_lower));
+        assert!(!session.has_password(&original));
     }
 }

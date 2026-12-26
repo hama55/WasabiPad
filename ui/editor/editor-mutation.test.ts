@@ -195,4 +195,52 @@ describe("Feature: EditorMutationController", () => {
     expect(document.calls.filter((call) => call.startsWith("lines(0,"))).toHaveLength(0);
     expect(document.text().endsWith("- item\n- ")).toBe(true);
   });
+
+  // Feature: 直列化キュー内での選択状態評価 (H-7)
+  // Scenario: 選択中に Backspace を連続入力しても2発目が空削除にならず直前の1文字を消す
+  // Given: `abcdef` の `def` (0:3..0:6) を選択している
+  // When: 1発目の backspace() 完了を待たずに2発目の backspace() を連続実行する
+  // Then: 1発目で `def` が消え、2発目は選択解除後の状態を見て `c` を消し `ab` になる
+  it("Scenario: 選択中の連続 Backspace で2発目が選択解除後のキャレットから1文字削除する", async () => {
+    const { document, selection, controller } = setup("abcdef");
+    selection.anchor = { line: 0, col: 3 };
+    selection.caret = { line: 0, col: 6 };
+
+    const first = controller.backspace();
+    const second = controller.backspace();
+    await Promise.all([first, second]);
+
+    expect(document.text()).toBe("ab");
+  });
+
+  // Scenario: 選択中に Delete を連続入力しても2発目が空削除にならず直後の1文字を消す
+  // Given: `abcdef` の `abc` (0:0..0:3) を選択している
+  // When: 1発目の deleteForward() 完了を待たずに2発目の deleteForward() を連続実行する
+  // Then: 1発目で `abc` が消え、2発目は選択解除後の状態を見て `d` を消し `ef` になる
+  it("Scenario: 選択中の連続 Delete で2発目が選択解除後のキャレット直後を1文字削除する", async () => {
+    const { document, selection, controller } = setup("abcdef");
+    selection.anchor = { line: 0, col: 0 };
+    selection.caret = { line: 0, col: 3 };
+
+    const first = controller.deleteForward();
+    const second = controller.deleteForward();
+    await Promise.all([first, second]);
+
+    expect(document.text()).toBe("ef");
+  });
+
+  // Scenario: 矩形削除直後に await せず insertText を積んでもマルチキャレットへ挿入される
+  // Given: 2行の1〜3列を矩形選択している
+  // When: deleteSel() と insertText("X") を連続で呼び出す
+  // Then: 矩形削除後に生成された2個のキャレットへ X が挿入される
+  it("Scenario: 矩形削除と文字入力を連続キュー投入してもマルチキャレットへ挿入される", async () => {
+    const { document, selection, controller } = setup("abcd\nEFGH");
+    selection.setBlock({ line: 0, col: 1 }, { line: 1, col: 3 });
+
+    const del = controller.deleteSel();
+    const ins = controller.insertText("X");
+    await Promise.all([del, ins]);
+
+    expect(document.text()).toBe("aXd\nEXH");
+  });
 });

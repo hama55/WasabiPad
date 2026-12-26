@@ -1747,3 +1747,36 @@ it("Scenario: USER_ACTIVITY_MESSAGE を転送し、clearIfArchiveIn で通常文
   );
   host.remove();
 });
+
+// Feature: 外部HTMLプレビュー表示待ちのタイムアウト保護
+// Scenario: ビューアがDISPLAY_COMMITTED/FAILEDを返さない場合、externalOpenTimeoutMs超過でnull解決しリソース解放する
+// Given: externalOpenTimeoutMs=100 と onExternalOutputReleased を設定した InlinePreview
+// When: 外部HTMLの open() を開始し、応答を返さずに 100ms 経過させる
+// Then: open() が null で解決して永続ロックせず、onExternalOutputReleased が呼ばれる
+it("Scenario: 外部HTMLプレビューのopen待ちがタイムアウトしたらnullで解除し外部出力を解放する", async () => {
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const onExternalOutputReleased = vi.fn();
+    const preview = new InlinePreview(host, {
+      externalOpenTimeoutMs: 100,
+      onExternalOutputReleased,
+    });
+    const frame = host.querySelector("iframe")!;
+    window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow,
+      origin: window.location.origin,
+      data: { type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE },
+    }));
+
+    const opening = preview.open("html", "source", null, "C:\\work\\hung.html");
+    await vi.advanceTimersByTimeAsync(100);
+
+    await expect(opening).resolves.toBeNull();
+    expect(onExternalOutputReleased).toHaveBeenCalledWith("C:\\work\\hung.html");
+  } finally {
+    host.remove();
+    vi.useRealTimers();
+  }
+});

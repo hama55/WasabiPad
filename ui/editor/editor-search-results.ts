@@ -605,4 +605,9 @@ export class EditorSearchResults {
       if (generation === this.renderGeneration) this.panel.status.textContent = String(error);
     }
   }
+
+  dispose(): void {
+    this.cancelActive();
+    this.panel.dispose();
+  }
 }

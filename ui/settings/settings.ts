@@ -4,7 +4,6 @@
 import type { WorkspaceSearchOptions } from "../api";
 import { loadSettings as loadSettingsJson, updateSetting } from "../api";
 import { clampSearchOptions, DEFAULT_SEARCH_OPTIONS } from "../shared/workspace-search-options";
-import { DEFAULT_ENABLED_STANDARD_PREVIEWS } from "../shared/viewer-formats";
 import {
   DEFAULT_USER_SETTINGS,
   DEFAULTS,
@@ -23,7 +22,7 @@ export type SettingListener<K extends keyof Settings> = (
   previous: Settings[K],
 ) => void;
 
-let cache: Settings = { ...DEFAULTS };
+let cache: Settings = structuredClone(DEFAULTS);
 const queuedSaves = new Map<keyof Settings, string>();
 let draining: Promise<void> | null = null;
 const saveErrors = new Map<keyof Settings, unknown>();
@@ -64,7 +63,13 @@ export async function initSettings(
     cache = parsed.settings;
     if (parsed.legacyExternalPreviewAdapters) {
       setSetting("externalPreviewAdapters", []);
-      await flushSettings();
+      try {
+        await flushSettings();
+      } catch (migrationError) {
+        console.error("レガシー外部プレビュー設定の移行保存に失敗しました", migrationError);
+        warning = migrationError;
+        shouldWarn = true;
+      }
     }
     if (parsed.corrupted) {
       warning = new Error("設定JSONが壊れているため、既定値を使用しました");
@@ -73,7 +78,7 @@ export async function initSettings(
     }
   } catch (error) {
     console.error("設定を読み込めませんでした", error);
-    cache = { ...DEFAULTS };
+    cache = structuredClone(DEFAULTS);
     warning = error;
     shouldWarn = true;
   }
@@ -130,10 +135,7 @@ export function resetUserSettings(): void {
 }
 
 function resetUserSetting<K extends UserSettingKey>(key: K): void {
-  const value = key === "enabledStandardPreviews"
-    ? { ...DEFAULT_ENABLED_STANDARD_PREVIEWS }
-    : DEFAULT_USER_SETTINGS[key];
-  setSetting(key, value as Settings[K]);
+  setSetting(key, structuredClone(DEFAULT_USER_SETTINGS[key]) as Settings[K]);
 }
 
 export async function flushSettings(): Promise<void> {

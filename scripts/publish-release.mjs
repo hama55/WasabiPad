@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isReleaseTag, root } from "./version.mjs";
+import { isReleaseTag, RELEASE_TAG_PREFIX, root } from "./version.mjs";
 
 const DEFAULT_ATTEMPTS = 5;
 
@@ -72,12 +72,18 @@ export async function publishRelease(
   );
 }
 
-function releaseAssets() {
-  const releaseDir = resolve(root, "release");
+export function releaseAssets(tag, { releaseDir = resolve(root, "release") } = {}) {
+  if (!isReleaseTag(tag)) {
+    throw new Error(`不正なリリースタグです: ${tag}`);
+  }
+  const version = tag.slice(RELEASE_TAG_PREFIX.length);
   const installers = readdirSync(releaseDir)
     .filter((name) => name.endsWith("-setup.exe"));
   if (installers.length !== 1) {
     throw new Error(`setup.exeは1個必要です。検出数: ${installers.length}`);
+  }
+  if (!installers[0].includes(`_${version}_`)) {
+    throw new Error(`setup.exeのバージョンがタグ ${tag} と一致しません: ${installers[0]}`);
   }
   const assets = [
     resolve(releaseDir, "wasabipad.exe"),
@@ -92,5 +98,5 @@ if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   if (!isReleaseTag(tag)) {
     throw new Error("Usage: node scripts/publish-release.mjs <vmajor.minor.patch>");
   }
-  await publishRelease(tag, releaseAssets());
+  await publishRelease(tag, releaseAssets(tag));
 }

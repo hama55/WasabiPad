@@ -135,6 +135,7 @@ export class TabManager {
     // アーカイブ内項目を復元する際に必要な、書庫側の明示形式。
     archiveOpenAs?: OpenAs;
   }>();
+  private static readonly MAX_CLOSED_TABS = 50;
   private closedTabs: { tab: StoredTab; index: number; replacementId?: string }[] = [];
   private view: TabBarView;
   private newMemoPending = Promise.resolve();
@@ -570,7 +571,7 @@ export class TabManager {
     this.pendingTabOpen = null;
     const cancel = this.ports.cancelDocumentOpen();
     pending.abort();
-    const cancellation = Promise.all([cancel, operation]).then(() => {});
+    const cancellation = Promise.allSettled([cancel, operation]).then(() => {});
     this.cancellingOpen = cancellation;
     try {
       await cancellation;
@@ -666,7 +667,7 @@ export class TabManager {
         const leavingIndex = this.tabs.findIndex((item) => item.id === leavingTab.id);
         if (leavingIndex >= 0) {
           const snapshot = this.state.tabs[leavingIndex];
-          this.closedTabs.push({ tab: snapshot, index: leavingIndex });
+          this.recordClosedTabs({ tab: snapshot, index: leavingIndex });
           this.tabs.splice(leavingIndex, 1);
           this.workspaceStates.delete(leavingTab.id);
           this.findHighlightStates.delete(leavingTab.id);
@@ -703,7 +704,7 @@ export class TabManager {
           activeRemoved = true;
           removedActiveIndex = index;
         }
-        this.closedTabs.push({ tab: snapshots[index], index });
+        this.recordClosedTabs({ tab: snapshots[index], index });
         this.workspaceStates.delete(tab.id);
         this.findHighlightStates.delete(tab.id);
         this.openAsStates.delete(tab.id);
@@ -1027,7 +1028,7 @@ export class TabManager {
           await this.doc.newFile(false, replacement.draftDirectory ?? null);
           this.ports.findHighlight?.restore(null);
         });
-        this.closedTabs.push({ ...closed, replacementId: replacement.id });
+        this.recordClosedTabs({ ...closed, replacementId: replacement.id });
       } finally {
         if (this.transitionTarget === id) this.transitionTarget = null;
       }
@@ -1058,7 +1059,7 @@ export class TabManager {
           await this.loadActive();
           return true;
         });
-        this.closedTabs.push(closed);
+        this.recordClosedTabs(closed);
       } finally {
         if (this.transitionTarget === id) this.transitionTarget = null;
       }
@@ -1068,7 +1069,7 @@ export class TabManager {
       this.findHighlightStates.delete(id);
       this.tabs.splice(initialIndex, 1);
       this.renderAndPersist();
-      this.closedTabs.push(closed);
+      this.recordClosedTabs(closed);
     }
   }
 
@@ -1520,8 +1521,16 @@ export class TabManager {
       else kept.push(tab);
     });
     this.tabs = kept;
-    this.closedTabs.push(...closed);
+    this.recordClosedTabs(...closed);
     this.renderAndPersist();
+  }
+
+  private recordClosedTabs(...entries: { tab: StoredTab; index: number; replacementId?: string }[]) {
+    if (entries.length === 0) return;
+    this.closedTabs.push(...entries);
+    if (this.closedTabs.length > TabManager.MAX_CLOSED_TABS) {
+      this.closedTabs.splice(0, this.closedTabs.length - TabManager.MAX_CLOSED_TABS);
+    }
   }
 
   private cancelScheduledCursorPersist() {
@@ -1574,12 +1583,7 @@ export class TabManager {
       const wasActive = id === this.activeId;
       const confidentialPaths = wasActive ? await this.ports.confidentialArchive?.listPaths() ?? [] : [];
       if (wasActive && !(await this.doc.confirmDiscard())) return;
-      if (wasActive) {
-        this.rememberActiveView();
-        if (confidentialPaths.length > 0 && this.ports.confidentialArchive) {
-          await this.ports.confidentialArchive.close(confidentialPaths);
-        }
-      }
+      if (wasActive) this.rememberActiveView();
       const tab = this.tabs.find((item) => item.id === id);
       if (!tab || !this.ports.onDetach || !await this.ports.onDetach({
         secondary: true,
@@ -1588,28 +1592,47 @@ export class TabManager {
         selectedRelPath: tab.selectedRelPath ?? null,
         viewState: tab.viewState ?? null,
       })) return;
+      if (wasActive && confidentialPaths.length > 0 && this.ports.confidentialArchive) {
+        await this.ports.confidentialArchive.close(confidentialPaths);
+      }
       const removeIndex = this.tabs.findIndex((item) => item.id === id);
       if (removeIndex < 0) return;
       const stillActive = id === this.activeId;
-      this.workspaceStates.delete(id);
-      this.findHighlightStates.delete(id);
-      this.tabs.splice(removeIndex, 1);
       if (!stillActive) {
+        this.workspaceStates.delete(id);
+        this.findHighlightStates.delete(id);
+        this.tabs.splice(removeIndex, 1);
         this.renderAndPersist();
         return;
       }
-      if (this.tabs.length === 0) {
-        const blank = this.link(null);
-        this.tabs = [blank];
-        this.activeId = blank.id;
-        this.ports.onPrivacyModeChange?.(false);
-        await this.doc.newFile(false);
-        this.ports.findHighlight?.restore(null);
+      if (this.tabs.length === 1) {
+        const replacement = await this.blankTab(null);
+        if (this.tabs.length !== 1 || this.tabs[0].id !== id) return;
+        const committed = await this.commitTransition(async () => {
+          this.tabs = [replacement];
+          this.activeId = replacement.id;
+          this.ports.onPrivacyModeChange?.(false);
+          await this.doc.newFile(false, replacement.draftDirectory ?? null);
+          this.ports.findHighlight?.restore(null);
+        });
+        if (committed) {
+          this.workspaceStates.delete(id);
+          this.findHighlightStates.delete(id);
+        }
       } else {
-        this.activateTabAfterRemoval(removeIndex);
-        await this.loadActive();
+        const committed = await this.commitTransition(async () => {
+          const currentIndex = this.tabs.findIndex((item) => item.id === id);
+          if (currentIndex < 0) return false;
+          this.tabs.splice(currentIndex, 1);
+          this.activateTabAfterRemoval(currentIndex);
+          await this.loadActive();
+          return true;
+        });
+        if (committed) {
+          this.workspaceStates.delete(id);
+          this.findHighlightStates.delete(id);
+        }
       }
-      this.renderAndPersist();
     } finally {
       if (this.transitionTarget === id) this.transitionTarget = null;
     }

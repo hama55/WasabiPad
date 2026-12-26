@@ -199,10 +199,8 @@ mod tests {
     // Then: 末尾バックスラッシュを除いてダブルクォートで囲んだパスを返す
     #[test]
     fn builds_a_quoted_directory_raw_arg_for_a_folder() {
-        let root = std::env::temp_dir().join(format!(
-            "wasabipad explorer dir {}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("wasabipad explorer dir {}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
 

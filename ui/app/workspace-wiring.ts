@@ -263,6 +263,7 @@ export function createWorkspaceWiring(deps: WorkspaceWiringDeps): WorkspaceWirin
     openFromAddressBar,
     dispose: () => {
       window.removeEventListener("resize", onResize);
+      host.sidebar.dispose();
       host.favbar.dispose();
     },
   };

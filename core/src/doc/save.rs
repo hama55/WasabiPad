@@ -58,6 +58,9 @@ impl Doc {
                 "閲覧専用文書は保存できません",
             ));
         }
+        if !self.buf.is_index_complete() {
+            self.buf.wait_for_index()?;
+        }
         let same_target = self
             .source
             .path()
@@ -86,9 +89,6 @@ impl Doc {
                     Err(error) => return Err(error),
                 }
             }
-        }
-        if !self.buf.is_index_complete() {
-            self.buf.wait_for_index()?;
         }
         let transaction = fileio::begin_save_with_progress(path, &self.buf, enc, eol, on_progress)?;
         let workspace_root = self.source.folder_root().map(Path::to_path_buf);

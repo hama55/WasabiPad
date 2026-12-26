@@ -204,7 +204,11 @@ pub(crate) async fn save_file(
         let (outcome, indexer) = with_doc(&state, |doc| {
             let outcome =
                 doc.save_with_progress(&PathBuf::from(path), enc.into(), eol, |progress| {
-                    let _ = app.emit(EVENT_DOCUMENT_SAVE_PROGRESS, progress);
+                    let _ = app.emit_to(
+                        crate::access::MAIN_WINDOW_LABEL,
+                        EVENT_DOCUMENT_SAVE_PROGRESS,
+                        progress,
+                    );
                 })?;
             Ok::<_, std::io::Error>((outcome, doc.take_background_indexer()))
         })??;

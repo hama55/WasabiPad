@@ -355,6 +355,7 @@ export function renderMarkdownMathElements(container: ParentNode): void {
         trust: false,
         output: "html",
         strict: "ignore",
+        maxSize: 20,
       });
     } catch {
       element.classList.add("viewer-markdown-math-error");

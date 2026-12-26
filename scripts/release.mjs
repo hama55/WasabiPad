@@ -1,17 +1,39 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { read, releaseTag, root, VERSION_PATTERN, workspaceVersion as defaultWorkspaceVersion } from "./version.mjs";
 
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+const npm = "npm";
+const VERSION_FILES = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "package.json",
+  "package-lock.json",
+  "src-tauri/tauri.conf.json",
+];
+
+function resolveNpmCli() {
+  if (process.env.npm_execpath?.endsWith(".js") && existsSync(process.env.npm_execpath)) {
+    return process.env.npm_execpath;
+  }
+  const candidates = [
+    resolve(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js"),
+    resolve(dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js"),
+  ];
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (!found) throw new Error("npm-cli.js が見つかりません。");
+  return found;
+}
 
 function defaultRun(command, args) {
-  // Windowsの.cmdだけshellが必要。gitまでshellへ渡すと、空白を含むcommit/tag messageが分割される。
-  execFileSync(command, args, {
+  // Windowsのnpm.cmdをシェル経由で起動せず、nodeでnpm-cli.jsを直接実行してコマンドインジェクションを防ぐ。
+  const execCommand = command === npm ? process.execPath : command;
+  const execArgs = command === npm ? [resolveNpmCli(), ...args] : args;
+  execFileSync(execCommand, execArgs, {
     cwd: root,
     stdio: "inherit",
-    shell: command === npm,
+    shell: false,
     env: { ...process.env, GIT_PAGER: "cat" },
   });
 }
@@ -51,19 +73,35 @@ export function runRelease(version, deps = {}) {
   if (output("git", ["ls-remote", "--tags", "origin", `refs/tags/${tag}`])) {
     throw new Error(`${tag} はすでにリモート origin に存在します。`);
   }
-  run(npm, ["run", "check:generated"]);
 
-  setWorkspaceVersion();
-  run(npm, ["run", "sync:version"]);
-  run("node", ["scripts/check-release-version.mjs", tag]);
+  // 版番号ファイルを書き換える前に生成物・フォーマット・ビルド・テスト・lintを検証し、失敗時の作業ツリー汚染を防ぐ。
+  run(npm, ["run", "check:generated"]);
+  run("cargo", ["fmt", "--all", "--", "--check"]);
   run(npm, ["run", "build"]);
   run("cargo", ["test", "--workspace", "--locked"]);
   run("cargo", ["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]);
-  run("git", ["diff", "--check"]);
-  run("git", ["add", "Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", "src-tauri/tauri.conf.json"]);
-  run("git", ["commit", "-m", `chore: release ${tag}`]);
-  run("git", ["tag", "-a", tag, "-m", `Release ${tag}`]);
 
+  let committed = false;
+  try {
+    setWorkspaceVersion();
+    run(process.execPath, ["scripts/sync-version.mjs"]);
+    run(process.execPath, ["scripts/check-release-version.mjs", tag]);
+    run("git", ["diff", "--check"]);
+    run("git", ["add", ...VERSION_FILES]);
+    run("git", ["commit", "-m", `chore: release ${tag}`]);
+    committed = true;
+  } catch (error) {
+    if (!committed) {
+      try {
+        run("git", ["checkout", "HEAD", "--", ...VERSION_FILES]);
+      } catch {
+        // ロールバック失敗で元のエラーを隠さない
+      }
+    }
+    throw error;
+  }
+
+  run("git", ["tag", "-a", tag, "-m", `Release ${tag}`]);
   run("git", ["push", "origin", branch]);
   run("git", ["push", "origin", tag]);
 }

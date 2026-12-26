@@ -24,9 +24,9 @@ use crate::document_source::{
 };
 pub use crate::document_types::{
     ClosedConfidentialArchives, DocInfo, DocKind, DocSearchOptions, EditManyItem, EditManyResult,
-    EditResult, ExternalCheck, ExternalMergeChange, ExternalMergeContextLine,
-    ExternalMergePreview, FindCursor, FindOutcome, FindResult, MarkdownFenceChar,
-    MarkdownFenceState, OpenAs, PosC, ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
+    EditResult, ExternalCheck, ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview,
+    FindCursor, FindOutcome, FindResult, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC,
+    ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
 };
 use crate::editing::{self, ByteEdit};
 use crate::fileio::{self, Encoding, Eol};

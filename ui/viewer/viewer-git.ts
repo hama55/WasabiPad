@@ -38,6 +38,21 @@ export interface GitPreviewPorts {
 
 export function createGitPreviewController(host: HTMLElement, summary: HTMLElement, path: string, ports: GitPreviewPorts) {
   const listeners = new AbortController();
+  let worktreeListeners: AbortController | null = null;
+  let treeListeners: AbortController | null = null;
+  let branchListeners: AbortController | null = null;
+  function createChildAbortController(): AbortController {
+    const controller = new AbortController();
+    if (listeners.signal.aborted) {
+      controller.abort();
+    } else {
+      listeners.signal.addEventListener("abort", () => controller.abort(), {
+        once: true,
+        signal: controller.signal,
+      });
+    }
+    return controller;
+  }
   const root = document.createElement("section");
   root.className = "git-preview";
   const historyPane = document.createElement("div");
@@ -184,6 +199,14 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
       if (disposed || request !== generation || !details.isConnected && !root.contains(details)) return;
       body.replaceChildren();
       body.dataset.loaded = "1";
+      let signal: AbortSignal;
+      if (details === worktree) {
+        worktreeListeners?.abort();
+        worktreeListeners = createChildAbortController();
+        signal = worktreeListeners.signal;
+      } else {
+        signal = treeListeners?.signal ?? listeners.signal;
+      }
       if (files.length === 0) body.textContent = commit === "worktree" ? "変更なし" : "変更ファイルなし";
       for (const file of files) {
         const button = document.createElement("button");
@@ -194,12 +217,15 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
         button.textContent = `${file.status}${labels ? `（${labels}）` : ""}  ${file.oldPath ? `${file.oldPath} → ` : ""}${file.path}`;
         button.setAttribute("aria-pressed", String(state.commit === commit && state.file === file.path));
         button.classList.toggle("selected", state.commit === commit && state.file === file.path);
-        button.addEventListener("click", () => { if (!tree.hasAttribute("inert")) void selectFile(commit, file.path); }, { signal: listeners.signal });
+        button.addEventListener("click", () => { if (!tree.hasAttribute("inert")) void selectFile(commit, file.path); }, { signal });
         body.append(button);
       }
     } catch (reason) { if (!disposed && request === generation) body.textContent = `変更ファイルを読み込めません: ${String(reason)}`; }
   }
   async function renderTree(request: number) {
+    treeListeners?.abort();
+    treeListeners = createChildAbortController();
+    const treeSignal = treeListeners.signal;
     const expanded = new Set(state.expanded);
     const nodes = history!.commits.map(commit => {
       const details = document.createElement("details");
@@ -218,7 +244,7 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
         if (disposed || request !== generation) return;
         if (details.open) void populate(details, commit.oid, request);
         publish();
-      }, { signal: listeners.signal });
+      }, { signal: treeSignal });
       return details;
     });
     tree.replaceChildren(...nodes);
@@ -330,10 +356,11 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
   }
 
   function closeBranches() {
+    const wasOpen = branchPanel.hasAttribute("data-open");
     branchPanel.hidePopover?.();
     branchPanel.removeAttribute("data-open");
     branch.setAttribute("aria-expanded", "false");
-    branch.focus();
+    if (wasOpen) branch.focus();
   }
   function chooseBranch(choice: GitBranch | null) {
     if (disposed || !visible || branch.disabled) return;
@@ -342,6 +369,9 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
     void load(true, true);
   }
   function renderBranches() {
+    branchListeners?.abort();
+    branchListeners = createChildAbortController();
+    const branchSignal = branchListeners.signal;
     branchChoices.replaceChildren();
     const query = branchSearch.value.toLocaleLowerCase();
       if (workingBranch === null && "detached head".includes(query)) {
@@ -349,7 +379,7 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
         button.type = "button";
         button.textContent = workingHead ? `detached HEAD · ${workingHead.slice(0, 8)}` : "HEAD（コミットなし）";
         button.dataset.branch = "current-head";
-        button.addEventListener("click", () => chooseBranch(null), { signal: listeners.signal });
+        button.addEventListener("click", () => chooseBranch(null), { signal: branchSignal });
         branchChoices.append(button);
       }
     for (const remote of [false, true]) {
@@ -363,7 +393,7 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
         button.type = "button";
         button.textContent = choice.name;
         button.dataset.branch = choice.name;
-        button.addEventListener("click", () => chooseBranch(choice), { signal: listeners.signal });
+        button.addEventListener("click", () => chooseBranch(choice), { signal: branchSignal });
         branchChoices.append(button);
       }
     }
@@ -383,7 +413,12 @@ export function createGitPreviewController(host: HTMLElement, summary: HTMLEleme
     } catch (reason) { if (!disposed && request === generation) showError(reason); }
   }, { signal: listeners.signal });
   branchPanel.addEventListener("toggle", event => {
-    if ((event as ToggleEvent).newState === "closed") { branch.setAttribute("aria-expanded", "false"); branch.focus(); }
+    if ((event as ToggleEvent).newState === "closed") {
+      const wasOpen = branchPanel.hasAttribute("data-open");
+      branchPanel.removeAttribute("data-open");
+      branch.setAttribute("aria-expanded", "false");
+      if (wasOpen) branch.focus();
+    }
   }, { signal: listeners.signal });
   branchSearch.addEventListener("input", renderBranches, { signal: listeners.signal });
   branchSearch.addEventListener("keydown", event => {

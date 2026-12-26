@@ -124,6 +124,8 @@ impl ViewerStore {
         archives: &[std::path::PathBuf],
     ) {
         for label in state.take_labels_for_archives(archives) {
+            // WindowEvent::Destroyed を待たずに HtmlPreviews 等の所有プレビューを即時破棄する。
+            crate::window_cleanup::release_window_stores(app, &label);
             if let Some(window) = app.get_webview_window(&label) {
                 let _ = window.close();
             }
@@ -383,6 +385,40 @@ pub(crate) fn open_command_output_viewer(
     Ok(label)
 }
 
+fn apply_command_output_update(
+    viewer_store: &ViewerStore,
+    registry: &CommandOutputViewerRegistry,
+    operations: &crate::external_preview_runner::ExternalPreviewOperations,
+    label: &str,
+    format: ViewerFormat,
+    external_output_path: Option<String>,
+    command_output: CommandOutputPreviewState,
+) -> Option<ViewerPayload> {
+    let discard = |path: &Option<String>| {
+        if let Some(output_path) = path {
+            operations.discard_command_output(std::path::Path::new(output_path));
+        }
+    };
+    let mut entries = lock_recover(&registry.0);
+    let Some(entry) = entries.get_mut(label) else {
+        discard(&external_output_path);
+        return None;
+    };
+    let Ok(mut payloads) = viewer_store.0.lock() else {
+        discard(&external_output_path);
+        return None;
+    };
+    let Some(current) = payloads.get_mut(label) else {
+        discard(&external_output_path);
+        return None;
+    };
+    entry.output_path = external_output_path.clone();
+    current.format = format;
+    current.external_output_path = external_output_path;
+    current.command_output = Some(command_output);
+    Some(current.clone())
+}
+
 pub(crate) fn update_command_output_viewer(
     label: &str,
     app: &AppHandle,
@@ -390,34 +426,31 @@ pub(crate) fn update_command_output_viewer(
     external_output_path: Option<String>,
     command_output: CommandOutputPreviewState,
 ) -> bool {
-    let Some(window) = app.get_webview_window(label) else {
+    let operations = app.state::<crate::external_preview_runner::ExternalPreviewOperations>();
+    if app.get_webview_window(label).is_none() {
         if let Some(output_path) = external_output_path {
-            app.state::<crate::external_preview_runner::ExternalPreviewOperations>()
-                .discard_command_output(std::path::Path::new(&output_path));
+            operations.discard_command_output(std::path::Path::new(&output_path));
         }
         return false;
-    };
-    {
-        let registry = app.state::<CommandOutputViewerRegistry>();
-        let mut entries = lock_recover(&registry.0);
-        if let Some(entry) = entries.get_mut(label) {
-            entry.output_path = external_output_path.clone();
-        }
     }
-    let payload = {
-        let store = app.state::<ViewerStore>();
-        let Ok(mut payloads) = store.0.lock() else {
-            return false;
-        };
-        let Some(current) = payloads.get_mut(label) else {
-            return false;
-        };
-        current.format = format;
-        current.external_output_path = external_output_path;
-        current.command_output = Some(command_output);
-        current.clone()
+    let Some(payload) = apply_command_output_update(
+        &app.state::<ViewerStore>(),
+        &app.state::<CommandOutputViewerRegistry>(),
+        &operations,
+        label,
+        format,
+        external_output_path,
+        command_output,
+    ) else {
+        return false;
     };
-    window.emit(EVENT_VIEWER_UPDATE, &payload).is_ok()
+    if app.emit_to(label, EVENT_VIEWER_UPDATE, &payload).is_err() {
+        if app.get_webview_window(label).is_none() {
+            cleanup_for_owner(app, label);
+        }
+        return false;
+    }
+    true
 }
 
 pub(crate) fn take_viewer_payload(
@@ -437,7 +470,7 @@ pub(crate) fn update_viewer(
     app: AppHandle,
     state: tauri::State<'_, ViewerStore>,
 ) -> Result<bool, IpcError> {
-    let Some(window) = app.get_webview_window(&label) else {
+    let Some(_window) = app.get_webview_window(&label) else {
         lock_or_err(&state.0, "ビュー状態")?.remove(&label);
         return Ok(false);
     };
@@ -448,7 +481,7 @@ pub(crate) fn update_viewer(
         };
         next_viewer_payload(current, text, selection)
     };
-    window.emit(EVENT_VIEWER_UPDATE, &payload)?;
+    app.emit_to(&label, EVENT_VIEWER_UPDATE, &payload)?;
     if let Some(current) = lock_or_err(&state.0, "ビュー状態")?.get_mut(&label) {
         *current = payload;
     }
@@ -619,7 +652,10 @@ mod tests {
             command_output: None,
         };
         let store = ViewerStore(Mutex::new(HashMap::from([
-            ("viewer-1".to_string(), make_payload(Some(secret.to_string_lossy().into_owned()))),
+            (
+                "viewer-1".to_string(),
+                make_payload(Some(secret.to_string_lossy().into_owned())),
+            ),
             ("viewer-2".to_string(), make_payload(None)),
         ])));
 
@@ -628,5 +664,50 @@ mod tests {
         let remaining = store.0.lock().unwrap();
         assert!(!remaining.contains_key("viewer-1"));
         assert!(remaining.contains_key("viewer-2"));
+    }
+
+    // Feature: コマンド出力ビューアの終了競合時の出力回収
+    // Scenario: ビューア登録またはペイロードが既に解放済みの状態で更新が到達した場合、メモリ出力を即時破棄する
+    // Given: ExternalPreviewOperations にコマンド出力のメモリ結果が登録されており、対象ビューアは既に CommandOutputViewerRegistry から除去されている
+    // When: apply_command_output_update を呼ぶ
+    // Then: None を返し、メモリ出力が discard_command_output で即時回収される
+    #[test]
+    fn apply_command_output_update_discards_output_when_viewer_already_closed() {
+        use super::{
+            apply_command_output_update, CommandOutputPreviewState, CommandOutputViewerRegistry,
+            ViewerStore,
+        };
+        use crate::external_preview_runner::{ExternalPreviewFormat, ExternalPreviewOperations};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        let operations = ExternalPreviewOperations::default();
+        let cancelled = operations.register_command_output("cmd-race-1").unwrap();
+        let virtual_path = operations
+            .finish_command_memory_success(
+                "cmd-race-1",
+                &cancelled,
+                ExternalPreviewFormat::Html,
+                Arc::new(b"<p>race</p>".to_vec()),
+            )
+            .unwrap();
+        assert!(operations.get_memory_output(&virtual_path).is_some());
+
+        let viewer_store = ViewerStore(Mutex::new(HashMap::new()));
+        let registry = CommandOutputViewerRegistry::default();
+        let updated = apply_command_output_update(
+            &viewer_store,
+            &registry,
+            &operations,
+            "viewer-1",
+            ViewerFormat::Html,
+            Some(virtual_path.clone()),
+            CommandOutputPreviewState::Ready {
+                command_label: "cmd".to_string(),
+                output_format: ExternalPreviewFormat::Html,
+            },
+        );
+        assert!(updated.is_none());
+        assert!(operations.get_memory_output(&virtual_path).is_none());
     }
 }

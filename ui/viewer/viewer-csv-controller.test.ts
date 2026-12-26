@@ -245,4 +245,42 @@ describe("Feature: CSVコントローラの状態保持とリセット境界", (
       fx.cleanup();
     }
   });
+
+  // Feature: CSV プレビューのセル数上限省略通知と複数行セルのキャレット同期
+  // Scenario: 100列×1200行のセル上限超過時に省略通知を表示し、複数行セルを含むCSVでsourceLine基準の行へスクロールする
+  // Given: (a) 100列×1200行のCSV、(b) 1行目が3行にわたる複数行セルを含むCSV
+  // When: それぞれ描画し、(b) では sourceLine=3 に相当する 2 行目レコードへキャレットを置く
+  // Then: (a) サマリーに省略通知が付き、(b) 2 行目レコード（dataset.sourceLine="3"）に対して scrollIntoView が呼ばれる
+  it("Scenario: セル上限超過の省略通知と複数行セル時のsourceLineベースキャレットスクロール", () => {
+    const fx = setupCsvFixture("csv");
+    try {
+      // (a) 100 cols x 1200 rows = 120,000 cells (> MAX_TABLE_CELLS 100,000), rows < MAX_TABLE_ROWS (10,000)
+      const oneRow = Array.from({ length: 100 }, (_, i) => String(i)).join(",");
+      const bigCsv = Array.from({ length: 1200 }, () => oneRow).join("\n");
+      fx.setState({ format: "csv", text: bigCsv, selection: null });
+      fx.controller.render(bigCsv, fx.getState());
+      expect(fx.summary.textContent).toContain("表示上限を超えた部分は省略");
+
+      // (b) multiline cell: record 0 occupies lines 0..2, record 1 is on line 3
+      const multiCsv = '"line0\nline1\nline2",a\nrow1,b\nrow2,c';
+      fx.setState({
+        format: "csv",
+        text: multiCsv,
+        selection: { start: { line: 3, col: 0 }, end: { line: 3, col: 0 } },
+      });
+      const scrolledRows: string[] = [];
+      const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+        if (this.tagName === "TR") scrolledRows.push(this.dataset.sourceLine ?? "");
+      };
+      try {
+        fx.controller.render(multiCsv, fx.getState());
+        expect(scrolledRows).toEqual(["3"]);
+      } finally {
+        HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      }
+    } finally {
+      fx.cleanup();
+    }
+  });
 });

@@ -29,14 +29,91 @@ export function assertProtocolLabelKeys(encodingValues, eolVariants, protocol) {
   assertSameSet("Protocol eolLabels keys", eolVariants, Object.keys(protocol?.eolLabels ?? {}));
 }
 
-function blockAfter(source, marker) {
+export function blockAfter(source, marker) {
   const start = source.indexOf(marker);
   if (start < 0) fail(`cannot find ${marker}`);
   const open = source.indexOf("{", start);
+  if (open < 0) fail(`cannot find block after ${marker}`);
   let depth = 0;
   for (let i = open; i < source.length; i += 1) {
-    if (source[i] === "{") depth += 1;
-    if (source[i] === "}") depth -= 1;
+    const char = source[i];
+    const next = source[i + 1];
+
+    if (char === "/" && next === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+
+    if (char === "/" && next === "*") {
+      let commentDepth = 1;
+      i += 2;
+      while (i < source.length && commentDepth > 0) {
+        if (source[i] === "/" && source[i + 1] === "*") {
+          commentDepth += 1;
+          i += 2;
+        } else if (source[i] === "*" && source[i + 1] === "/") {
+          commentDepth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      i -= 1;
+      continue;
+    }
+
+    if (
+      char === "r"
+      && (next === '"' || next === "#")
+      && (
+        i === open
+        || !/[A-Za-z0-9_]/.test(source[i - 1])
+        || ((source[i - 1] === "b" || source[i - 1] === "c")
+          && (i - 1 === open || !/[A-Za-z0-9_]/.test(source[i - 2])))
+      )
+    ) {
+      let hashes = 0;
+      let j = i + 1;
+      while (source[j] === "#") {
+        hashes += 1;
+        j += 1;
+      }
+      if (source[j] === '"') {
+        const closing = `"${"#".repeat(hashes)}`;
+        const end = source.indexOf(closing, j + 1);
+        if (end < 0) fail(`unterminated raw string in block after ${marker}`);
+        i = end + closing.length - 1;
+        continue;
+      }
+    }
+
+    if (char === '"') {
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (source[i] === '"') break;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (char === "'") {
+      if (next === "\\" && i + 3 < source.length && source[i + 3] === "'") {
+        i += 3;
+        continue;
+      }
+      if (next && next !== "'" && next !== "\\" && source[i + 2] === "'") {
+        i += 2;
+        continue;
+      }
+    }
+
+    if (char === "{") depth += 1;
+    else if (char === "}") depth -= 1;
     if (depth === 0) return source.slice(open + 1, i);
   }
   fail(`unterminated block after ${marker}`);

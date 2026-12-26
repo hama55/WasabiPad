@@ -11,6 +11,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+use zeroize::Zeroizing;
 
 // パスワード起因の失敗を UI 側で識別するためのマーカー (表示前に UI が拾って
 // パスワード入力ダイアログへ差し替える)。
@@ -293,7 +294,7 @@ fn run_with_stdout_limit(cmd: Command, stdout_limit: Option<usize>) -> io::Resul
 
 fn run_with_io(
     mut cmd: Command,
-    stdin_bytes: Option<Vec<u8>>,
+    stdin_bytes: Option<Zeroizing<Vec<u8>>>,
     stdout_limit: Option<usize>,
 ) -> io::Result<Vec<u8>> {
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -558,7 +559,11 @@ pub fn update_bytes(
         password,
         header_encrypted,
     )?);
-    run_with_io(cmd, Some(bytes.to_vec()), Some(MAX_LIST_OUTPUT))?;
+    run_with_io(
+        cmd,
+        Some(Zeroizing::new(bytes.to_vec())),
+        Some(MAX_LIST_OUTPUT),
+    )?;
     Ok(())
 }
 

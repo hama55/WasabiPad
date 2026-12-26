@@ -3767,4 +3767,190 @@ describe("Feature: 機密アーカイブ自動クローズ", () => {
     await expect(manager.reopenLastClosed()).resolves.toBe(true);
     expect(manager.state.tabs.map((tab) => tab.path)).toContain("C:\\vault\\secret.7z");
   });
+
+  // Feature: detachTab の機密アーカイブ保護・最終タブ整合・ロールバック保護 (H-10)
+  // Scenario: onDetach が false を返した場合は機密アーカイブを閉じず元タブを維持する
+  // Given: アクティブな機密アーカイブタブがあり、onDetach が false を返す
+  // When: detachTab を実行する
+  // Then: confidentialArchive.close は呼ばれず、タブもそのまま残る
+  it("Scenario: detachTab で onDetach が失敗した場合は機密アーカイブを閉じずタブを残す", async () => {
+    const { doc, host } = fixture();
+    const confidentialArchive = {
+      listPaths: vi.fn(async () => ["C:\\vault\\secret.7z"]),
+      close: vi.fn(async () => ({
+        archivePaths: ["C:\\vault\\secret.7z"],
+        workspaceRelPaths: [],
+        clearedActiveDoc: true,
+      })),
+    };
+    const onDetach = vi.fn(async () => false);
+    const manager = new TabManager(host, doc, { onChange: () => {}, onDetach, confidentialArchive }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "sec", path: "C:\\vault\\secret.7z", kind: "file", label: "secret.7z" },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+      ],
+      activeId: "sec",
+    }, null);
+
+    const detachPrivate = manager as unknown as { detachTab: (id: string) => Promise<void> };
+    await detachPrivate.detachTab("sec");
+
+    expect(onDetach).toHaveBeenCalledTimes(1);
+    expect(confidentialArchive.close).not.toHaveBeenCalled();
+    expect(manager.state.tabs.map((tab) => tab.id)).toEqual(["sec", "b"]);
+    expect(manager.state.activeId).toBe("sec");
+  });
+
+  // Scenario: onDetach が成功してから機密アーカイブを閉じ、最終タブ分離時は blankTab(null) で draftDirectory を引き継ぐ
+  // Given: 単一の機密アーカイブタブがあり、allocateDraftDirectory が既定フォルダを返す
+  // When: onDetach が true を返して detachTab を完了する
+  // Then: onDetach の後に confidentialArchive.close が呼ばれ、後継タブは blankTab(null) により draftDirectory 付きで newFile される
+  it("Scenario: detachTab 成功後に機密アーカイブを閉じ、最終タブ分離時は blankTab を使って draftDirectory を保つ", async () => {
+    const { doc, host } = fixture();
+    const order: string[] = [];
+    const confidentialArchive = {
+      listPaths: vi.fn(async () => ["C:\\vault\\secret.7z"]),
+      close: vi.fn(async () => {
+        order.push("close");
+        return {
+          archivePaths: ["C:\\vault\\secret.7z"],
+          workspaceRelPaths: [],
+          clearedActiveDoc: true,
+        };
+      }),
+    };
+    const onDetach = vi.fn(async () => {
+      order.push("detach");
+      return true;
+    });
+    const defaultMemoDirectory = vi.fn(async () => "C:\\drafts\\memo-1");
+    const newFileSpy = vi.spyOn(doc, "newFile");
+    const manager = new TabManager(host, doc, {
+      onChange: () => {},
+      onDetach,
+      confidentialArchive,
+      defaultMemoDirectory,
+    }, registeredCommandPorts);
+    await manager.init({
+      tabs: [{ id: "sec", path: "C:\\vault\\secret.7z", kind: "file", label: "secret.7z" }],
+      activeId: "sec",
+    }, null);
+    newFileSpy.mockClear();
+
+    const detachPrivate = manager as unknown as { detachTab: (id: string) => Promise<void> };
+    await detachPrivate.detachTab("sec");
+
+    expect(order).toEqual(["detach", "close"]);
+    expect(defaultMemoDirectory).toHaveBeenCalledTimes(1);
+    expect(newFileSpy).toHaveBeenCalledWith(false, "C:\\drafts\\memo-1");
+    expect(manager.state.tabs).toHaveLength(1);
+    expect(manager.state.tabs[0].kind).toBe("blank");
+    expect(manager.state.tabs[0].draftDirectory).toBe("C:\\drafts\\memo-1");
+  });
+
+  // Scenario: detachTab の後継タブ読み込みが失敗したら commitTransition がロールバックする
+  // Given: 2つのタブ (a, b) があり、a 分離後の b 読み込み (openPath) が 1 回だけ失敗する
+  // When: detachTab("a") を実行する
+  // Then: commitTransition によりタブ配列と activeId が元の (a, b) / activeId=a へロールバックされる
+  it("Scenario: detachTab 後の loadActive 失敗時は commitTransition で元タブ状態へロールバックする", async () => {
+    const { doc, host } = fixture();
+    const onDetach = vi.fn(async () => true);
+    const manager = new TabManager(host, doc, { onChange: () => {}, onDetach }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "a", path: "C:\\work\\a.txt", kind: "file", label: "a.txt" },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+      ],
+      activeId: "a",
+    }, null);
+    const originalOpenPath = doc.openPath.bind(doc);
+    let failOnce = true;
+    doc.openPath = vi.fn(async (...args) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("failed to load next tab");
+      }
+      return originalOpenPath(...args);
+    });
+
+    const detachPrivate = manager as unknown as { detachTab: (id: string) => Promise<void> };
+    await expect(detachPrivate.detachTab("a")).rejects.toThrow("failed to load next tab");
+
+    expect(manager.state.tabs.map((tab) => tab.id)).toEqual(["a", "b"]);
+    expect(manager.state.activeId).toBe("a");
+  });
+
+  // Feature: interruptTabOpen の Promise.allSettled 待機 (M-11)
+  // Scenario: cancelDocumentOpen が reject しても進行中切替の完了を待ってから解除する
+  // Given: タブ b への切替が進行中で、cancelDocumentOpen() が即座に reject する
+  // When: さらにタブ c へ切り替えて interruptTabOpen() を発動する
+  // Then: cancelDocumentOpen が失敗しても b の進行中操作が完了するまで待機してから c へ遷移する
+  it("Scenario: interruptTabOpen は cancelDocumentOpen が reject しても進行中操作の完了を待つ", async () => {
+    const { doc, host } = fixture();
+    let releaseOpen!: () => void;
+    let firstSlow = true;
+    const originalOpenPath = doc.openPath.bind(doc);
+    doc.openPath = vi.fn(async (path, ...rest) => {
+      if (firstSlow && path === "C:\\work\\b.txt") {
+        firstSlow = false;
+        await new Promise<void>((resolve) => { releaseOpen = resolve; });
+        return false;
+      }
+      return originalOpenPath(path, ...rest);
+    });
+    const cancelDocumentOpen = vi.fn(async () => { throw new Error("cancel ipc failed"); });
+    const manager = new TabManager(host, doc, { onChange: () => {}, cancelDocumentOpen }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "a", path: "C:\\work\\a.txt", kind: "file", label: "a.txt" },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+        { id: "c", path: "C:\\work\\c.txt", kind: "file", label: "c.txt" },
+      ],
+      activeId: "a",
+    }, null);
+
+    const switchToB = manager.activate("b");
+    await vi.waitFor(() => expect(releaseOpen).toBeDefined());
+
+    let switchToCSettled = false;
+    const switchToC = manager.activate("c").finally(() => { switchToCSettled = true; });
+    await vi.waitFor(() => expect(cancelDocumentOpen).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    await Promise.resolve();
+    // cancelDocumentOpen は既に reject しているが、b の完了前なので c はまだ開始完了していない
+    expect(switchToCSettled).toBe(false);
+
+    releaseOpen();
+    await Promise.allSettled([switchToB, switchToC]);
+    expect(manager.state.activeId).toBe("c");
+  });
+
+  // Feature: closedTabs 履歴上限 (Low)
+  // Scenario: 50件を超えてタブを閉じても閉じたタブ履歴は最新50件に制限される
+  // Given: 56個のタブが開かれている
+  // When: 非アクティブタブ 55個を順に閉じる
+  // Then: reopenLastClosed() で復元できるのは最新 50件のみ（最古 5件は破棄される）
+  it("Scenario: closedTabs は最新 50 件のみ保持する", async () => {
+    const { doc, host } = fixture();
+    const manager = new TabManager(host, doc, { onChange: () => {} }, registeredCommandPorts);
+    const tabs = Array.from({ length: 56 }, (_, i) => ({
+      id: `t${i}`,
+      path: `C:\\work\\f${i}.txt`,
+      kind: "file" as const,
+      label: `f${i}.txt`,
+    }));
+    await manager.init({ tabs, activeId: "t0" }, null);
+
+    for (let i = 1; i <= 55; i++) {
+      await manager.close(`t${i}`);
+    }
+    expect(manager.state.tabs.map((t) => t.id)).toEqual(["t0"]);
+
+    let reopened = 0;
+    while (await manager.reopenLastClosed()) {
+      reopened++;
+    }
+    expect(reopened).toBe(50);
+  });
 });

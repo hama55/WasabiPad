@@ -36,6 +36,7 @@ const {
 } = INLINE_PREVIEW_MESSAGES;
 
 export const DEFAULT_VIEWER_ACK_TIMEOUT_MS = 5000;
+export const DEFAULT_EXTERNAL_OPEN_TIMEOUT_MS = 15_000;
 
 interface PendingExternalOpen {
   renderId: string;
@@ -43,6 +44,7 @@ interface PendingExternalOpen {
   payload: ViewerPayload;
   isCurrentRequest: () => boolean;
   resolve: (label: string | null) => void;
+  openTimer?: number;
   cancelled?: boolean;
   rollbackRenderId?: string;
   rollbackTimer?: number;
@@ -53,6 +55,7 @@ interface PendingExternalOpen {
 
 export interface InlinePreviewPorts {
   ackTimeoutMs?: number;
+  externalOpenTimeoutMs?: number;
   onAvailabilityChange?: (available: boolean, label: string) => void;
   onFormatChange?: (format: ViewerFormat) => void;
   onHtmlModeChange?: (dynamic: boolean) => void;
@@ -124,6 +127,7 @@ export class InlinePreview {
   private enabledStandardPreviews: EnabledStandardPreviews | null = null;
   private previewCacheDirectory: string | null | undefined = undefined;
   private readonly ackTimeoutMs: number;
+  private readonly externalOpenTimeoutMs: number;
   private fullscreen = false;
   private canExpand = false;
   private visible = true;
@@ -140,6 +144,12 @@ export class InlinePreview {
       ports.ackTimeoutMs !== undefined && Number.isFinite(ports.ackTimeoutMs) && ports.ackTimeoutMs >= 0
         ? ports.ackTimeoutMs
         : DEFAULT_VIEWER_ACK_TIMEOUT_MS;
+    this.externalOpenTimeoutMs =
+      ports.externalOpenTimeoutMs !== undefined
+      && Number.isFinite(ports.externalOpenTimeoutMs)
+      && ports.externalOpenTimeoutMs >= 0
+        ? ports.externalOpenTimeoutMs
+        : DEFAULT_EXTERNAL_OPEN_TIMEOUT_MS;
     this.frame = host.querySelector<HTMLIFrameElement>("iframe") ?? document.createElement("iframe");
     if (!this.frame.parentElement) host.appendChild(this.frame);
     this.frame.title = "プレビュー";
@@ -576,6 +586,13 @@ export class InlinePreview {
           resolve,
         };
         this.pendingExternalOpen = pending;
+        pending.openTimer = window.setTimeout(() => {
+          pending.openTimer = undefined;
+          if (this.pendingExternalOpen !== pending || pending.cancelled || pending.rollbackRenderId) return;
+          this.pendingExternalOpen = null;
+          pending.resolve(null);
+          this.releasePendingExternalOutput(pending);
+        }, this.externalOpenTimeoutMs);
         if (superseded) this.releasePendingExternalOutput(superseded);
         if (this.ready) this.sendPendingExternalOpen();
       });
@@ -715,6 +732,7 @@ export class InlinePreview {
     if (pending.cancellation) return pending.cancellation;
     const target = this.frame.contentWindow;
     if (!this.ready || !target) {
+      this.clearPendingOpenTimer(pending);
       this.clearPendingRollbackTimer(pending);
       this.pendingExternalOpen = null;
       pending.resolve(null);
@@ -723,6 +741,7 @@ export class InlinePreview {
     }
 
     pending.cancelled = true;
+    this.clearPendingOpenTimer(pending);
     const rollbackRenderId = `inline-preview-render-${++this.nextRenderId}`;
     pending.rollbackRenderId = rollbackRenderId;
     const restoring = restoreCurrent && this.payload !== null;
@@ -893,6 +912,13 @@ export class InlinePreview {
     this.postPayload(payload, renderId);
   }
 
+  private clearPendingOpenTimer(pending: PendingExternalOpen) {
+    if (pending.openTimer !== undefined) {
+      window.clearTimeout(pending.openTimer);
+      pending.openTimer = undefined;
+    }
+  }
+
   private clearPendingRollbackTimer(pending: PendingExternalOpen) {
     if (pending.rollbackTimer !== undefined) {
       window.clearTimeout(pending.rollbackTimer);
@@ -904,6 +930,7 @@ export class InlinePreview {
     const pending = this.pendingExternalOpen;
     if (!pending) return null;
     this.pendingExternalOpen = null;
+    this.clearPendingOpenTimer(pending);
     this.clearPendingRollbackTimer(pending);
     const resolveCancellation = pending.resolveCancellation;
     pending.cancellation = undefined;
@@ -916,6 +943,7 @@ export class InlinePreview {
   }
 
   private completePendingRollback(pending: PendingExternalOpen, renderId: string) {
+    this.clearPendingOpenTimer(pending);
     this.clearPendingRollbackTimer(pending);
     pending.rollbackRenderId = undefined;
     this.activeRenderId = renderId;
@@ -932,6 +960,7 @@ export class InlinePreview {
   }
 
   private failPendingRollback(pending: PendingExternalOpen, error: Error) {
+    this.clearPendingOpenTimer(pending);
     this.clearPendingRollbackTimer(pending);
     pending.rollbackRenderId = undefined;
     pending.cancellation = undefined;
@@ -964,6 +993,7 @@ export class InlinePreview {
     }
     if (pending.renderId !== renderId || pending.cancelled || pending.rollbackRenderId) return;
     if (!displayCommitted) {
+      this.clearPendingOpenTimer(pending);
       this.clearPendingRollbackTimer(pending);
       this.pendingExternalOpen = null;
       pending.resolve(null);
@@ -973,6 +1003,7 @@ export class InlinePreview {
       this.notifyPort(() => this.cancelPendingExternalOpen());
       return;
     }
+    this.clearPendingOpenTimer(pending);
     this.clearPendingRollbackTimer(pending);
     this.activeRenderId = pending.renderId;
     this.lastCommittedRender = this.nextRenderId;

@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 
-use crate::command_security::{
-    has_shell_or_script_extension, is_known_shell_or_interpreter_name, split_template_tokens,
-};
+use crate::command_security::{is_disallowed_shell_executable_with_env, split_template_tokens};
 
 #[derive(Debug, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -94,70 +92,12 @@ pub fn expand_registered_template(template: &str, value: &str, value_kind: &str)
     result
 }
 
-fn resolve_executable_via_pathext(
-    executable: &str,
-    path_env: Option<&std::ffi::OsStr>,
-    pathext_env: Option<&std::ffi::OsStr>,
-) -> Option<PathBuf> {
-    let path = std::path::Path::new(executable);
-    if path.extension().is_some() {
-        return None;
-    }
-    let pathext_str = pathext_env
-        .and_then(|v| v.to_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH");
-    let exts: Vec<&str> = pathext_str
-        .split(';')
-        .map(str::trim)
-        .filter(|ext| ext.starts_with('.') && ext.len() > 1)
-        .collect();
-    if executable.contains('\\') || executable.contains('/') || executable.contains(':') {
-        for ext in &exts {
-            let candidate = PathBuf::from(format!("{executable}{ext}"));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        return None;
-    }
-    let path_env = path_env?;
-    for dir in std::env::split_paths(path_env) {
-        for ext in &exts {
-            let candidate = dir.join(format!("{executable}{ext}"));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
 pub(crate) fn is_shell_executable_with_env(
     executable: &str,
     path_env: Option<&std::ffi::OsStr>,
     pathext_env: Option<&std::ffi::OsStr>,
 ) -> bool {
-    let normalized = executable.trim().trim_matches('"');
-    let file_name = std::path::Path::new(normalized)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(normalized)
-        .to_ascii_lowercase();
-    if is_known_shell_or_interpreter_name(&file_name) || has_shell_or_script_extension(&file_name) {
-        return true;
-    }
-    if let Some(resolved) = resolve_executable_via_pathext(normalized, path_env, pathext_env) {
-        if let Some(resolved_name) = resolved.file_name().and_then(|name| name.to_str()) {
-            let resolved_lower = resolved_name.to_ascii_lowercase();
-            if is_known_shell_or_interpreter_name(&resolved_lower)
-                || has_shell_or_script_extension(&resolved_lower)
-            {
-                return true;
-            }
-        }
-    }
-    false
+    is_disallowed_shell_executable_with_env(executable, true, path_env, pathext_env)
 }
 
 fn is_shell_executable(executable: &str) -> bool {
@@ -201,7 +141,9 @@ pub(crate) fn contains_shell_metachar(value: &str) -> bool {
 
 fn shell_metachar_error(subject: &str, value: &str) -> Option<String> {
     if value.chars().any(|ch| ch == '\r' || ch == '\n') {
-        return Some(format!("シェル実行コマンドには改行を含む{subject}を渡せません"));
+        return Some(format!(
+            "シェル実行コマンドには改行を含む{subject}を渡せません"
+        ));
     }
     let mut found: Vec<char> = Vec::new();
     for ch in value.chars() {
@@ -235,7 +177,8 @@ fn validate_shell_template_value(
 ) -> Result<(), String> {
     if value_kind == "string" {
         if command.contains("{string}") {
-            if let Some(err) = shell_metachar_error("文字列", trim_trailing_newlines(effective_value))
+            if let Some(err) =
+                shell_metachar_error("文字列", trim_trailing_newlines(effective_value))
             {
                 return Err(err);
             }
@@ -315,14 +258,9 @@ pub fn prepare_external_command(
         }
     }
     validate_shell_template_value(&combined_template, &request.value_kind, effective_value)?;
-    let expanded_command =
-        expand_registered_template(command, effective_value, &request.value_kind);
-    let full = if prefix.is_empty() {
-        expanded_command
-    } else {
-        format!("{prefix} {expanded_command}")
-    };
-    let trimmed = full.trim();
+    let expanded =
+        expand_registered_template(&combined_template, effective_value, &request.value_kind);
+    let trimmed = expanded.trim();
     if trimmed.is_empty() {
         return Err("コマンドが空です".to_string());
     }
@@ -486,6 +424,14 @@ mod tests {
         assert!(is_shell_executable_with_env("wscript.exe", None, None));
         assert!(is_shell_executable_with_env("python.exe", None, None));
         assert!(is_shell_executable_with_env("run.ps1", None, None));
+        assert!(is_shell_executable_with_env("cmd.exe.", None, None));
+        assert!(is_shell_executable_with_env("python.exe. ", None, None));
+        assert!(is_shell_executable_with_env("run.bat..", None, None));
+        assert!(is_shell_executable_with_env(
+            "wrap.",
+            Some(path_env),
+            Some(pathext)
+        ));
 
         for meta in ["(foo)", "{bar}", "#comment", "@var"] {
             assert!(
@@ -541,5 +487,55 @@ mod tests {
             sym_err.contains('&') && sym_err.contains(';') && sym_err.contains("安全でない記号"),
             "unexpected error message: {sym_err}"
         );
+    }
+
+    // Feature: ShellCommandLine 経路での prefix プレースホルダ展開
+    // Scenario: prefix に {file} または {string} を含むシェル実行コマンドで prefix 側も展開される
+    // Given: prefix に {string} や {file} を含む cmd.exe コマンドテンプレート
+    // When: prepare_external_command を呼ぶ
+    // Then: prefix と command の両方のプレースホルダが展開された ShellCommandLine が返る
+    #[test]
+    fn expands_placeholders_in_prefix_for_shell_command_line() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad_prefix_expand_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("target.txt");
+        fs::write(&file, "ok").unwrap();
+        let file_path = file.to_string_lossy().into_owned();
+
+        let prepared_str = prepare_external_command(&ExternalCommandRequest {
+            prefix: "cmd.exe /D /C title {string} &&".into(),
+            command: "echo {string}".into(),
+            value: "hello".into(),
+            value_kind: "string".into(),
+            path: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            prepared_str,
+            PreparedExternalCommand::ShellCommandLine(
+                "cmd.exe /D /C title hello && echo hello".into()
+            )
+        );
+
+        let prepared_file = prepare_external_command(&ExternalCommandRequest {
+            prefix: "cmd.exe /D /C rem {file} &&".into(),
+            command: "type {file}".into(),
+            value: file_path.clone(),
+            value_kind: "file".into(),
+            path: file_path.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            prepared_file,
+            PreparedExternalCommand::ShellCommandLine(format!(
+                "cmd.exe /D /C rem {file_path} && type {file_path}"
+            ))
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

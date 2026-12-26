@@ -101,4 +101,18 @@ describe("Feature: Markdown数式表示（明示デリミタのみ）", () => {
     expect(items[1].classList.contains("viewer-markdown-math-display")).toBe(true);
     expect(items[1].textContent).toContain("\\unknownMacro");
   });
+
+  // Scenario: KaTeX の \rule で極端な寸法が指定されても maxSize により上限クランプされる
+  // Given: \rule{999999em}{999999em} を含む [data-math-latex] 要素
+  // When: renderMarkdownMathElements を呼ぶ
+  // Then: 出力 HTML の寸法に 999999em がそのまま現れず、20em 以下へ制限される
+  it("Scenario: KaTeX の過大な rule 寸法を maxSize で制限する", () => {
+    const container = document.createElement("div");
+    container.innerHTML = '<span data-math-latex="\\rule{999999em}{999999em}" data-math-display="inline"></span>';
+
+    renderMarkdownMathElements(container);
+    const katexHtml = container.querySelector(".katex")?.innerHTML ?? "";
+    expect(katexHtml).not.toContain("999999em");
+    expect(katexHtml).toContain("20em");
+  });
 });

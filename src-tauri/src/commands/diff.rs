@@ -89,23 +89,23 @@ pub(crate) async fn diff_text_with_file(
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     let expected = app.state::<AllowedDiffTargets>().get(&label);
-    let authorized = access::authorize_scoped_path(
-        &label,
-        &target_path,
-        expected.as_deref(),
-        false,
-        "比較先ファイルへのアクセスが許可されていません。",
-    )?;
-    Ok(tauri::async_runtime::spawn_blocking(move || {
-        wasabipad_core::diff_document_with_file(
+    tauri::async_runtime::spawn_blocking(move || {
+        let authorized = access::authorize_scoped_path(
+            &label,
+            &target_path,
+            expected.as_deref(),
+            false,
+            "比較先ファイルへのアクセスが許可されていません。",
+        )?;
+        Ok(wasabipad_core::diff_document_with_file(
             &doc_text,
             &authorized,
             full_context,
             swap_sides,
             wasabipad_core::MAX_DIFF_FILE_BYTES,
-        )
+        ))
     })
-    .await?)
+    .await?
 }
 
 #[cfg(test)]

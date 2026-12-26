@@ -210,7 +210,12 @@ export function createViewerChrome(deps: ViewerChromeDeps) {
     if (gitFile && state.format === "git" && state.sourcePath && !gitFile.closest("[inert]")) {
       const { file, commit } = gitFile.dataset;
       const path = state.sourcePath;
-      const token = JSON.parse(state.text).token;
+      let token: unknown;
+      try {
+        token = (JSON.parse(state.text) as { token?: unknown } | null)?.token;
+      } catch {
+        token = undefined;
+      }
       if (file && commit && typeof token === "string") {
         deps.contextMenu.append(createViewerNewTabMenuItem(() => {
           deps.contextMenu.hidden = true;

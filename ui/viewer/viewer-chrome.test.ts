@@ -84,4 +84,56 @@ describe("Feature: プレビュー全画面時のさらに拡大ボタン", () =
       fx.cleanup();
     }
   });
+
+  // Feature: Git コンテキストメニューの不正 JSON 耐性
+  // Scenario: state.text が不正な JSON でも例外を投げずにコンテキストメニュー処理を完了する
+  // Given: format="git"・sourcePath あり・state.text="{broken" の viewerChrome
+  // When: gitFile ボタンに対して showContextMenu を呼ぶ
+  // Then: 例外を送出せず、該当メニュー項目を省略してメニューを非表示のままにする
+  it("Scenario: Gitコンテキストメニューでstate.textが不正JSONでも例外を出さない", () => {
+    const domController = new AbortController();
+    const contextMenu = document.createElement("div");
+    const chrome = createViewerChrome({
+      content: document.createElement("div"),
+      contextMenu,
+      fontButton: document.createElement("button"),
+      fontSizeButton: document.createElement("button"),
+      fullscreenButton: document.createElement("button"),
+      expandButton: document.createElement("button"),
+      themeButton: document.createElement("button"),
+      previewCloseButton: document.createElement("button"),
+      previewRefreshButton: document.createElement("button"),
+      outputFolderButton: document.createElement("button"),
+      isInlineViewer: true,
+      domSignal: domController.signal,
+      sessions: new ViewerSessionManager(),
+      getFontFamily: () => "monospace",
+      setFontFamily: () => {},
+      getFontSize: () => 14,
+      setFontSize: () => {},
+      getCurrentState: () => ({
+        format: "git",
+        text: "{broken",
+        sourcePath: "C:\\repo\\.git",
+        effectiveExtension: null,
+        externalOutputPath: null,
+        previewStatus: null,
+      }),
+      refreshChart: () => {},
+      openDelimiterDialog: () => {},
+      openChartDialog: () => {},
+      postToParent: vi.fn(),
+      runViewerOperation: (_title, op) => { void op(); },
+    });
+    const gitFile = document.createElement("button");
+    gitFile.dataset.file = "README.md";
+    gitFile.dataset.commit = "abc1234";
+    try {
+      expect(() => chrome.showContextMenu(10, 10, gitFile)).not.toThrow();
+      expect(contextMenu.hidden).toBe(true);
+      expect(contextMenu.childElementCount).toBe(0);
+    } finally {
+      domController.abort();
+    }
+  });
 });

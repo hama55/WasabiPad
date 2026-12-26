@@ -149,7 +149,13 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
   }
 
   function scrollRows(tableRows: HTMLElement[], selection: ViewerSelection | null) {
-    scrollViewerCaret(tableRows, selection, (_row, index) => ({ start: index, end: index + 1 }));
+    scrollViewerCaret(tableRows, selection, (row, index) => {
+      const sourceLine = Number(row.dataset.sourceLine);
+      if (!Number.isFinite(sourceLine)) return { start: index, end: index + 1 };
+      const sourceText = row.dataset.sourceCsv ?? "";
+      const rowEnd = csvSourcePositionAtOffset(sourceText, sourceLine, sourceText.length);
+      return { start: sourceLine, end: Math.max(sourceLine + 1, rowEnd.line + 1) };
+    });
     scrollViewerCell(tableRows, selection, (row, current) => {
       const sourceLine = Number(row.dataset.sourceLine);
       const sourceText = row.dataset.sourceCsv ?? "";
@@ -396,7 +402,7 @@ export function createViewerCsvController(host: ViewerCsvControllerHost): Viewer
         host.revokeArchiveAssetUrls();
         scrollRows(rendered.rows, state.selection);
 
-        const truncated = rows.length > MAX_TABLE_ROWS || rendered.maxColumns > MAX_TABLE_COLUMNS;
+        const truncated = rows.length > rendered.rows.length || rendered.maxColumns > MAX_TABLE_COLUMNS;
         host.summary.classList.toggle("warning", rendered.errors.length > 0);
         host.summary.title = rendered.errors.map((error) => error.message).join("\n");
         host.summary.textContent = `${rows.length.toLocaleString()}行 × ${rendered.maxColumns.toLocaleString()}列${

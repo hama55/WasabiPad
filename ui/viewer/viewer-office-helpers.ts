@@ -96,13 +96,20 @@ export function sheetVisibilitySuffix(visibility: ExcelSheetMeta["visibility"]):
   return "";
 }
 
+let cachedMeasureCtx: CanvasRenderingContext2D | null = null;
+
 export function measureTextWidth(text: string): number {
   try {
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.font = "12px sans-serif";
-      return ctx.measureText(text).width;
+    if (!cachedMeasureCtx) {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.font = "12px sans-serif";
+        cachedMeasureCtx = ctx;
+      }
+    }
+    if (cachedMeasureCtx) {
+      return cachedMeasureCtx.measureText(text).width;
     }
   } catch {
     // jsdom fallback

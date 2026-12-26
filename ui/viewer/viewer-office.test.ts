@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OfficeExcelSheetChunk, OfficePreview, OfficeSearchOutcome } from "../api";
 import { runFindForTarget } from "../shared/commands";
 import { createOfficePreviewController, isAllowedOfficeExternalUrl, type OfficePreviewPorts } from "./viewer-office";
+import { measureTextWidth } from "./viewer-office-helpers";
 
 function makeHosts() {
   const host = document.createElement("div");
@@ -929,5 +930,26 @@ describe("Feature: OfficeプレビューUI", () => {
     expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/p");
 
     controller.dispose();
+  });
+
+  // Feature: Excel 列幅計測の canvas コンテキスト再利用
+  // Scenario: measureTextWidth を複数回呼んでも 2D canvas コンテキスト生成は初回のみ行われる
+  // Given: 2D コンテキストを返すモック canvas
+  // When: measureTextWidth を 3 回呼ぶ
+  // Then: measureText の結果が返り、canvas 生成は 1 回だけにとどまる
+  it("Scenario: measureTextWidth は 2D canvas コンテキストを遅延初期化して再利用する", () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const measureText = vi.fn((text: string) => ({ width: text.length * 7 }));
+    const getContext = vi.fn(() => ({ font: "", measureText }));
+    HTMLCanvasElement.prototype.getContext = getContext as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      expect(measureTextWidth("abc")).toBe(21);
+      expect(measureTextWidth("hello")).toBe(35);
+      expect(measureTextWidth("xy")).toBe(14);
+      expect(getContext).toHaveBeenCalledTimes(1);
+      expect(measureText).toHaveBeenCalledTimes(3);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
   });
 });

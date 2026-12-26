@@ -7,6 +7,7 @@ import {
   markdownHeadingSlug,
   markdownBlockSelected,
   markdownHighlightTargets,
+  markdownPositionFromPoint,
   renderMarkdownOverlay,
   renderRawHtml,
   resolveMarkdownCaretTarget,
@@ -431,5 +432,45 @@ describe("Feature: Markdown viewer specifications", () => {
       true,
     );
     expect(overlay.querySelectorAll(".viewer-markdown-selection-rect")).toHaveLength(1);
+  });
+
+  // Feature: Markdown プレビュー編集の座標→オフセット二分探索
+  // Scenario: 長文テキストノードでも 1 文字線形走査せず二分探索で O(log N) 回数以内に正確な列を特定する
+  // Given: 200 文字のテキストノードを持つマッピング済み段落
+  // When: 123 文字目付近の座標で markdownPositionFromPoint を呼ぶ
+  // Then: col=123 を返し、range.getClientRects() の呼び出し回数は線形走査（201回）より大幅に少ない
+  it("Scenario: 長文テキストノードの座標解決を二分探索で O(log N) に抑える", () => {
+    const source = "a".repeat(200);
+    const article = document.createElement("article");
+    const p = document.createElement("p");
+    p.setAttribute("data-source-offset-start", "0");
+    p.setAttribute("data-source-offset-end", "200");
+    p.textContent = source;
+    p.getBoundingClientRect = () => ({
+      left: 0, top: 0, right: 1600, bottom: 20, width: 1600, height: 20, x: 0, y: 0, toJSON: () => ({}),
+    });
+    article.append(p);
+
+    let rectCalls = 0;
+    const origCreateRange = document.createRange.bind(document);
+    const createRangeSpy = vi.spyOn(document, "createRange").mockImplementation(() => {
+      const range = origCreateRange();
+      range.getClientRects = (() => {
+        rectCalls += 1;
+        const x = range.startOffset * 8;
+        return [{
+          left: x, top: 0, right: x + 1, bottom: 20, width: 1, height: 20, x, y: 0, toJSON: () => ({}),
+        }] as unknown as DOMRectList;
+      });
+      return range;
+    });
+
+    try {
+      const pos = markdownPositionFromPoint(article, source, 123 * 8 + 1, 10);
+      expect(pos).toEqual({ line: 0, col: 123 });
+      expect(rectCalls).toBeLessThan(25);
+    } finally {
+      createRangeSpy.mockRestore();
+    }
   });
 });

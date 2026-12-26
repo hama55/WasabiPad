@@ -114,6 +114,8 @@ export function createTrustedExternalHtmlPreview(
   return { wrapper, frame };
 }
 
+export const DEFAULT_EXTERNAL_HTML_LOAD_TIMEOUT_MS = 15_000;
+
 /**
  * Commits the iframe wrapper after its load event, not after semantic HTML validation.
  * The runner checks that the entry output is a regular file inside its job before returning it;
@@ -125,14 +127,20 @@ export async function commitTrustedExternalHtmlPreview(
   frame: HTMLIFrameElement,
   isCurrent: () => boolean,
   signal: AbortSignal = new AbortController().signal,
+  timeoutMs: number = DEFAULT_EXTERNAL_HTML_LOAD_TIMEOUT_MS,
 ): Promise<boolean> {
   if (signal.aborted) return false;
   wrapper.classList.add("viewer-pending");
   const ready = await new Promise<boolean>((resolve) => {
     let settled = false;
+    let timer: number | undefined;
     const finish = (loaded: boolean) => {
       if (settled) return;
       settled = true;
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
       frame.removeEventListener("load", onLoad);
       frame.removeEventListener("error", onError);
       signal.removeEventListener("abort", onAbort);
@@ -144,8 +152,14 @@ export async function commitTrustedExternalHtmlPreview(
     frame.addEventListener("load", onLoad, { once: true });
     frame.addEventListener("error", onError, { once: true });
     signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
-    else content.appendChild(wrapper);
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      if (Number.isFinite(timeoutMs) && timeoutMs >= 0) {
+        timer = window.setTimeout(() => finish(false), timeoutMs);
+      }
+      content.appendChild(wrapper);
+    }
   });
   if (!ready || !isCurrent()) {
     wrapper.remove();

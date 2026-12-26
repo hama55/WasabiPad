@@ -56,10 +56,20 @@ pub(crate) fn close_confidential_archives(
     let result = with_doc(&state, |doc| {
         doc.clear_confidential_archives(targets.as_deref())
     })?;
+    let removed_paths: Vec<PathBuf> = result.archive_paths.iter().map(PathBuf::from).collect();
+    if result.cleared_active_doc || !removed_paths.is_empty() {
+        app.state::<crate::state::ConfidentialArchiveGeneration>()
+            .advance();
+    }
     if result.cleared_active_doc {
         app.state::<DocumentOpenGeneration>().advance();
+        crate::window_cleanup::release_preview_stores_for_owner(
+            &app.state::<crate::html_preview::HtmlPreviews>(),
+            &app.state::<crate::external_html_preview::ExternalHtmlPreviews>(),
+            &app.state::<crate::pdf_preview::PdfPreviews>(),
+            crate::access::MAIN_WINDOW_LABEL,
+        );
     }
-    let removed_paths: Vec<PathBuf> = result.archive_paths.iter().map(PathBuf::from).collect();
     if !removed_paths.is_empty() {
         app.state::<crate::state::BinaryArchiveCache>()
             .remove_for_archives(&removed_paths);
@@ -377,10 +387,10 @@ mod confidential_archive_ipc_spec_tests {
     // Scenario: list_confidential_archives と close_confidential_archives はメインウィンドウのみ許可し全ストアを破棄する
     // Given: メインウィンドウから呼び出される
     // When: list_confidential_archives で保持中パス一覧を取得し、close_confidential_archives で破棄する
-    // Then: 進行中検索をキャンセルし、Docのパスワード/本文、DocumentOpenGeneration、BinaryArchiveCache、OfficeSessionStore、ViewerStoreを一括解放する
+    // Then: 進行中検索をキャンセルし、Docのパスワード/本文、ConfidentialArchiveGeneration、DocumentOpenGeneration、HtmlPreviews/ExternalHtmlPreviews/PdfPreviews、BinaryArchiveCache、OfficeSessionStore、ViewerStoreを一括解放する
     #[test]
     fn confidential_archive_ipc_commands_specification() {
         // Tauri WebviewWindow/AppHandle の実行時モックを要するため仕様のみ記録する。
-        // 各ストアの破棄ロジックは core::doc::workspace / state / office_preview / viewer の単体テストで検証済み。
+        // 各ストアの破棄ロジックは core::doc::workspace / state / office_preview / viewer / window_cleanup の単体テストで検証済み。
     }
 }

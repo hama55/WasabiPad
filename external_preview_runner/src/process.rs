@@ -19,20 +19,20 @@ pub fn cleanup_stale_jobs(work_root: &Path) -> Result<(), String> {
         let entry =
             entry.map_err(|error| format!("Could not inspect external preview job: {error}"))?;
         let path = entry.path();
-        if !entry
-            .file_type()
-            .map_err(|error| format!("Could not inspect external preview job: {error}"))?
-            .is_dir()
-        {
+        let entry_meta = fs::symlink_metadata(&path)
+            .map_err(|error| format!("Could not inspect external preview job: {error}"))?;
+        if is_symlink_or_reparse_point(&entry_meta) || !entry_meta.file_type().is_dir() {
             continue;
         }
         let Some(owner_pid) = job_owner_pid(&path) else {
             continue;
         };
-        match fs::symlink_metadata(path.join(JOB_MARKER)) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => continue,
+        let marker_meta = match fs::symlink_metadata(path.join(JOB_MARKER)) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if is_symlink_or_reparse_point(&marker_meta) || !marker_meta.file_type().is_file() {
+            continue;
         }
         if process_is_running(owner_pid) {
             // PID reuse can retain an orphan until that unrelated process exits; never risk a live viewer.
@@ -724,4 +724,59 @@ pub(super) fn terminate_child(child: &mut Child) {
 #[cfg(not(windows))]
 pub(super) fn terminate_child(child: &mut Child) {
     let _ = child.kill();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Feature: 終了済み外部プレビュージョブの安全な孤児ディレクトリ回収
+    // Scenario: JOB_MARKER が実ファイルとして存在するジョブディレクトリのみ削除し、マーカー無しディレクトリは保護する
+    // Given: 終了済み PID 名のディレクトリ2件（片方は JOB_MARKER あり、片方は JOB_MARKER なし）
+    // When: cleanup_stale_jobs を実行する
+    // Then: JOB_MARKER ありのディレクトリのみ削除され、マーカー無しディレクトリは残存する
+    #[test]
+    fn cleanup_stale_jobs_requires_regular_job_marker_file() {
+        let root = std::env::temp_dir().join(format!(
+            "wasabipad-stale-marker-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let with_marker = root.join("external-preview-job-999999-1-1");
+        let without_marker = root.join("external-preview-job-999999-1-2");
+        fs::create_dir_all(&with_marker).unwrap();
+        fs::create_dir_all(&without_marker).unwrap();
+        fs::write(with_marker.join(JOB_MARKER), "marker").unwrap();
+
+        cleanup_stale_jobs(&root).unwrap();
+
+        assert!(!with_marker.exists());
+        assert!(without_marker.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // Feature: コマンド出力ビューアの終了競合時のメモリ出力回収
+    // Scenario: finish_command_memory_success 完了直後に cancel(request_id) が呼ばれてもメモリ出力が解放される
+    // Given: register_command_output と finish_command_memory_success でメモリ出力が登録済み
+    // When: 同じ request_id で cancel を呼ぶ
+    // Then: get_memory_output が None を返しメモリ出力が解放される
+    #[test]
+    fn cancel_releases_completed_command_memory_output() {
+        let operations = ExternalPreviewOperations::default();
+        let cancelled = operations
+            .register_command_output("cmd-mem-cancel")
+            .unwrap();
+        let virtual_path = operations
+            .finish_command_memory_success(
+                "cmd-mem-cancel",
+                &cancelled,
+                ExternalPreviewFormat::Html,
+                Arc::new(b"<p>done</p>".to_vec()),
+            )
+            .unwrap();
+        assert!(operations.get_memory_output(&virtual_path).is_some());
+
+        operations.cancel("cmd-mem-cancel").unwrap();
+        assert!(operations.get_memory_output(&virtual_path).is_none());
+    }
 }

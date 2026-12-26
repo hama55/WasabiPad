@@ -424,4 +424,21 @@ describe("Feature: エディタ検索結果パネル", () => {
       panel.close();
     }
   });
+
+  // Feature: EditorSearchResults.dispose (M-10)
+  // Scenario: dispose() で進行中検索を中断しパネル DOM を破棄する
+  // Given: 検索結果パネルが document.body にマウントされている
+  // When: panel.dispose() を呼ぶ
+  // Then: パネル DOM が document.body から除去される
+  it("Scenario: dispose() でパネル DOM を document.body から除去する", () => {
+    const panel = new EditorSearchResults({
+      search: async () => [hit(0)],
+      line: async () => "foo",
+      select: vi.fn(),
+    });
+    panel.open(query, 80);
+    expect(document.querySelector(".editor-search-results")).not.toBeNull();
+    panel.dispose();
+    expect(document.querySelector(".editor-search-results")).toBeNull();
+  });
 });

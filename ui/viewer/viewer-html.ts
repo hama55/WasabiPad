@@ -63,8 +63,13 @@ function bindStaticDocument(frame: HTMLIFrameElement, onContextMenu: HtmlPreview
   child.addEventListener("click", (event) => {
     const target = event.target as Element | null;
     const anchor = target?.closest?.("a, area");
-    const href = anchor?.getAttribute("href");
-    if (href === null || href === undefined || href.startsWith("#")) return;
+    if (!anchor) return;
+    const hrefs = [
+      anchor.getAttribute("href"),
+      anchor.getAttributeNS("http://www.w3.org/1999/xlink", "href"),
+      anchor.getAttribute("xlink:href"),
+    ].filter((value): value is string => value !== null);
+    if (hrefs.length === 0 || hrefs.every((href) => href.startsWith("#"))) return;
     event.preventDefault();
     event.stopPropagation();
   }, true);

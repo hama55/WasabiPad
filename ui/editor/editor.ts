@@ -1,4 +1,5 @@
 import { sourceTextHash, sourcePositionAtOffset, type ExternalSourceNavigator } from "../shared/external-source-navigation";
+import { confirmMessage } from "../shared/prompt";
 import * as api from "../api";
 import type { Pos } from "../api";
 import { writeClipboardText } from "../platform";
@@ -69,6 +70,7 @@ export interface EditorPorts {
   registeredCommandPorts: RegisteredCommandMenuPorts;
   revealInExplorer?: (path: string, isDir: boolean) => void | Promise<unknown>;
   onError: (message: string, error: unknown) => Promise<void>;
+  confirmMessage?: (title: string, message: string, okLabel: string, cancelLabel?: string) => Promise<boolean>;
   cancelPendingViewerOpen?: () => Promise<void>;
   openViewer: (
     format: api.ViewerFormat,
@@ -125,6 +127,8 @@ export class VirtualEditor {
   private readonly lineHeightExtra: number;
   private readonly paddingLeft: number;
   private readonly gutterWidth: number;
+  private gutterMeasureContext: CanvasRenderingContext2D | null | undefined = undefined;
+  private lastGutterMeasureKey = "";
   private wrap = false;
   private tabSize = DEFAULT_INDENT_SIZE;
   private wrapIndentContext: CanvasRenderingContext2D | null | undefined;
@@ -193,6 +197,7 @@ export class VirtualEditor {
   private rectangularClipboard = new RectangularClipboard();
   private liveViewers: LiveViewers;
   private openViewer: EditorPorts["openViewer"];
+  private confirmMessage: typeof confirmMessage;
 
   constructor(
     private host: HTMLElement,
@@ -209,6 +214,7 @@ export class VirtualEditor {
     );
     this.lineCache = new LineCache(doc);
     this.openViewer = ports.openViewer;
+    this.confirmMessage = ports.confirmMessage ?? confirmMessage;
     this.prepareDiagram = ports.prepareDiagram;
     this.liveViewers = new LiveViewers({
       openViewer: (format, text, selection, externalOutputPath, isCurrentRequest) => {
@@ -528,9 +534,21 @@ export class VirtualEditor {
   }
 
   dispose(): void {
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+    if (this.inputPositionRaf) {
+      cancelAnimationFrame(this.inputPositionRaf);
+      this.inputPositionRaf = 0;
+    }
+    this.dragCleanup?.();
+    this.dragCleanup = null;
     this.domListeners.abort();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.liveViewers.clear();
+    this.findResults.dispose();
     this.highlightController.dispose();
     this.imeController.dispose();
   }
@@ -1539,16 +1557,22 @@ export class VirtualEditor {
   }
 
   private updateGutterWidth() {
+    const digits = Math.max(1, String(this.lineCount).length);
+    const measureKey = `${digits}:${this.fontFamily}:${this.fontSize}`;
+    if (measureKey === this.lastGutterMeasureKey) return;
     const sample = this.gutter.querySelector<HTMLElement>(".ve-gnum");
     const style = getComputedStyle(sample ?? this.gutter);
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
+    if (this.gutterMeasureContext === undefined) {
+      this.gutterMeasureContext = document.createElement("canvas").getContext("2d");
+    }
+    const context = this.gutterMeasureContext;
     if (!context) return;
     context.font = style.font;
     const numberWidth = lineNumberWidth(this.lineCount, (digit) => context.measureText(digit).width);
     // プレビュー印の余白も常に確保し、表示の有無で本文を動かさない。
     const w = Math.max(this.gutterWidth, Math.ceil(numberWidth + 24 + 14));
     this.scroll.parentElement!.style.setProperty("--gutter-w", `${w}px`);
+    this.lastGutterMeasureKey = measureKey;
   }
 
   // 指定行内の col(char) の x ピクセル (行左端padding基準)
@@ -2799,6 +2823,8 @@ export class VirtualEditor {
       render: () => this.render(),
       notifyCursor: () => this.notifyCursor(),
       onError: (title, error) => this.onError(title, error),
+      confirmMessage: (title, message, okLabel, cancelLabel) =>
+        this.confirmMessage(title, message, okLabel, cancelLabel),
     });
     return this.findControllerCache;
   }

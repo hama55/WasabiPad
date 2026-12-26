@@ -401,6 +401,8 @@ export async function bootstrapApp(): Promise<void> {
     documentWatch.dispose();
     workspaceWiring.dispose();
     settingsWiring.dispose();
+    editor.dispose();
+    editingStatusbar.dispose();
   });
 
   // ---- 起動 ----

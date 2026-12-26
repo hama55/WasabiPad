@@ -38,8 +38,9 @@ pub(crate) struct OfficeSheetRangeRequest {
 }
 
 impl OfficeSessionStore {
-    pub(crate) fn insert(
+    fn push_locked(
         &self,
+        guard: &mut Vec<OfficeSession>,
         owner_label: String,
         archive_path: Option<PathBuf>,
         doc: ParsedOfficeDocument,
@@ -52,15 +53,41 @@ impl OfficeSessionStore {
         let session_id = format!("office-{}-{seq}-{nanos}", std::process::id());
         let preview = doc.into_preview(session_id.clone());
 
-        let mut guard = lock_recover(&self.sessions);
         guard.push(OfficeSession {
             id: session_id,
             owner_label,
             archive_path,
             doc: Arc::new(doc),
         });
-        Self::evict_if_needed(&mut guard);
+        Self::evict_if_needed(guard);
         preview
+    }
+
+    pub(crate) fn insert(
+        &self,
+        owner_label: String,
+        archive_path: Option<PathBuf>,
+        doc: ParsedOfficeDocument,
+    ) -> OfficePreview {
+        let mut guard = lock_recover(&self.sessions);
+        self.push_locked(&mut guard, owner_label, archive_path, doc)
+    }
+
+    pub(crate) fn insert_if_generation(
+        &self,
+        generation: &crate::state::ConfidentialArchiveGeneration,
+        expected_generation: u64,
+        owner_label: String,
+        archive_path: Option<PathBuf>,
+        doc: ParsedOfficeDocument,
+    ) -> Result<OfficePreview, IpcError> {
+        let mut guard = lock_recover(&self.sessions);
+        if !generation.is_current(expected_generation) {
+            return Err(IpcError::from(
+                "機密アーカイブが閉じられたためOfficeプレビューを中断しました",
+            ));
+        }
+        Ok(self.push_locked(&mut guard, owner_label, archive_path, doc))
     }
 
     pub(crate) fn remove_for_archives(&self, archives: &[PathBuf]) {
@@ -347,5 +374,46 @@ mod tests {
                 .unwrap(),
             vec![1]
         );
+    }
+
+    // Feature: 機密アーカイブ自動クローズとの非同期 Office セッション再格納防止
+    // Scenario: 世代が一致するときのみ OfficeSessionStore へ登録し、世代更新後はエラーで拒否する
+    // Given: ConfidentialArchiveGeneration と OfficeSessionStore がある
+    // When: 一致世代で insert_if_generation を呼び、その後世代を進めて同じ旧世代で insert_if_generation を呼ぶ
+    // Then: 一致時はセッション登録に成功し、世代更新後はエラーとなりセッションは増加しない
+    #[test]
+    fn insert_if_generation_rejects_stale_confidential_archive_generation() {
+        let store = OfficeSessionStore::default();
+        let generation = crate::state::ConfidentialArchiveGeneration::default();
+        let secret_path = PathBuf::from(r"C:\vault\secret.7z");
+        let g0 = generation.current();
+
+        let ok_preview = store
+            .insert_if_generation(
+                &generation,
+                g0,
+                "main".to_string(),
+                Some(secret_path.clone()),
+                dummy_doc(HashMap::from([("img".to_string(), vec![7])])),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .read_media("main", &ok_preview.session_id, "img")
+                .unwrap(),
+            vec![7]
+        );
+
+        generation.advance();
+        store.remove_for_archives(std::slice::from_ref(&secret_path));
+        let err = store.insert_if_generation(
+            &generation,
+            g0,
+            "main".to_string(),
+            Some(secret_path),
+            dummy_doc(HashMap::from([("img".to_string(), vec![8])])),
+        );
+        assert!(err.is_err());
+        assert!(store.sessions.lock().unwrap().is_empty());
     }
 }

@@ -178,6 +178,45 @@ fn message_failure(message: String) -> external_preview_runner::CapturedFailure 
     }
 }
 
+fn resolve_memory_working_dir(raw: Option<&str>) -> Result<PathBuf, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(std::env::temp_dir());
+    };
+    if access::is_unc_path_str(trimmed) {
+        return Err("メモリ出力コマンドの作業ディレクトリに UNC パスは指定できません".to_owned());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err("メモリ出力コマンドの作業ディレクトリは絶対パスで指定してください".to_owned());
+    }
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(std::env::temp_dir());
+        }
+        Err(error) => {
+            return Err(format!(
+                "メモリ出力コマンドの作業ディレクトリを確認できませんでした: {error}"
+            ));
+        }
+    };
+    if external_preview_runner::is_symlink_or_reparse_point(&meta) {
+        return Err(
+            "メモリ出力コマンドの作業ディレクトリにシンボリックリンクは指定できません".to_owned(),
+        );
+    }
+    if !meta.is_dir() {
+        return Err("メモリ出力コマンドの作業ディレクトリがフォルダではありません".to_owned());
+    }
+    let canonical = path.canonicalize().map_err(|error| {
+        format!("メモリ出力コマンドの作業ディレクトリを解決できませんでした: {error}")
+    })?;
+    if access::is_unc_path_str(&canonical.to_string_lossy()) || !canonical.is_dir() {
+        return Err("メモリ出力コマンドの作業ディレクトリが無効です".to_owned());
+    }
+    Ok(canonical)
+}
+
 fn execute_command_output_job(
     app: &AppHandle,
     operations: &external_preview_runner::ExternalPreviewOperations,
@@ -189,12 +228,8 @@ fn execute_command_output_job(
     let viewer_format = viewer_format_for(plan.output_format);
     match plan.output_mode {
         external_preview_runner::ExternalPreviewOutputMode::Memory => {
-            let working_dir = plan
-                .working_directory
-                .as_deref()
-                .map(PathBuf::from)
-                .filter(|path| path.is_dir())
-                .unwrap_or_else(std::env::temp_dir);
+            let working_dir = resolve_memory_working_dir(plan.working_directory.as_deref())
+                .map_err(message_failure)?;
             let resolved_args = plan
                 .args_template
                 .iter()
@@ -725,5 +760,38 @@ mod tests {
             work_root: None,
         };
         assert!(prepare_command_output_plan(settings, shell_cmd).is_err());
+    }
+
+    // Feature: メモリ出力コマンドの作業ディレクトリ検証
+    // Scenario: UNC パス・相対パス・ファイルを拒否し、実在するローカルディレクトリと空指定のみ許可する
+    // Given: 実在する一時ローカルディレクトリと一時ファイル
+    // When: resolve_memory_working_dir に UNC パス・相対パス・ファイル・ローカルディレクトリ・None を渡す
+    // Then: UNC・相対パス・ファイルは Err、ローカルディレクトリは正規化パス、None は一時ディレクトリを返す
+    #[test]
+    fn resolve_memory_working_dir_rejects_unc_and_accepts_local_directory() {
+        use super::resolve_memory_working_dir;
+        let dir = std::env::temp_dir().join(format!(
+            "wasabipad-memory-workdir-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.txt");
+        std::fs::write(&file, "x").unwrap();
+
+        assert!(resolve_memory_working_dir(Some(r"\\attacker\share\dir")).is_err());
+        assert!(resolve_memory_working_dir(Some("//attacker/share/dir")).is_err());
+        assert!(resolve_memory_working_dir(Some("relative/dir")).is_err());
+        assert!(resolve_memory_working_dir(Some(&file.to_string_lossy())).is_err());
+        assert_eq!(
+            resolve_memory_working_dir(Some(&dir.to_string_lossy())).unwrap(),
+            dir.canonicalize().unwrap()
+        );
+        assert_eq!(
+            resolve_memory_working_dir(None).unwrap(),
+            std::env::temp_dir()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -89,7 +89,8 @@ pub(super) fn make_progress_reporter<'a>(
         ProgressAction::Cancel => false,
         ProgressAction::Skip => true,
         ProgressAction::Emit(percent) => {
-            if let Err(error) = app.emit(
+            if let Err(error) = app.emit_to(
+                crate::access::MAIN_WINDOW_LABEL,
                 EVENT_DOCUMENT_LOAD_PROGRESS,
                 DocumentLoadProgress {
                     loaded,
@@ -119,7 +120,11 @@ pub(super) fn spawn_background_indexer(
             if !latest.is_current(generation) {
                 return false;
             }
-            if let Err(error) = app.emit(EVENT_DOCUMENT_INDEX_PROGRESS, progress) {
+            if let Err(error) = app.emit_to(
+                crate::access::MAIN_WINDOW_LABEL,
+                EVENT_DOCUMENT_INDEX_PROGRESS,
+                progress,
+            ) {
                 eprintln!("文書インデックス進捗の通知に失敗しました: {error}");
             }
             true

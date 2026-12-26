@@ -392,29 +392,36 @@ fn cleanup_removes_assets_and_releases_record_when_entry_output_is_missing() {
 }
 
 // Feature: 外部プレビュー起動時の孤児フォルダ掃除
-// Scenario: 現在と過去の保存先からクラッシュ孤児を回収し、稼働中PIDと不正名は保持する
-// Given: 両方の保存先にmarkerのないjob名形式の孤児があり、稼働中processと不正名もある
+// Scenario: 現在と過去の保存先からマーカー付きクラッシュ孤児のみを回収し、マーカー無し・稼働中PID・不正名は保持する
+// Given: 両方の保存先に JOB_MARKER 付き死亡PID孤児があり、マーカー無しディレクトリ・稼働中PID・不正名もある
 // When: cleanup_stale_rootsへ両方の保存先を渡す
-// Then: 死亡PIDの孤児だけを削除し、稼働中processと不正名の内容は保持する
+// Then: JOB_MARKER 付きの死亡PID孤児だけを削除し、マーカー無し・稼働中PID・不正名の内容は保持する
 #[test]
-fn cleanup_stale_jobs_reclaims_unmarked_orphans_without_touching_live_or_unowned_dirs() {
+fn cleanup_stale_jobs_reclaims_marked_orphans_without_touching_unmarked_live_or_unowned_dirs() {
+    const MARKER: &str = ".wasabipad-external-preview-job";
     let directory = TestDirectory::new();
     let work_root = directory.path().join("isolated work root");
     let previous_work_root = directory.path().join("previous work root");
     fs::create_dir_all(&work_root).expect("create isolated work root");
     fs::create_dir_all(&previous_work_root).expect("create previous isolated work root");
     let stale_job = work_root.join("external-preview-job-4294967295-12345-1");
-    fs::create_dir(&stale_job).expect("create marker-window orphan");
+    fs::create_dir(&stale_job).expect("create marked stale job");
+    fs::write(stale_job.join(MARKER), "").expect("write job marker");
     fs::write(stale_job.join("attachment.dat"), "orphan").expect("write orphan asset");
     let previous_stale_job = previous_work_root.join("external-preview-job-4294967295-12345-3");
-    fs::create_dir(&previous_stale_job).expect("create previous-root orphan");
+    fs::create_dir(&previous_stale_job).expect("create previous-root marked stale job");
+    fs::write(previous_stale_job.join(MARKER), "").expect("write previous job marker");
     fs::write(previous_stale_job.join("attachment.dat"), "old orphan")
         .expect("write previous-root orphan asset");
+    let unmarked_dir = work_root.join("external-preview-job-4294967295-12345-4");
+    fs::create_dir(&unmarked_dir).expect("create unmarked directory");
+    fs::write(unmarked_dir.join("keep.dat"), "unmarked").expect("write unmarked asset");
     let live_job = work_root.join(format!(
         "external-preview-job-{}-12345-2",
         std::process::id()
     ));
-    fs::create_dir(&live_job).expect("create unmarked live job");
+    fs::create_dir(&live_job).expect("create marked live job");
+    fs::write(live_job.join(MARKER), "").expect("write live job marker");
     fs::write(live_job.join("attachment.dat"), "active").expect("write active asset");
     let unowned_dir = work_root.join("external-preview-job-not-a-job");
     fs::create_dir(&unowned_dir).expect("create similarly prefixed unrelated directory");
@@ -426,11 +433,15 @@ fn cleanup_stale_jobs_reclaims_unmarked_orphans_without_touching_live_or_unowned
 
     assert!(
         !stale_job.exists(),
-        "the dead-PID marker-window orphan is reclaimed"
+        "the dead-PID marked orphan is reclaimed"
     );
     assert!(
         !previous_stale_job.exists(),
         "the previous saved root is also scanned"
+    );
+    assert!(
+        unmarked_dir.join("keep.dat").is_file(),
+        "a directory without JOB_MARKER is preserved"
     );
     assert!(
         live_job.join("attachment.dat").is_file(),

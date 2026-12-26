@@ -139,36 +139,38 @@ export class EditorMutationController {
     await this.ports.renderAfterEdit();
   }
 
-  insertText(text: string): Promise<void> {
-    if (this.ports.isReadOnly()) return Promise.resolve();
+  private async insertTextInRun(text: string, isCurrent: () => boolean): Promise<void> {
     const selection = this.ports.selection;
     if (selection.blockBounds()) {
-      return this.run(async (isCurrent) => {
-        const edits = await this.blockEdits(text, isCurrent);
-        if (!edits || !isCurrent()) return;
-        await this.applyBlockEdits(edits, edits[0]?.start.line ?? selection.caret.line, isCurrent);
-      });
+      const edits = await this.blockEdits(text, isCurrent);
+      if (!edits || !isCurrent()) return;
+      await this.applyBlockEdits(edits, edits[0]?.start.line ?? selection.caret.line, isCurrent);
+      return;
     }
     if (selection.secondary.length) {
-      return this.run(async (isCurrent) => {
-        selection.multiCaretX = null;
-        const carets = selection.all();
-        const edits = carets.map((pos) => ({ start: pos, end: pos, text }));
-        const fromLine = Math.min(...carets.map((pos) => pos.line));
-        const result = await this.ports.doc.editMany(edits, selection.caret, 0);
-        if (!isCurrent()) return;
-        this.ports.applyResult(
-          { caret: result.carets[0], line_count: result.line_count },
-          fromLine,
-          edits,
-        );
-        selection.caret = result.carets[0];
-        selection.anchor = selection.caret;
-        selection.secondary = result.carets.slice(1);
-        await this.ports.renderAfterEdit();
-      });
+      selection.multiCaretX = null;
+      const carets = selection.all();
+      const edits = carets.map((pos) => ({ start: pos, end: pos, text }));
+      const fromLine = Math.min(...carets.map((pos) => pos.line));
+      const result = await this.ports.doc.editMany(edits, selection.caret, 0);
+      if (!isCurrent()) return;
+      this.ports.applyResult(
+        { caret: result.carets[0], line_count: result.line_count },
+        fromLine,
+        edits,
+      );
+      selection.caret = result.carets[0];
+      selection.anchor = selection.caret;
+      selection.secondary = result.carets.slice(1);
+      await this.ports.renderAfterEdit();
+      return;
     }
-    return this.run((isCurrent) => this.insertSelectionText(text, isCurrent));
+    await this.insertSelectionText(text, isCurrent);
+  }
+
+  insertText(text: string): Promise<void> {
+    if (this.ports.isReadOnly()) return Promise.resolve();
+    return this.run((isCurrent) => this.insertTextInRun(text, isCurrent));
   }
 
   private async insertSelectionText(text: string, isCurrent: () => boolean): Promise<void> {
@@ -204,11 +206,12 @@ export class EditorMutationController {
 
   pasteBlock(rows: string[]): Promise<void> {
     if (this.ports.isReadOnly() || !rows.length) return Promise.resolve();
-    const selection = this.ports.selection;
-    if (!selection.blockBounds() && (selection.secondary.length || selection.hasSel())) {
-      return this.insertText(rows.join("\n"));
-    }
     return this.run(async (isCurrent) => {
+      const selection = this.ports.selection;
+      if (!selection.blockBounds() && (selection.secondary.length || selection.hasSel())) {
+        await this.insertTextInRun(rows.join("\n"), isCurrent);
+        return;
+      }
       const edits = await this.blockPasteEdits(rows, isCurrent);
       if (!edits || !isCurrent()) return;
       const block = selection.blockBounds();
@@ -223,8 +226,11 @@ export class EditorMutationController {
 
   insertNewlineWithIndent(): Promise<void> {
     if (this.ports.isReadOnly()) return Promise.resolve();
-    if (this.ports.selection.secondary.length) return this.insertText("\n");
     return this.run(async (isCurrent) => {
+      if (this.ports.selection.secondary.length) {
+        await this.insertTextInRun("\n", isCurrent);
+        return;
+      }
       const [start, end] = this.ports.selection.norm();
       const line = await this.ports.lineCache.line(start.line);
       if (!isCurrent()) return;
@@ -262,10 +268,13 @@ export class EditorMutationController {
   }
 
   indentSelection(): Promise<void> {
-    const selection = this.ports.selection;
-    if (selection.blockBounds() || selection.secondary.length) return this.insertText("\t");
     if (this.ports.isReadOnly()) return Promise.resolve();
     return this.run(async (isCurrent) => {
+      const selection = this.ports.selection;
+      if (selection.blockBounds() || selection.secondary.length) {
+        await this.insertTextInRun("\t", isCurrent);
+        return;
+      }
       const lineLength = selection.anchor.line === selection.caret.line && selection.hasSel()
         ? await this.ports.lineCache.lineLength(selection.caret.line)
         : undefined;
@@ -288,12 +297,12 @@ export class EditorMutationController {
 
   unindentSelection(): Promise<void> {
     if (this.ports.isReadOnly()) return Promise.resolve();
-    const selection = this.ports.selection;
-    const block = selection.blockBounds();
-    const range = block
-      ? { first: block.first, last: block.last }
-      : selectedLineRangeForUnindent(selection.anchor, selection.caret);
     return this.run(async (isCurrent) => {
+      const selection = this.ports.selection;
+      const block = selection.blockBounds();
+      const range = block
+        ? { first: block.first, last: block.last }
+        : selectedLineRangeForUnindent(selection.anchor, selection.caret);
       const lines: string[] = [];
       for (let line = range.first; line <= range.last; line += 1) {
         lines.push(await this.ports.lineCache.line(line));
@@ -317,11 +326,11 @@ export class EditorMutationController {
 
   editLinePrefixes(action: LinePrefixAction): Promise<void> {
     if (this.ports.isReadOnly()) return Promise.resolve();
-    const selection = this.ports.selection;
-    if (selection.blockBounds()) return Promise.resolve();
-    const range = selectedMultiLineRange(selection.anchor, selection.caret);
-    if (!range) return Promise.resolve();
     return this.run(async (isCurrent) => {
+      const selection = this.ports.selection;
+      if (selection.blockBounds()) return;
+      const range = selectedMultiLineRange(selection.anchor, selection.caret);
+      if (!range) return;
       const lines: string[] = [];
       for (let line = range.first; line <= range.last; line += 1) {
         lines.push(await this.ports.lineCache.line(line));
@@ -343,34 +352,38 @@ export class EditorMutationController {
     });
   }
 
+  private async deleteSelInRun(isCurrent: () => boolean): Promise<void> {
+    if (this.ports.selection.blockBounds()) {
+      const edits = await this.blockEdits("", isCurrent);
+      if (!edits || !isCurrent()) return;
+      await this.applyBlockEdits(edits, edits[0]?.start.line ?? this.ports.selection.caret.line, isCurrent);
+      return;
+    }
+    const [start, end] = this.ports.selection.norm();
+    const result = await this.ports.doc.edit(
+      start,
+      end,
+      this.ports.selection.caret,
+      "",
+      false,
+    );
+    if (!isCurrent()) return;
+    this.ports.applyResult(result, start.line, [{ start, end, text: "" }]);
+    await this.ports.renderAfterEdit();
+  }
+
   deleteSel(): Promise<void> {
     if (this.ports.isReadOnly()) return Promise.resolve();
-    if (this.ports.selection.blockBounds()) {
-      return this.run(async (isCurrent) => {
-        const edits = await this.blockEdits("", isCurrent);
-        if (!edits || !isCurrent()) return;
-        await this.applyBlockEdits(edits, edits[0]?.start.line ?? this.ports.selection.caret.line, isCurrent);
-      });
-    }
-    return this.run(async (isCurrent) => {
-      const [start, end] = this.ports.selection.norm();
-      const result = await this.ports.doc.edit(
-        start,
-        end,
-        this.ports.selection.caret,
-        "",
-        false,
-      );
-      if (!isCurrent()) return;
-      this.ports.applyResult(result, start.line, [{ start, end, text: "" }]);
-      await this.ports.renderAfterEdit();
-    });
+    return this.run((isCurrent) => this.deleteSelInRun(isCurrent));
   }
 
   backspace(): Promise<void> {
     if (this.ports.isReadOnly()) return Promise.resolve();
-    if (this.ports.selection.hasSel()) return this.deleteSel();
     return this.run(async (isCurrent) => {
+      if (this.ports.selection.hasSel()) {
+        await this.deleteSelInRun(isCurrent);
+        return;
+      }
       const caret = this.ports.selection.caret;
       let start: Pos;
       if (caret.col > 0) start = { line: caret.line, col: caret.col - 1 };
@@ -392,8 +405,11 @@ export class EditorMutationController {
 
   deleteForward(): Promise<void> {
     if (this.ports.isReadOnly()) return Promise.resolve();
-    if (this.ports.selection.hasSel()) return this.deleteSel();
     return this.run(async (isCurrent) => {
+      if (this.ports.selection.hasSel()) {
+        await this.deleteSelInRun(isCurrent);
+        return;
+      }
       const caret = this.ports.selection.caret;
       const length = await this.ports.lineCache.lineLength(caret.line);
       if (!isCurrent() || this.ports.isReadOnly()) return;

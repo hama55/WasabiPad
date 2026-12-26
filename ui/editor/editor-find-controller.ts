@@ -56,6 +56,7 @@ export interface EditorFindContext {
   render: () => void;
   notifyCursor: () => void;
   onError: (title: string, error: unknown) => Promise<void>;
+  confirmMessage: (title: string, message: string, okLabel: string, cancelLabel?: string) => Promise<boolean>;
 }
 
 const FIND_BUDGET = 20_000;
@@ -328,7 +329,12 @@ export function createEditorFindController(ctx: EditorFindContext) {
           if (!isCurrent()) return 0;
           if (!warned && !res.done && res.count >= REPLACE_WARN_THRESHOLD) {
             warned = true;
-            const cont = window.confirm(`既に${res.count}件置換しています。続行しますか?`);
+            const cont = await ctx.confirmMessage(
+              "すべて置換",
+              `既に${res.count}件置換しています。続行しますか？`,
+              "続行",
+              "中止",
+            );
             if (!isCurrent()) return 0;
             if (!cont) {
               const fin = await ctx.doc.replaceAllCancel();

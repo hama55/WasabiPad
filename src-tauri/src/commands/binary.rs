@@ -4,7 +4,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::access::{self, resolve_authorized_source_path};
 use crate::ipc_error::IpcError;
-use crate::state::{self, BinaryArchiveCache, DocState};
+use crate::state::{self, BinaryArchiveCache, ConfidentialArchiveGeneration, DocState};
 
 fn load_authorized_archive_binary(
     app: &AppHandle,
@@ -33,16 +33,24 @@ fn load_authorized_archive_binary(
         }
         return Ok(bytes);
     }
+    let confidential_gen = app.state::<ConfidentialArchiveGeneration>();
+    let generation = confidential_gen.current();
     let state = app.state::<Mutex<DocState>>();
     let plan = state::with_doc(&state, |doc| {
         doc.prepare_archive_binary_preview_read(archive, entry)
     })??;
     let bytes = std::sync::Arc::new(plan.read_with_cache(None)?);
-    cache.put(
+    if !cache.put_if_generation(
+        &confidential_gen,
+        generation,
         archive.to_path_buf(),
         entry.to_string(),
         std::sync::Arc::clone(&bytes),
-    );
+    ) {
+        return Err(IpcError::from(
+            "機密アーカイブが閉じられたためバイナリプレビューの読み込みを中断しました",
+        ));
+    }
     Ok(bytes)
 }
 

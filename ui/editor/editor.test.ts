@@ -4322,4 +4322,67 @@ describe("Feature: エディタ上下矢印移動（非表示・折り返し・�
       host.remove();
     }
   });
+
+  // Feature: ドラッグリスナーのクリーンアップ登録と dispose 解放 (M-9 / M-10)
+  // Scenario: 通常ドラッグ中に open() や dispose() が起きても window の mousemove リスナーが残留しない
+  // Given: エディタ上で通常ドラッグを開始して mouseup していない状態
+  // When: editor.open() を呼んでから window へ mousemove を送る
+  // Then: ドラッグ中リスナーが解除されており別文書の選択状態が書き換わらない
+  it("Scenario: 通常ドラッグ中に open() / dispose() しても window リスナーが残留しない", async () => {
+    const { host, editor } = mount("alpha beta\ngamma delta");
+    try {
+      editor.open(2, false);
+      await settle();
+      const scroll = host.querySelector<HTMLElement>(".ve-scroll")!;
+      Object.defineProperty(scroll, "clientWidth", { value: 400, configurable: true });
+      Object.defineProperty(scroll, "clientHeight", { value: 200, configurable: true });
+      scroll.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 200, width: 400, height: 200, x: 0, y: 0, toJSON: () => {} });
+
+      // 通常ドラッグ開始（mouseup しない）
+      scroll.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 20, clientY: 5, bubbles: true }));
+      // ドラッグ中に別文書を開く
+      editor.open(2, false);
+      await settle();
+      const before = editor.captureViewState();
+
+      // 残留リスナーがあれば選択が変化する
+      window.dispatchEvent(new MouseEvent("mousemove", { clientX: 200, clientY: 30, bubbles: true }));
+      await settle();
+      expect(editor.captureViewState()).toEqual(before);
+
+      // Alt ドラッグ開始中に dispose() した場合も残留しない
+      scroll.dispatchEvent(new MouseEvent("mousedown", { button: 0, altKey: true, clientX: 20, clientY: 5, bubbles: true }));
+      editor.dispose();
+      const afterDispose = editor.captureViewState();
+      window.dispatchEvent(new MouseEvent("mousemove", { clientX: 200, clientY: 30, bubbles: true }));
+      expect(editor.captureViewState()).toEqual(afterDispose);
+    } finally {
+      editor.dispose();
+      host.remove();
+    }
+  });
+
+  // Feature: VirtualEditor.dispose の rAF・検索パネル解放 (M-10)
+  // Scenario: dispose() で予約済み rAF をキャンセルし document.body 直下の検索結果パネル DOM を除去する
+  // Given: 検索結果パネルが DOM に存在し、dispose() を呼ぶ
+  // When: editor.dispose() を実行する
+  // Then: 検索結果パネル DOM が document.body から除去される
+  it("Scenario: dispose() で検索結果パネル DOM が除去される", async () => {
+    const { host, editor } = mount("foo\nbar\nfoo");
+    try {
+      editor.open(3, false);
+      await settle();
+      editor.toggleSearch();
+      const findInput = host.querySelector<HTMLInputElement>(".ve-find-field input")!;
+      findInput.value = "foo";
+      findInput.dispatchEvent(new Event("input", { bubbles: true }));
+      host.querySelector<HTMLButtonElement>(".ve-find-all")!.click();
+      await vi.waitFor(() => expect(document.body.querySelector(".editor-search-results")).not.toBeNull());
+
+      editor.dispose();
+      expect(document.body.querySelector(".editor-search-results")).toBeNull();
+    } finally {
+      host.remove();
+    }
+  });
 });

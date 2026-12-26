@@ -138,7 +138,11 @@ impl InstanceServer {
                 std::thread::spawn(move || {
                     let _guard = guard;
                     if handle_incoming_connection(stream, &token, &pending) {
-                        if let Err(error) = app.emit(EVENT_EXTERNAL_WINDOW_REQUEST, ()) {
+                        if let Err(error) = app.emit_to(
+                            crate::access::MAIN_WINDOW_LABEL,
+                            EVENT_EXTERNAL_WINDOW_REQUEST,
+                            (),
+                        ) {
                             eprintln!("外部起動要求の通知に失敗しました: {error}");
                         }
                     }

@@ -587,6 +587,46 @@ pub(super) fn scan_utf16le_chunk(
     );
 }
 
+fn is_sjis_lead(b: u8) -> bool {
+    (0x81..=0x9F).contains(&b) || (0xE0..=0xFC).contains(&b)
+}
+
+fn is_sjis_trail(b: u8) -> bool {
+    (0x40..=0x7E).contains(&b) || (0x80..=0xFC).contains(&b)
+}
+
+/// 先頭が Shift_JIS 文字境界にある `bytes` で、末尾が未完の 2 バイト先行バイトなら手前まで縮めた長さを返す。
+fn sjis_valid_prefix_len(bytes: &[u8]) -> usize {
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_sjis_lead(bytes[i]) {
+            if i + 1 < bytes.len() && is_sjis_trail(bytes[i + 1]) {
+                i += 2;
+            } else if i + 1 == bytes.len() {
+                return i;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    bytes.len()
+}
+
+/// 先頭が Shift_JIS 文字境界にある `bytes` で、`target` 以上の最小の文字境界位置を返す。
+fn sjis_align_boundary(bytes: &[u8], target: usize) -> usize {
+    let mut i = 0;
+    while i < bytes.len() && i < target {
+        if is_sjis_lead(bytes[i]) && i + 1 < bytes.len() && is_sjis_trail(bytes[i + 1]) {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
 /// 16 MiB を超える超長単一行チャンク（orig_lines == 1）をスライディング窓で安全・O(L) 検索する。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scan_long_single_line_chunk(
@@ -660,7 +700,7 @@ pub(super) fn scan_long_single_line_chunk(
         if !read_chunk_into(file, pos, read_len, &mut scratch.raw) || scratch.raw.is_empty() {
             break;
         }
-        // UTF-8 の場合、末尾がマルチバイト途中なら手前の文字境界まで縮める
+        // UTF-8 / Shift_JIS の場合、末尾がマルチバイト途中なら手前の文字境界まで縮める
         if matches!(enc, Encoding::Utf8 { .. }) && pos + (scratch.raw.len() as u64) < effective_end
         {
             let mut cut = scratch.raw.len();
@@ -673,6 +713,11 @@ pub(super) fn scan_long_single_line_chunk(
                 if cut > 0 {
                     scratch.raw.truncate(cut);
                 }
+            }
+        } else if enc == Encoding::ShiftJis && pos + (scratch.raw.len() as u64) < effective_end {
+            let cut = sjis_valid_prefix_len(&scratch.raw);
+            if cut > 0 {
+                scratch.raw.truncate(cut);
             }
         }
         let valid_len = scratch.raw.len();
@@ -688,6 +733,8 @@ pub(super) fn scan_long_single_line_chunk(
                     s += 1;
                 }
                 s
+            } else if enc == Encoding::ShiftJis {
+                sjis_align_boundary(&scratch.raw, step)
             } else {
                 step
             }
@@ -1122,4 +1169,37 @@ pub(super) fn find_one_in_huge_chunk(
         &mut hits,
     );
     hits.pop().map(|h| (h.start, h.end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Feature: Shift_JIS 超長単一行の窓境界文字分断防止
+    // Scenario: Shift_JIS 2バイト文字の途中で窓末尾や next_step が落ちる場合に有効な文字境界へ揃える
+    // Given: ASCII 'a' + 全角 'あ'(0x82,0xA0) + 全角 'い'(0x82,0xA2) の Shift_JIS バイト列
+    // When: 2バイト文字途中で切るスライスに sjis_valid_prefix_len、途中オフセットに sjis_align_boundary を適用する
+    // Then: 末尾の未完リードバイトは切り詰められ、next_step は 2バイト文字を分断しない次の文字境界へ揃う
+    #[test]
+    fn aligns_shift_jis_window_prefix_and_step_to_character_boundaries() {
+        // 'a' (1B) + 'あ' (2B: 0x82, 0xA0) + 'い' (2B: 0x82, 0xA2) = 5 bytes
+        let sjis: &[u8] = &[b'a', 0x82, 0xA0, 0x82, 0xA2];
+
+        // 末尾が 'あ' の1バイト目(0x82)で切れている → 1バイト目手前(len=1)まで縮める
+        assert_eq!(sjis_valid_prefix_len(&sjis[..2]), 1);
+        // 末尾が 'あ' の2バイト目まで揃っている → そのまま(len=3)
+        assert_eq!(sjis_valid_prefix_len(&sjis[..3]), 3);
+        // 末尾が 'い' の1バイト目で切れている → len=3
+        assert_eq!(sjis_valid_prefix_len(&sjis[..4]), 3);
+        // 全バイト揃っている → len=5
+        assert_eq!(sjis_valid_prefix_len(sjis), 5);
+
+        // target=2 は 'あ'(1..3) の途中 → 境界 3 へ揃える
+        assert_eq!(sjis_align_boundary(sjis, 2), 3);
+        // target=4 は 'い'(3..5) の途中 → 境界 5 へ揃える
+        assert_eq!(sjis_align_boundary(sjis, 4), 5);
+        // すでに境界上(1, 3)ならそのまま
+        assert_eq!(sjis_align_boundary(sjis, 1), 1);
+        assert_eq!(sjis_align_boundary(sjis, 3), 3);
+    }
 }
