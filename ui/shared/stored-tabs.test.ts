@@ -148,4 +148,34 @@ describe("Feature: 保存タブの検証", () => {
       activeId: "tab-1",
     });
   });
+
+  // Feature: 手動タブ名の保存検証
+  // Scenario: 有効なcustomLabelを受理し、不正なcustomLabelだけを個別除去する
+  // Given: customLabel が "作業中" / undefined / "" / "   " / 123 のタブデータ
+  // When: isStoredTab と normalizeStoredTabs を呼ぶ
+  // Then: 空白以外の文字を含む文字列と undefined のみ受理し、不正値だけ除去して他項目とタブを保持する
+  it("Scenario: customLabelを検証し不正値のみを個別除去する", () => {
+    expect(isStoredTab(tab({ customLabel: "作業中" }))).toBe(true);
+    expect(isStoredTab(tab({ customLabel: undefined }))).toBe(true);
+    expect(isStoredTab(tab({ customLabel: "" }))).toBe(false);
+    expect(isStoredTab(tab({ customLabel: "   " }))).toBe(false);
+    expect(isStoredTab(tab({ customLabel: 123 }))).toBe(false);
+    expect(normalizeStoredTabs({
+      tabs: [
+        tab({ customLabel: "" }),
+        tab({ id: "tab-2", customLabel: "   ", fileTreeWidth: 280 }),
+        tab({ id: "tab-3", customLabel: 123 }),
+        tab({ id: "tab-4", customLabel: "作業中" }),
+      ],
+      activeId: "tab-1",
+    })).toEqual({
+      tabs: [
+        tab(),
+        tab({ id: "tab-2", fileTreeWidth: 280 }),
+        tab({ id: "tab-3" }),
+        tab({ id: "tab-4", customLabel: "作業中" }),
+      ],
+      activeId: "tab-1",
+    });
+  });
 });

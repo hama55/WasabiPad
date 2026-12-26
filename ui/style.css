@@ -820,27 +820,6 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
 .dd-menu .dd-trailing { margin: 0; width: 22px; border: 0; border-radius: 3px; background: none; color: var(--fg-dim); font: inherit; font-size: 16px; line-height: 20px; }
 .dd-menu .dd-trailing:hover { background: color-mix(in srgb, currentColor 16%, transparent); color: inherit; }
 .dd-menu .dd-sep { height: 1px; background: var(--border-strong); margin: 4px 6px; }
-.dd-menu .fav-icon-file { border-color: var(--menu-icon-neutral); }
-.dd-menu .fav-icon-file::after { border-bottom-color: var(--menu-icon-neutral); }
-.dd-menu .fav-icon-directory,
-.dd-menu .fav-icon-directory::before { background: var(--menu-icon-open); }
-.dd-menu .fav-icon-group { border-color: var(--menu-icon-neutral); }
-.dd-menu .fav-icon-group::before,
-.dd-menu .fav-icon-group::after { background: var(--menu-icon-neutral); }
-.dd-menu .dd-item:hover .fav-icon-file,
-.dd-menu .dd-item:focus-visible .fav-icon-file { border-color: currentColor; }
-.dd-menu .dd-item:hover .fav-icon-file::after,
-.dd-menu .dd-item:focus-visible .fav-icon-file::after { border-bottom-color: currentColor; }
-.dd-menu .dd-item:hover .fav-icon-directory,
-.dd-menu .dd-item:hover .fav-icon-directory::before,
-.dd-menu .dd-item:focus-visible .fav-icon-directory,
-.dd-menu .dd-item:focus-visible .fav-icon-directory::before { background: currentColor; }
-.dd-menu .dd-item:hover .fav-icon-group,
-.dd-menu .dd-item:focus-visible .fav-icon-group { border-color: currentColor; }
-.dd-menu .dd-item:hover .fav-icon-group::before,
-.dd-menu .dd-item:hover .fav-icon-group::after,
-.dd-menu .dd-item:focus-visible .fav-icon-group::before,
-.dd-menu .dd-item:focus-visible .fav-icon-group::after { background: currentColor; }
 
 /* スクロールバー */
 .pf-box.diagram-editor { width: min(1120px, 94vw); max-width: 94vw; max-height: 94vh; display: flex; flex-direction: column; gap: 10px; }

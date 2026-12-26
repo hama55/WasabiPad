@@ -21,6 +21,7 @@ function makePorts() {
     onDetach: vi.fn(),
     onOpenInNewWindow: vi.fn(),
     onAddFavorite: vi.fn(),
+    onRenameTab: vi.fn(),
     onError: vi.fn(),
     revealInExplorer: vi.fn(),
     writeClipboardText,
@@ -171,6 +172,7 @@ describe("Feature: TabBarView", () => {
       "コマンドを登録...",
       "パスをコピー",
       "お気に入りに追加",
+      "タブ名を変更...",
       "閉じる",
       "ほかのタブを閉じる",
       "右側のタブを閉じる",
@@ -465,5 +467,86 @@ describe("Feature: TabBarView", () => {
 
     expect([...host.querySelectorAll<HTMLElement>(".doc-tab-label")].map((el) => el.textContent))
       .toEqual(["memo.md", "仕事 (2)"]);
+  });
+
+  // Feature: タブ右クリックメニューのタブ名変更
+  // Scenario: ファイル・フォルダ・無題・お気に入り由来すべてのタブで「タブ名を変更...」を表示しonRenameTabへIDを渡す
+  // Given: onRenameTab が接続された4種別のタブを表示している
+  // When: それぞれの右クリックメニューから「タブ名を変更...」をクリックする
+  // Then: 各タブの id で onRenameTab が呼ばれる
+  it("Scenario: 全種別のタブの右クリックメニューからタブ名変更を実行できる", async () => {
+    const host = document.createElement("div");
+    const dropdown = document.createElement("div");
+    dropdown.id = "dropdown";
+    document.body.replaceChildren(dropdown);
+    const ports = makePorts();
+    const view = new TabBarView(host, ports);
+    view.render({
+      tabs: [
+        { id: "file", path: "C:/work/memo.md", kind: "file", label: "memo.md" },
+        { id: "folder", path: "C:/work/docs", kind: "folder", label: "docs" },
+        { id: "blank", path: null, kind: "blank", label: "無題" },
+        { id: "fav", path: "C:/work/fav.md", kind: "file", label: "fav.md", favoriteLabel: "お気に入り" },
+      ],
+      activeId: "file",
+      dirty: false,
+    });
+
+    for (const id of ["file", "folder", "blank", "fav"]) {
+      host.querySelector<HTMLElement>(`[data-tab-id='${id}']`)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      const item = [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+        .find((el) => el.textContent === "タブ名を変更...");
+      expect(item).toBeTruthy();
+      item!.click();
+      await vi.waitFor(() => expect(ports.onRenameTab).toHaveBeenCalledWith(id));
+    }
+  });
+
+  // Feature: 手動タブ名の表示優先順位
+  // Scenario: customLabelはfavoriteLabelとlabelより優先され、titleは元パスを維持する
+  // Given: favoriteLabelとcustomLabelの両方を持つタブ
+  // When: TabBarView.render を呼ぶ
+  // Then: 表示ラベルは customLabel になり、title は元パスのまま
+  it("Scenario: customLabelをfavoriteLabelやlabelより優先して表示する", () => {
+    const host = document.createElement("div");
+    const ports = makePorts();
+    const view = new TabBarView(host, ports);
+    view.render({
+      tabs: [
+        { id: "t1", path: "C:/memo.md", kind: "file", label: "memo.md", favoriteLabel: "仕事", customLabel: "緊急対応" },
+      ],
+      activeId: "t1",
+      dirty: false,
+    });
+
+    expect(host.querySelector<HTMLElement>(".doc-tab-label")?.textContent).toBe("緊急対応");
+    expect(host.querySelector<HTMLElement>("[data-tab-id='t1']")?.title).toBe("C:/memo.md");
+  });
+
+  // Feature: タブ右クリックメニューのタブ名変更
+  // Scenario: タブ名変更の非同期失敗をエラー境界で通知する
+  // Given: onRenameTab が reject するタブ
+  // When: 「タブ名を変更...」を実行する
+  // Then: onError に元の Error と専用メッセージが渡される
+  it("Scenario: タブ名変更の非同期失敗を通知する", async () => {
+    const host = document.createElement("div");
+    const dropdown = document.createElement("div");
+    dropdown.id = "dropdown";
+    document.body.replaceChildren(dropdown);
+    const ports = makePorts();
+    const error = new Error("rename failed");
+    ports.onRenameTab.mockRejectedValueOnce(error);
+    const view = new TabBarView(host, ports);
+    view.render({
+      tabs: [{ id: "file", path: "C:/work/memo.md", kind: "file", label: "memo.md" }],
+      activeId: "file",
+      dirty: false,
+    });
+
+    host.querySelector<HTMLElement>(".doc-tab")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "タブ名を変更...")!.click();
+
+    await vi.waitFor(() => expect(ports.onError).toHaveBeenCalledWith(error, "タブ名を変更できませんでした"));
   });
 });

@@ -8,6 +8,7 @@ export interface StoredTab {
   kind: "file" | "folder" | "blank";
   label: string;
   favoriteLabel?: string;
+  customLabel?: string;
   draftDirectory?: string;
   draftSavePath?: string | null;
   goto?: Pos;
@@ -40,6 +41,10 @@ export function isFavoriteLabel(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
+export function isCustomLabel(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 export function isStoredTab(value: unknown): value is StoredTab {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<StoredTab>;
@@ -48,6 +53,7 @@ export function isStoredTab(value: unknown): value is StoredTab {
     && (candidate.kind === "file" || candidate.kind === "folder" || candidate.kind === "blank")
     && typeof candidate.label === "string"
     && (!("favoriteLabel" in candidate) || candidate.favoriteLabel === undefined || isFavoriteLabel(candidate.favoriteLabel))
+    && (!("customLabel" in candidate) || candidate.customLabel === undefined || isCustomLabel(candidate.customLabel))
     && (!("draftDirectory" in candidate) || candidate.draftDirectory === undefined || typeof candidate.draftDirectory === "string")
     && (candidate.draftSavePath === undefined || candidate.draftSavePath === null || typeof candidate.draftSavePath === "string")
     && (!("goto" in candidate) || candidate.goto === undefined || isPos(candidate.goto))
@@ -92,6 +98,9 @@ export function normalizeStoredTabs(value: unknown): StoredTabs | null {
     }
     if ("favoriteLabel" in cleaned && cleaned.favoriteLabel !== undefined && !isFavoriteLabel(cleaned.favoriteLabel)) {
       delete cleaned.favoriteLabel;
+    }
+    if ("customLabel" in cleaned && cleaned.customLabel !== undefined && !isCustomLabel(cleaned.customLabel)) {
+      delete cleaned.customLabel;
     }
     return isStoredTab(cleaned) ? cleaned : null;
   });

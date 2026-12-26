@@ -330,12 +330,12 @@ describe("Feature: 検索窓とプレビュー閉じるばつボタンの幾何�
   });
 });
 
-describe("Feature: 右クリックメニューアイコンのカテゴリ別淡色化", () => {
-  // Scenario: ライトとダークの両テーマで7カテゴリの淡色CSS変数を定義し、全MENU_ICONクラスを割り当てる
+describe("Feature: 右クリックメニューアイコンのカテゴリ別カラー", () => {
+  // Scenario: ライトとダークの両テーマで7カテゴリの視認しやすいカラーCSS変数を定義し、全MENU_ICONクラスを割り当て、お気に入りアイコンを上書きしない
   // Given: theme.css, menu-icons.css, style.css, MENU_ICON を読み込む
-  // When: テーマ変数・全51クラスの割当・ホバーコントラスト維持・.fav-icon規則を検査する
-  // Then: 両テーマに7変数が定義され、全クラスが漏れなく割当済みで、ホバー時にcurrentColorへ戻る
-  it("Scenario: 両テーマ変数・全MENU_ICONカテゴリ割当・ホバー時コントラスト維持を保証する", () => {
+  // When: テーマ変数・全51クラスの割当・ホバーコントラスト維持・.fav-icon-directory の非上書きを検査する
+  // Then: 両テーマに7変数が定義され、全クラスが漏れなく割当済みで、ホバー時にcurrentColorへ戻り、.dd-menuで.fav-icon-directoryの色を変えない
+  it("Scenario: 両テーマ変数・全MENU_ICONカテゴリ割当・ホバー時コントラスト維持・お気に入りフォルダ色維持を保証する", () => {
     const categories = ["create", "edit", "danger", "open", "format", "action", "neutral"];
     const darkBlock = themeStyle.match(/:root,\s*:root\[data-theme="dark"\]\s*\{([^}]*)\}/s)?.[1] ?? "";
     const lightBlock = themeStyle.match(/:root\[data-theme="light"\]\s*\{([^}]*)\}/s)?.[1] ?? "";
@@ -353,7 +353,9 @@ describe("Feature: 右クリックメニューアイコンのカテゴリ別淡�
     }
     expect(menuIconsStyle).toMatch(/\.dd-menu \.menu-icon,\s*#viewer-context-menu \.menu-icon\s*\{[^}]*color:\s*var\(--menu-icon-color,\s*var\(--menu-icon-neutral\)\);/s);
     expect(menuIconsStyle).toMatch(/\.dd-menu \.dd-item:hover \.menu-icon[\s\S]*#viewer-context-menu button:hover \.menu-icon[\s\S]*color:\s*currentColor;/s);
-    expect(style).toContain(".dd-menu .fav-icon-directory");
-    expect(style).toContain(".dd-menu .dd-item:hover .fav-icon-directory");
+    expect(style).toMatch(/\.fav-icon-directory\s*\{[^}]*background:\s*#e8b949;/);
+    expect(style).not.toContain(".dd-menu .fav-icon-directory");
+    expect(style).not.toContain(".dd-menu .fav-icon-file");
+    expect(style).not.toContain(".dd-menu .fav-icon-group");
   });
 });

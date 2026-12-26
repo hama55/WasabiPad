@@ -16,6 +16,7 @@ export const MENU_LABELS = {
   newMemo: "新規メモ作成...",
   newFolder: "新規フォルダ",
   rename: "名前を変更...",
+  renameTab: "タブ名を変更...",
   more: "その他",
   delete: "削除",
 } as const;

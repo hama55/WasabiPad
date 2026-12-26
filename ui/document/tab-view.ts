@@ -26,12 +26,13 @@ export interface TabBarViewPorts {
   onDetach: (id: string) => void | Promise<unknown>;
   onOpenInNewWindow?: (tab: StoredTab) => void | Promise<unknown>;
   onAddFavorite?: (path: string) => void | Promise<unknown>;
+  onRenameTab?: (id: string) => void | Promise<unknown>;
   onError?: (error: unknown, message?: string) => void | Promise<void>;
   revealInExplorer?: (path: string, isDir: boolean) => void | Promise<unknown>;
   registeredCommandPorts: RegisteredCommandMenuPorts;
 }
 
-const tabDisplayLabel = (tab: StoredTab): string => tab.favoriteLabel ?? tab.label;
+const tabDisplayLabel = (tab: StoredTab): string => tab.customLabel ?? tab.favoriteLabel ?? tab.label;
 
 export class TabBarView {
   private state: TabBarViewState = { tabs: [], activeId: null, dirty: false };
@@ -144,8 +145,20 @@ export class TabBarView {
         });
       }
     }
+    if (this.ports.onRenameTab) {
+      items.push({
+        label: MENU_LABELS.renameTab,
+        iconClass: MENU_ICON.rename,
+        sep: Boolean(tab.path),
+        action: () => this.run(
+          () => this.ports.onRenameTab!(tab.id),
+          "タブ名を変更できませんでした",
+        ),
+      });
+    }
+    const hasLeadingItems = items.length > 0;
     items.push(
-      { label: "閉じる", iconClass: MENU_ICON.close, action: () => this.run(() => this.ports.onClose(tab.id)), sep: Boolean(tab.path) },
+      { label: "閉じる", iconClass: MENU_ICON.close, action: () => this.run(() => this.ports.onClose(tab.id)), sep: hasLeadingItems },
       { label: "ほかのタブを閉じる", iconClass: MENU_ICON.closeOthers, action: () => this.run(() => this.ports.onKeepOnly(tab.id)) },
       { label: "右側のタブを閉じる", iconClass: MENU_ICON.closeRight, action: () => this.run(() => this.ports.onCloseRight(tab.id)) },
       { label: "保存済みのタブを閉じる", iconClass: MENU_ICON.closeSaved, action: () => this.run(() => this.ports.onCloseSaved(tab.id)) },
