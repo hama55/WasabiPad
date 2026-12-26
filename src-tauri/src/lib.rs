@@ -167,6 +167,8 @@ pub fn run() {
             external_preview::external_preview_cleanup_all,
             external_preview::external_preview_cleanup_stale,
             document::edit,
+            document::list_confidential_archives,
+            document::close_confidential_archives,
             document::edit_many,
             document::undo,
             document::redo,

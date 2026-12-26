@@ -118,6 +118,7 @@ export interface PreviewControllerHost {
   updatePreviewVisibility: () => void;
   onExpandPreview?: () => void;
   onFullscreenExit?: () => void;
+  onUserActivity?: () => void;
   isPreviewShown: () => boolean;
   focusPreviewOpenButton: (placement: PreviewPlacement) => void;
 }

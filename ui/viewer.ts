@@ -512,6 +512,18 @@ export async function bootstrapViewer(): Promise<void> {
     finishRender,
     revokeArchiveAssetUrls,
     clearCachedAssets: () => archiveAssetSession.clearCachedAssets(),
+    onResetState: () => {
+      currentText = "";
+      currentSelection = null;
+      currentSourcePath = null;
+      currentEffectiveExtension = null;
+      currentArchivePath = null;
+      currentArchiveEntry = null;
+      currentExternalOutputPath = null;
+      currentWindowTitle = null;
+      currentCommandOutput = null;
+      currentExternalRenderId = undefined;
+    },
     onCsvClear: () => csvController.onClear(),
     onMarkdownClear: () => markdownController.onClear(),
     onMarkdownMessage: (message) => markdownController.onMessage(message),
@@ -537,7 +549,24 @@ export async function bootstrapViewer(): Promise<void> {
 
   async function start() {
     try {
-      if (isInlineViewer) document.body.classList.add("inline-viewer");
+      if (isInlineViewer) {
+        document.body.classList.add("inline-viewer");
+        let lastActivitySentAt = -Infinity;
+        const notifyActivity = () => {
+          const now = Date.now();
+          if (now - lastActivitySentAt < 1000) return;
+          lastActivitySentAt = now;
+          postToParent({ type: INLINE_PREVIEW_MESSAGES.USER_ACTIVITY_MESSAGE });
+        };
+        const activityOptions: AddEventListenerOptions = {
+          capture: true,
+          passive: true,
+          signal: viewerDomListeners.signal,
+        };
+        for (const eventName of ["keydown", "mousedown", "pointerdown", "wheel", "scroll"] as const) {
+          window.addEventListener(eventName, notifyActivity, activityOptions);
+        }
+      }
       applyTheme();
       if (!isInlineViewer) {
         windowControls = new WindowControls(document.body, win!, title, {

@@ -23,10 +23,10 @@ use crate::document_source::{
     is_binary_image_with_extension, DocumentSource, SourceKind, Target,
 };
 pub use crate::document_types::{
-    DocInfo, DocKind, DocSearchOptions, EditManyItem, EditManyResult, EditResult, ExternalCheck,
-    ExternalMergeChange, ExternalMergeContextLine, ExternalMergePreview, FindCursor, FindOutcome,
-    FindResult, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC, ReplaceChunkResult,
-    SaveOutcome, WorkspaceSearchResult,
+    ClosedConfidentialArchives, DocInfo, DocKind, DocSearchOptions, EditManyItem, EditManyResult,
+    EditResult, ExternalCheck, ExternalMergeChange, ExternalMergeContextLine,
+    ExternalMergePreview, FindCursor, FindOutcome, FindResult, MarkdownFenceChar,
+    MarkdownFenceState, OpenAs, PosC, ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
 };
 use crate::editing::{self, ByteEdit};
 use crate::fileio::{self, Encoding, Eol};

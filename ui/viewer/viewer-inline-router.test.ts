@@ -38,6 +38,7 @@ function makeDeps() {
     finishRender: vi.fn(),
     revokeArchiveAssetUrls: vi.fn(),
     clearCachedAssets: vi.fn(),
+    onResetState: vi.fn(),
     onCsvClear: vi.fn(),
     onMarkdownClear: vi.fn(),
     onMarkdownMessage,
@@ -162,5 +163,20 @@ describe("Feature: viewer-inline-router", () => {
     router({ type: INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE, fullscreen: true });
     expect(deps.setFullscreenButton).toHaveBeenNthCalledWith(1, true, true);
     expect(deps.setFullscreenButton).toHaveBeenNthCalledWith(2, true, false);
+  });
+
+  // Feature: クリア時のビューア内部状態リセット
+  // Scenario: CLEAR_MESSAGE 受信時に onResetState を呼び出して機密アーカイブの残存参照を消去する
+  // Given: onResetState を設定した ViewerInlineMessageRouter
+  // When: CLEAR_MESSAGE を送信する
+  // Then: onResetState が呼ばれ、CLEARED_MESSAGE を返す
+  it("Scenario: CLEAR_MESSAGE受信時にonResetStateで内部状態をクリアする", () => {
+    const { deps, router } = makeDeps();
+    router({ type: INLINE_PREVIEW_MESSAGES.CLEAR_MESSAGE, render_id: "c2" });
+    expect(deps.onResetState).toHaveBeenCalledOnce();
+    expect(deps.postToParent).toHaveBeenCalledWith({
+      type: INLINE_PREVIEW_MESSAGES.CLEARED_MESSAGE,
+      render_id: "c2",
+    });
   });
 });

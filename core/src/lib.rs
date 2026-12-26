@@ -59,14 +59,15 @@ pub use diff_preview::{
     DiffPreviewStatus, DiffRow, TextDiffResult, MAX_DIFF_FILE_BYTES,
 };
 pub use doc::{
-    AckExternalPlan, ArchiveAssetReadPlan, ArchiveListPlan, Doc, DocInfo, EditManyItem,
-    EditManyResult, EditResult, ExternalCheck, ExternalMergeChange, ExternalMergeContextLine,
-    ExternalMergePlan, ExternalMergePreview, ExternalPollLoaded, ExternalPollPlan, FindCursor,
-    FindOutcome, FindResult, FolderEntry, LoadedAckExternal, LoadedReload, MarkdownFenceChar,
-    MarkdownFenceState, OpenAs, PosC, PreparedExternalMerge, ReloadPlan, ReplaceChunkResult,
-    SaveOutcome, WorkspaceSearchResult,
+    AckExternalPlan, ArchiveAssetReadPlan, ArchiveListPlan, ClosedConfidentialArchives, Doc,
+    DocInfo, EditManyItem, EditManyResult, EditResult, ExternalCheck, ExternalMergeChange,
+    ExternalMergeContextLine, ExternalMergePlan, ExternalMergePreview, ExternalPollLoaded,
+    ExternalPollPlan, FindCursor, FindOutcome, FindResult, FolderEntry, LoadedAckExternal,
+    LoadedReload, MarkdownFenceChar, MarkdownFenceState, OpenAs, PosC, PreparedExternalMerge,
+    ReloadPlan, ReplaceChunkResult, SaveOutcome, WorkspaceSearchResult,
 };
 pub use document_assets::FileAssetReadPlan;
+pub use document_source::equivalent_existing_path;
 pub use document_types::{
     DocFindOutcome, DocFindProgress, DocSearchAllBatch, DocSearchAllOutcome, DocSearchHit,
     DocSearchOptions, DocumentIndexProgress, DocumentSaveProgress, SaveProgressPhase,

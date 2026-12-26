@@ -29,15 +29,22 @@ export class Selection {
   block: BlockSelection | null = null;
   // 上下移動で維持したい x 座標 (px)。行末より短い行を通過しても列が戻る
   goalX: number | null = null;
+  // 非表示（0x0）など DOM 計測不能時の上下移動で維持したい論理列
+  goalCol: number | null = null;
   // 複数キャレットを縦に追加するときの基準 x (px)
   multiCaretX: number | null = null;
+
+  clearGoal() {
+    this.goalX = null;
+    this.goalCol = null;
+  }
 
   reset(pos: Pos = { line: 0, col: 0 }) {
     this.caret = pos;
     this.anchor = pos;
     this.secondary = [];
     this.block = null;
-    this.goalX = null;
+    this.clearGoal();
     this.multiCaretX = null;
   }
 
@@ -50,7 +57,7 @@ export class Selection {
     this.anchor = this.block.anchor;
     this.caret = this.block.caret;
     this.secondary = [];
-    this.goalX = null;
+    this.clearGoal();
     this.multiCaretX = null;
   }
 

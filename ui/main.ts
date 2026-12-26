@@ -13,6 +13,7 @@ import { createSettingsWiring } from "./app/settings-wiring";
 import { createWorkspaceWiring } from "./app/workspace-wiring";
 import { createDocumentWatchWiring } from "./app/document-watch-wiring";
 import { createAppEvents } from "./app/app-events";
+import { createConfidentialArchiveAutoClose } from "./app/confidential-archive-auto-close";
 import { WindowChrome } from "./settings/window-chrome";
 import { revealInExplorer } from "./workspace/folder-actions";
 import { showError } from "./shared/dialogs";
@@ -165,6 +166,7 @@ export async function bootstrapApp(): Promise<void> {
 
   let documentWatch!: ReturnType<typeof createDocumentWatchWiring>;
   let workspaceWiring!: ReturnType<typeof createWorkspaceWiring>;
+  let confidentialAutoClose!: ReturnType<typeof createConfidentialArchiveAutoClose>;
 
   const preview = createPreviewController({
     getDoc: () => documentWatch.doc,
@@ -186,6 +188,7 @@ export async function bootstrapApp(): Promise<void> {
     updatePreviewVisibility,
     onExpandPreview: () => paneLayout.expandPreviewFromFullscreen(),
     onFullscreenExit: () => paneLayout.restoreSidebarAfterFullscreen(),
+    onUserActivity: () => confidentialAutoClose?.recordActivity(),
     isPreviewShown: () => {
       const layoutWidth = measuredMainWidth();
       return Number.isFinite(layoutWidth) && layoutWidth > 0 && paneVisibilityAt(layoutWidth).previewShown;
@@ -240,6 +243,7 @@ export async function bootstrapApp(): Promise<void> {
     getEditingStatusbar: () => editingStatusbar,
     getSidebar: () => workspaceWiring?.host.sidebar,
     preview,
+    setConfidentialArchiveAutoCloseMinutes: (minutes) => confidentialAutoClose?.setTimeoutMinutes(minutes),
     updatePreviewVisibility,
     registeredCommandPorts,
     runBackground,
@@ -316,6 +320,41 @@ export async function bootstrapApp(): Promise<void> {
   const { doc, externalWatch, saveCurrentDocument } = documentWatch;
   workspaceWiring.createFolderActions(doc, documentWatch.cacheAwareDocumentApi);
 
+  const confidentialArchivePorts = {
+    listPaths: () => api.listConfidentialArchives(),
+    close: async (paths: string[] | null) => {
+      const result = await api.closeConfidentialArchives(paths);
+      if (result.archivePaths.length > 0) {
+        if (result.clearedActiveDoc) {
+          await inlinePreview.clearConfidentialPreview();
+        } else {
+          await inlinePreview.clearIfArchiveIn(result.archivePaths);
+        }
+      }
+      return result;
+    },
+  };
+
+  confidentialAutoClose = createConfidentialArchiveAutoClose({
+    getTimeoutMinutes: () => getSetting("confidentialArchiveAutoCloseMinutes"),
+    onTimeout: async () => {
+      const heldPaths = await confidentialArchivePorts.listPaths();
+      if (heldPaths.length === 0) return false;
+      await api.cancelDocumentOpen();
+      const closed = await confidentialArchivePorts.close(null);
+      if (closed.archivePaths.length === 0) return false;
+      if (closed.clearedActiveDoc) {
+        preview.clearPreview(doc.current);
+      }
+      await tabs.applyConfidentialArchiveTimeout(closed, {
+        clearActiveSelection: () => doc.clearSelectedEntry(),
+        collapseArchives: (relPaths) => { sidebar.collapseAndUnloadArchives(relPaths); },
+      });
+      return true;
+    },
+    notify: (message, durationMs) => windowChrome.notify(message, durationMs),
+  });
+
   const appEvents = createAppEvents({
     win,
     mainEl,
@@ -355,6 +394,7 @@ export async function bootstrapApp(): Promise<void> {
       console.warn("外部プレビューの一時生成物を終了清掃できませんでした", error);
     });
     appEvents.dispose();
+    confidentialAutoClose.dispose();
     layoutRuntime?.dispose();
     layoutRuntime = null;
     windowChrome.dispose();
@@ -369,6 +409,7 @@ export async function bootstrapApp(): Promise<void> {
     createTabs: () => {
       tabs = new TabManager($("tabs"), doc, {
         cancelDocumentOpen: api.cancelDocumentOpen,
+        confidentialArchive: confidentialArchivePorts,
         onMissingDocument: (path) => {
           preview.clearPreview(doc.current);
           missingDocument.textContent = `ファイルが見つかりません\n${path}`;
@@ -408,6 +449,13 @@ export async function bootstrapApp(): Promise<void> {
         defaultSaveDirectory: async () => getSetting("defaultSaveDirectory")?.trim() || await documentDir(),
         nextMemoPath: api.nextMemoPath,
         onAddFavorite: (path) => favbar.addExternal(path),
+        promptTabRename: async (tab) => {
+          const result = await promptFields("タブ名を変更", [{
+            label: "タブ名（空で元に戻す）",
+            value: tab.customLabel ?? tab.favoriteLabel ?? tab.label,
+          }]);
+          return result ? result[0] : null;
+        },
         revealInExplorer,
       }, {
         ...registeredCommandPorts,
@@ -430,7 +478,10 @@ export async function bootstrapApp(): Promise<void> {
     ),
     initFallbackTabs: () => tabs.init({ tabs: [], activeId: null }, null),
     initFavbar: () => favbar.init(),
-    bindPostStartupListeners: () => appEvents.bindPostStartup(),
+    bindPostStartupListeners: async () => {
+      await appEvents.bindPostStartup();
+      confidentialAutoClose.start();
+    },
     finish: () => doc.updateTitle(),
     reportError: reportBackgroundError,
   });

@@ -78,4 +78,28 @@ describe("Feature: Selection", () => {
     expect(sel.caret).toEqual(at(3, 5));
     expect(sel.secondary).toEqual([]);
   });
+
+  // Given: goalX と goalCol の両方が設定された Selection
+  // When: clearGoal() / reset() / setBlock() を呼ぶ
+  // Then: いずれも goalX と goalCol の両方が null へ戻る
+  it("Scenario: clearGoal は goalX と goalCol をまとめて消し、reset と setBlock でも消去する", () => {
+    const sel = new Selection();
+    sel.goalX = 80;
+    sel.goalCol = 5;
+    sel.clearGoal();
+    expect(sel.goalX).toBeNull();
+    expect(sel.goalCol).toBeNull();
+
+    sel.goalX = 40;
+    sel.goalCol = 3;
+    sel.reset(at(0, 0));
+    expect(sel.goalX).toBeNull();
+    expect(sel.goalCol).toBeNull();
+
+    sel.goalX = 60;
+    sel.goalCol = 4;
+    sel.setBlock(at(1, 1), at(2, 3));
+    expect(sel.goalX).toBeNull();
+    expect(sel.goalCol).toBeNull();
+  });
 });

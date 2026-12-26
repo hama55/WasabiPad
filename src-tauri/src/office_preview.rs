@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +18,7 @@ const MAX_OFFICE_STORE_BYTES: usize = 128 * 1024 * 1024;
 struct OfficeSession {
     id: String,
     owner_label: String,
+    archive_path: Option<PathBuf>,
     doc: Arc<ParsedOfficeDocument>,
 }
 
@@ -37,7 +38,12 @@ pub(crate) struct OfficeSheetRangeRequest {
 }
 
 impl OfficeSessionStore {
-    pub(crate) fn insert(&self, owner_label: String, doc: ParsedOfficeDocument) -> OfficePreview {
+    pub(crate) fn insert(
+        &self,
+        owner_label: String,
+        archive_path: Option<PathBuf>,
+        doc: ParsedOfficeDocument,
+    ) -> OfficePreview {
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -50,10 +56,22 @@ impl OfficeSessionStore {
         guard.push(OfficeSession {
             id: session_id,
             owner_label,
+            archive_path,
             doc: Arc::new(doc),
         });
         Self::evict_if_needed(&mut guard);
         preview
+    }
+
+    pub(crate) fn remove_for_archives(&self, archives: &[PathBuf]) {
+        let mut guard = lock_recover(&self.sessions);
+        guard.retain(|session| {
+            !session.archive_path.as_ref().is_some_and(|cached| {
+                archives
+                    .iter()
+                    .any(|target| wasabipad_core::equivalent_existing_path(cached, target))
+            })
+        });
     }
 
     fn evict_if_needed(sessions: &mut Vec<OfficeSession>) {
@@ -215,7 +233,7 @@ mod tests {
         let store = OfficeSessionStore::default();
         let mut media = HashMap::new();
         media.insert("img1".to_string(), vec![1, 2, 3]);
-        let preview = store.insert("main".to_string(), dummy_doc(media));
+        let preview = store.insert("main".to_string(), None, dummy_doc(media));
 
         assert!(store
             .read_media("viewer-2", &preview.session_id, "img1")
@@ -253,7 +271,7 @@ mod tests {
         let store = OfficeSessionStore::default();
         let mut ids = Vec::new();
         for _ in 0..=MAX_OFFICE_SESSIONS {
-            let p = store.insert("main".to_string(), dummy_doc(HashMap::new()));
+            let p = store.insert("main".to_string(), None, dummy_doc(HashMap::new()));
             ids.push(p.session_id);
         }
         assert!(store
@@ -276,7 +294,7 @@ mod tests {
     #[test]
     fn read_sheet_range_enforces_owner_authorization_with_range_request() {
         let store = OfficeSessionStore::default();
-        let preview = store.insert("main".to_string(), dummy_doc(HashMap::new()));
+        let preview = store.insert("main".to_string(), None, dummy_doc(HashMap::new()));
         let range = OfficeSheetRangeRequest {
             sheet_index: 0,
             row_start: 0,
@@ -296,5 +314,38 @@ mod tests {
             .unwrap_err()
             .to_wire_string();
         assert!(!owner_err.contains("他のビューア"));
+    }
+
+    // Feature: 機密アーカイブ自動クローズ時の Office セッション破棄
+    // Scenario: remove_for_archives で一致アーカイブ由来のセッションのみ解放し通常ファイル分は保持する
+    // Given: 機密アーカイブ由来セッションと通常ファイル由来セッションが登録されている
+    // When: 機密アーカイブのパスを指定して remove_for_archives を呼ぶ
+    // Then: 機密アーカイブ由来セッションは参照不可になり、通常ファイル由来セッションは残る
+    #[test]
+    fn remove_for_archives_evicts_only_matching_archive_sessions() {
+        let store = OfficeSessionStore::default();
+        let secret_path = PathBuf::from(r"C:\vault\secret.7z");
+        let secret_preview = store.insert(
+            "main".to_string(),
+            Some(secret_path.clone()),
+            dummy_doc(HashMap::from([("img".to_string(), vec![9])])),
+        );
+        let normal_preview = store.insert(
+            "main".to_string(),
+            None,
+            dummy_doc(HashMap::from([("img".to_string(), vec![1])])),
+        );
+
+        store.remove_for_archives(&[secret_path]);
+
+        assert!(store
+            .read_media("main", &secret_preview.session_id, "img")
+            .is_err());
+        assert_eq!(
+            store
+                .read_media("main", &normal_preview.session_id, "img")
+                .unwrap(),
+            vec![1]
+        );
     }
 }

@@ -10,7 +10,13 @@ import {
   sessionFromDocInfo,
 } from "./session";
 import type { promptSaveFormat, saveFormatFields, saveFormatFromValues, SaveFormat } from "./save-format";
-import type { confirmSaveDiscard, promptFields, PromptField, PromptFieldsOptions } from "../shared/prompt";
+import type {
+  confirmSaveDiscard,
+  promptFields,
+  PromptField,
+  PromptFieldsOptions,
+  SaveDiscardLabels,
+} from "../shared/prompt";
 import type { isPasswordCancelled, withArchivePassword } from "../shared/archive-password";
 import { archiveRelOf } from "../shared/archive-path";
 import type { showError } from "../shared/dialogs";
@@ -309,6 +315,15 @@ export class DocumentController {
 
   // 選択中の実ファイルがごみ箱へ移動された後は、フォルダルートの空文書へ戻す。
   markDeleted() {
+    this.resetSelectedEntry(true);
+  }
+
+  // 機密アーカイブの自動クローズ等で選択中文書だけを空状態へ戻す。
+  clearSelectedEntry() {
+    this.resetSelectedEntry(false);
+  }
+
+  private resetSelectedEntry(focus: boolean) {
     this.editRevision += 1;
     this.savedEditRevision = this.editRevision;
     this.view.hideExternalBanner();
@@ -335,7 +350,7 @@ export class DocumentController {
     this.renderAddressbar(this.session.displayPath);
     this.view.editor.open(1, false, false, null, false);
     this.view.editor.setRegisteredCommandPath(null);
-    this.view.editor.focus();
+    if (focus) this.view.editor.focus();
     const documentChangeNotified = this.notifyDocumentChange(false);
     this.updateTitle(!documentChangeNotified);
   }
@@ -716,14 +731,17 @@ export class DocumentController {
     }
   }
 
-  async confirmDiscard(onProceed?: () => void | Promise<void>): Promise<boolean> {
+  async confirmDiscard(
+    onProceed?: () => void | Promise<void>,
+    labels?: SaveDiscardLabels,
+  ): Promise<boolean> {
     if (!this.session.dirty || this.session.readOnly) {
       await onProceed?.();
       return true;
     }
     const request = this.loadRequest;
     const targetSession = this.session;
-    const choice = await this.services.confirmSaveDiscard();
+    const choice = await this.services.confirmSaveDiscard(labels);
     if (!this.isSameDocument(request, targetSession)) return false;
     if (choice === "discard") {
       await onProceed?.();

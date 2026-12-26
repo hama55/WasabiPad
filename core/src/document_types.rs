@@ -72,6 +72,15 @@ pub enum DocKind {
     Archive,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase", export)]
+pub struct ClosedConfidentialArchives {
+    pub archive_paths: Vec<String>,
+    pub workspace_rel_paths: Vec<String>,
+    pub cleared_active_doc: bool,
+}
+
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct DocInfo {

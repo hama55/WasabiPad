@@ -210,6 +210,12 @@ export const listArchiveEntries = (relPath: string) =>
 // パスワード付き 7z 用。入力されたパスワードを記憶させ、失敗した操作を再試行する。
 export const setArchivePassword = (relPath: string, password: string) =>
   invoke<void>(IPC_COMMANDS.setArchivePassword, { relPath, password });
+import type { ClosedConfidentialArchives } from "./generated/ClosedConfidentialArchives";
+export type { ClosedConfidentialArchives };
+export const listConfidentialArchives = () =>
+  invoke<string[]>(IPC_COMMANDS.listConfidentialArchives);
+export const closeConfidentialArchives = (paths: string[] | null = null) =>
+  invoke<ClosedConfidentialArchives>(IPC_COMMANDS.closeConfidentialArchives, { paths });
 
 // 指定フォルダの直下だけを取得する。サブフォルダの中身は展開時まで取得しない。
 export const listFolderEntries = (relDir: string) =>

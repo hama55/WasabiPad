@@ -4077,3 +4077,249 @@ it("Scenario: drops stale gotoEnd, cut, addCaretVert, renderAfterEdit, and gutte
     host.remove();
   }
 });
+
+describe("Feature: エディタ上下矢印移動（非表示・折り返し・画面外・非同期直列化・境界選択解除）", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Given: エディタ本体が非表示（0x0、display:none相当で0幅.ve-lineが残存）の状態
+  // When: 1行目col=6から短い行を挟んで上下矢印キーで移動し、文字入力を行う
+  // Then: 行頭へ飛ばず論理列（goalCol）を維持し、水平移動でgoalColがリセットされる
+  it("Scenario: 非表示（0x0）時は論理列を維持して上下移動し、短い行を挟んでも列が戻る", async () => {
+    const { editor, doc, host, press, type } = mount("0123456789\nab\nABCDEFGHIJ");
+    try {
+      editor.open(3, false);
+      await settle();
+      const scroll = host.querySelector<HTMLElement>(".ve-scroll")!;
+      // display:none 相当（既存の .ve-line DOM は残ったまま幅0・clientWidth/Height=0）
+      Object.defineProperty(scroll, "clientWidth", { value: 0, configurable: true });
+      Object.defineProperty(scroll, "clientHeight", { value: 0, configurable: true });
+      vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(
+        { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
+      );
+
+      await editor.executePreviewCommand({ kind: "move", direction: "docStart" });
+      await editor.executePreviewCommand({ kind: "move", direction: "down" });
+      await editor.executePreviewCommand({ kind: "move", direction: "down" });
+      // 2行目末尾付近 (col=6) へ移動
+      for (let i = 0; i < 6; i++) await editor.executePreviewCommand({ kind: "move", direction: "right" });
+      expect(editor.captureViewState().caret).toEqual({ line: 2, col: 6 });
+
+      // 短い行(1行目: "ab")へ上移動 → col=2、さらに0行目へ上移動 → goalCol=6 へ戻る
+      await editor.executePreviewCommand({ kind: "move", direction: "up" });
+      expect(editor.captureViewState().caret).toEqual({ line: 1, col: 2 });
+      await editor.executePreviewCommand({ kind: "move", direction: "up" });
+      expect(editor.captureViewState().caret).toEqual({ line: 0, col: 6 });
+
+      // 文字入力が既存文字を無視して行頭に書かれないこと
+      type("X");
+      await settle();
+      expect(doc.text()).toBe("012345X6789\nab\nABCDEFGHIJ");
+
+      // 水平移動後は goalCol がリセットされる
+      press("ArrowLeft");
+      await settle();
+      expect(editor.captureViewState().caret).toEqual({ line: 0, col: 6 });
+    } finally {
+      host.remove();
+    }
+  });
+
+  // Given: 折り返し表示ONで10文字ずつ2段に折り返される論理行がある
+  // When: 1段目から ArrowDown / ArrowUp で上下移動する
+  // Then: 同一論理行内の表示行を1段ずつ移動し、論理行境界では隣接論理行の端の表示行へ移る
+  it("Scenario: 折り返し表示ON時は表示行単位で1段ずつ上下移動し論理行境界も正しく跨ぐ", async () => {
+    const line0 = "0123456789abcdefghij"; // 20文字: 0..9 (row 0), 10..19 (row 1)
+    const line1 = "ABCDEFGHIJ"; // 10文字: 0..9 (row 0)
+    const { editor, host, press } = mount(`${line0}\n${line1}`);
+    try {
+      editor.open(2, false);
+      editor.setWrap(true);
+      await settle();
+
+      const inner = host.querySelector<HTMLElement>(".ve-inner")!;
+      vi.spyOn(inner, "getBoundingClientRect").mockReturnValue(
+        { left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
+      );
+
+      // 各文字幅 8px、10文字ごとに折り返し（高さ20px）を再現する Range.getClientRects モック
+      vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+        const text = this.startContainer.textContent ?? "";
+        const lineEl = (this.startContainer.parentElement ?? null) as HTMLElement | null;
+        const lineIdx = lineEl?.dataset.line ? Number(lineEl.dataset.line) : 0;
+        const baseTop = lineIdx === 0 ? 0 : 40;
+        const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+          ({ left, top, right: left + width, bottom: top + height, width, height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+        const toList = (items: DOMRect[]): DOMRectList => {
+          const list: Record<number | string, unknown> = { length: items.length, item: (i: number) => items[i] ?? null };
+          items.forEach((r, i) => { list[i] = r; });
+          return list as unknown as DOMRectList;
+        };
+        if (this.collapsed) {
+          const offset = Math.max(0, Math.min(text.length, this.startOffset));
+          const row = text.length > 10 && offset >= 10 ? 1 : 0;
+          const colInRow = row === 1 ? offset - 10 : offset;
+          return toList([makeRect(8 + colInRow * 8, baseTop + row * 20, 0, 20)]);
+        }
+        if (text.length > 10) {
+          return toList([
+            makeRect(8, baseTop, 80, 20),
+            makeRect(8, baseTop + 20, (text.length - 10) * 8, 20),
+          ]);
+        }
+        return toList([makeRect(8, baseTop, text.length * 8, 20)]);
+      });
+
+      editor.goTo(0, 4);
+      await settle();
+
+      // 論理行0の1段目(col=4) → 論理行0の2段目(col=14)
+      press("ArrowDown");
+      await settle();
+      expect(editor.captureViewState().caret).toEqual({ line: 0, col: 14 });
+
+      // 論理行0の2段目(col=14) → 論理行1の1段目(col=4)
+      press("ArrowDown");
+      await settle();
+      expect(editor.captureViewState().caret).toEqual({ line: 1, col: 4 });
+
+      // 論理行1の1段目(col=4) → 論理行0の2段目(col=14)
+      press("ArrowUp");
+      await settle();
+      expect(editor.captureViewState().caret).toEqual({ line: 0, col: 14 });
+
+      // 論理行0の2段目(col=14) → 論理行0の1段目(col=4)
+      press("ArrowUp");
+      await settle();
+      expect(editor.captureViewState().caret).toEqual({ line: 0, col: 4 });
+    } finally {
+      host.remove();
+    }
+  });
+
+  // Given: 80行の文書でキャレットが50行目col=6にあり、ユーザーが大きく上へスクロールしてキャレット行が画面外（DOM外）にある
+  // When: ArrowUp を押して文字を入力する
+  // Then: goalX=0 に固定されず、49行目の col=6 付近へ移動してそこに文字が挿入される
+  it("Scenario: キャレットが画面外（lineElem が null）の状態から ArrowUp しても行頭に飛ばず同列へ移動する", async () => {
+    const lines = Array.from({ length: 80 }, (_, i) => `line${String(i).padStart(2, "0")}_abcdef`);
+    const { editor, doc, host, press, type } = mount(lines.join("\n"));
+    try {
+      vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (this: Range) {
+        const width = Math.max(0, this.endOffset - this.startOffset) * 8;
+        return { left: 8, top: 0, right: 8 + width, bottom: 20, width, height: 20, x: 8, y: 0, toJSON: () => ({}) } as DOMRect;
+      });
+      editor.open(80, false);
+      await settle();
+      editor.goTo(50, 8);
+      await settle();
+
+      // 先頭へスクロールし、50行目の DOM が存在しない状態を作る
+      const scroll = host.querySelector<HTMLElement>(".ve-scroll")!;
+      scroll.scrollTop = 0;
+      scroll.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(host.querySelector('.ve-line[data-line="50"]')).toBeNull();
+
+      press("ArrowUp");
+      await settle();
+      expect(editor.captureViewState().caret).toEqual({ line: 49, col: 8 });
+
+      type("Z");
+      await settle();
+      expect(doc.text().split("\n")[49]).toBe("line49_aZbcdef");
+    } finally {
+      host.remove();
+    }
+  });
+
+  // Given: 512行チャンク境界（512行目col=5）で 511行目の取得が非同期に遅延している
+  // When: ArrowUp を押した直後に文字 "X" を入力する
+  // Then: 入力が ArrowUp を追い越さず、移動後の 511 行目 col=5 に挿入される
+  it("Scenario: 512行チャンク境界の ArrowUp 待機中に文字入力しても追い越さず移動後の行に挿入される", async () => {
+    const lines = Array.from({ length: 520 }, (_, i) => `L${String(i).padStart(3, "0")}_12345`);
+    const { editor, doc, host, press, type } = mount(lines.join("\n"));
+    try {
+      editor.open(520, false);
+      await settle();
+      editor.goTo(512, 5);
+      await settle();
+
+      const priv = editor as unknown as { lineCache: { clear: () => void } };
+      priv.lineCache.clear();
+      const origLines = doc.client.lines;
+      let resolveTarget: ((rows: string[]) => void) | undefined;
+      doc.client.lines = (start, count) => {
+        if (start <= 511 && start + count > 511) {
+          return new Promise((resolve) => {
+            resolveTarget = resolve;
+          });
+        }
+        return origLines(start, count);
+      };
+
+      press("ArrowUp");
+      await vi.waitFor(() => expect(resolveTarget).toBeDefined());
+
+      // ArrowUp の lines 待機中に文字入力を発火
+      type("X");
+      await Promise.resolve();
+
+      doc.client.lines = origLines;
+      const chunk = await origLines(0, 512);
+      resolveTarget!(chunk);
+      await settle();
+
+      expect(doc.text().split("\n")[511]).toBe("L511_X12345");
+      expect(doc.text().split("\n")[512]).toBe("L512_12345");
+    } finally {
+      host.remove();
+    }
+  });
+
+  // Given: 先頭行（0行目）または最終行に選択範囲がある
+  // When: Shift なしで先頭行で ArrowUp / 最終行で ArrowDown を押してから文字を入力する
+  // Then: 選択範囲が解除されて先頭/末尾へ畳まれ、既存テキストが上書き消去されない
+  it("Scenario: 先頭行の ArrowUp・最終行の ArrowDown で選択範囲を解除し、次入力で既存文字を消さない", async () => {
+    const { editor, doc, host, press, type } = mount("hello world\nsecond line");
+    try {
+      editor.open(2, false);
+      await settle();
+
+      // 先頭行で "hello" を選択した状態で Shift なし ArrowUp
+      await editor.selectRange(0, 0, 5);
+      press("ArrowUp");
+      await settle();
+      expect(editor.captureViewState()).toMatchObject({
+        anchor: { line: 0, col: 0 },
+        caret: { line: 0, col: 0 },
+      });
+      type("A");
+      await settle();
+      expect(doc.text()).toBe("Ahello world\nsecond line");
+
+      // 最終行で "second" を選択した状態で Shift なし ArrowDown
+      await editor.selectRange(1, 0, 6);
+      press("ArrowDown");
+      await settle();
+      expect(editor.captureViewState()).toMatchObject({
+        anchor: { line: 1, col: 6 },
+        caret: { line: 1, col: 6 },
+      });
+      type("!");
+      await settle();
+      expect(doc.text()).toBe("Ahello world\nsecond! line");
+
+      // Shift+ArrowUp は選択範囲を維持する
+      await editor.selectRange(0, 1, 6);
+      press("ArrowUp", { shiftKey: true });
+      await settle();
+      expect(editor.captureViewState()).toMatchObject({
+        anchor: { line: 0, col: 1 },
+        caret: { line: 0, col: 6 },
+      });
+    } finally {
+      host.remove();
+    }
+  });
+});

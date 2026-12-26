@@ -30,6 +30,50 @@ pub(crate) fn set_archive_password(
     })??)
 }
 
+#[tauri::command]
+pub(crate) fn list_confidential_archives(
+    window: tauri::WebviewWindow,
+    state: State,
+) -> Result<Vec<String>, IpcError> {
+    access::require_main_window(&window)?;
+    let paths = with_doc(&state, |doc| doc.confidential_archive_paths())?;
+    Ok(paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[tauri::command]
+pub(crate) fn close_confidential_archives(
+    paths: Option<Vec<String>>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State,
+) -> Result<wasabipad_core::ClosedConfidentialArchives, IpcError> {
+    access::require_main_window(&window)?;
+    let targets = paths.map(|items| items.into_iter().map(PathBuf::from).collect::<Vec<_>>());
+    cancel_active_doc_searches(&app);
+    let result = with_doc(&state, |doc| {
+        doc.clear_confidential_archives(targets.as_deref())
+    })?;
+    if result.cleared_active_doc {
+        app.state::<DocumentOpenGeneration>().advance();
+    }
+    let removed_paths: Vec<PathBuf> = result.archive_paths.iter().map(PathBuf::from).collect();
+    if !removed_paths.is_empty() {
+        app.state::<crate::state::BinaryArchiveCache>()
+            .remove_for_archives(&removed_paths);
+        app.state::<crate::office_preview::OfficeSessionStore>()
+            .remove_for_archives(&removed_paths);
+        crate::viewer::ViewerStore::close_viewers_for_archives(
+            &app,
+            &app.state::<crate::viewer::ViewerStore>(),
+            &removed_paths,
+        );
+    }
+    Ok(result)
+}
+
 // フォルダの展開時に、その直下だけを取得する。
 #[tauri::command]
 pub(crate) async fn list_folder_entries(
@@ -325,4 +369,18 @@ pub(crate) async fn clear_preview_cache(
         Ok(access::validated_preview_cache(cache_directory.as_deref())?.clear()?)
     })
     .await?
+}
+
+#[cfg(test)]
+mod confidential_archive_ipc_spec_tests {
+    // Feature: 機密アーカイブ自動クローズ IPC コマンド
+    // Scenario: list_confidential_archives と close_confidential_archives はメインウィンドウのみ許可し全ストアを破棄する
+    // Given: メインウィンドウから呼び出される
+    // When: list_confidential_archives で保持中パス一覧を取得し、close_confidential_archives で破棄する
+    // Then: 進行中検索をキャンセルし、Docのパスワード/本文、DocumentOpenGeneration、BinaryArchiveCache、OfficeSessionStore、ViewerStoreを一括解放する
+    #[test]
+    fn confidential_archive_ipc_commands_specification() {
+        // Tauri WebviewWindow/AppHandle の実行時モックを要するため仕様のみ記録する。
+        // 各ストアの破棄ロジックは core::doc::workspace / state / office_preview / viewer の単体テストで検証済み。
+    }
 }

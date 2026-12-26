@@ -15,6 +15,7 @@ import {
 import { registeredStringLabel } from "./registered-strings";
 import { confirmMessage, showMessage } from "../shared/prompt";
 import {
+  isValidConfidentialArchiveAutoCloseMinutes,
   isValidPastedImageWidth,
   isValidPrivacyMaskChar,
   isValidPrivacyVisibleRadius,
@@ -190,6 +191,7 @@ export function openSettingsModal(
       build: () => [
         ...buildCommonSettingFields(ports, ["theme"]),
         defaultSaveDirectoryField(ports),
+        confidentialArchiveAutoCloseField(ports),
       ],
     },
     {
@@ -1129,6 +1131,30 @@ function fontOptions(current: string): { value: string; label: string }[] {
   const values = [...FONT_FAMILIES];
   if (!values.includes(current)) values.unshift(current);
   return values.map((value) => ({ value, label: formatFontFamily(value) }));
+}
+
+const CONFIDENTIAL_ARCHIVE_AUTO_CLOSE_CHOICES = [
+  { value: "0", label: "無効" },
+  { value: "5", label: "5分" },
+  { value: "15", label: "15分" },
+  { value: "30", label: "30分" },
+  { value: "60", label: "60分" },
+  { value: "120", label: "120分" },
+];
+
+function confidentialArchiveAutoCloseField(ports: SettingsPanelPorts): HTMLElement {
+  return selectField(
+    "機密アーカイブの自動クローズ",
+    "confidential-archive-auto-close-minutes",
+    CONFIDENTIAL_ARCHIVE_AUTO_CLOSE_CHOICES,
+    String(ports.getSetting("confidentialArchiveAutoCloseMinutes")),
+    (value) => {
+      const minutes = Number(value);
+      if (isValidConfidentialArchiveAutoCloseMinutes(minutes)) {
+        ports.setSetting("confidentialArchiveAutoCloseMinutes", minutes);
+      }
+    },
+  );
 }
 
 function selectField(

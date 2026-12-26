@@ -17,6 +17,7 @@ import {
   resetUserSettings,
   saveSearchOptions,
   setSetting,
+  type ConfidentialArchiveAutoCloseMinutes,
 } from "../settings/settings";
 import {
   createSettingsOpener,
@@ -41,6 +42,7 @@ export interface SettingsWiringDeps {
   getEditingStatusbar: () => EditingSurfaceHost["statusbar"];
   getSidebar: () => WorkspaceHost["sidebar"] | undefined;
   preview: PreviewController;
+  setConfidentialArchiveAutoCloseMinutes?: (minutes: ConfidentialArchiveAutoCloseMinutes) => void;
   updatePreviewVisibility: () => void;
   registeredCommandPorts: RegisteredCommandMenuPorts;
   runBackground: (title: string, operation: () => void | Promise<unknown>) => void;
@@ -78,6 +80,7 @@ export function createSettingsWiring(deps: SettingsWiringDeps): SettingsWiring {
     setMarkdownMathEnabled: (enabled) => deps.getInlinePreview().setMarkdownMathEnabled(enabled),
     setEnabledStandardPreviews: deps.preview.handleEnabledStandardPreviewsChange,
     setPreviewCacheDirectory: (directory) => deps.getInlinePreview().setPreviewCacheDirectory(directory),
+    setConfidentialArchiveAutoCloseMinutes: deps.setConfidentialArchiveAutoCloseMinutes,
     syncSidebar: () => {
       deps.getSidebar()?.setSearchOptions(loadSearchOptions());
       deps.getSidebar()?.syncDisplaySettings();

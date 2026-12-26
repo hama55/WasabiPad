@@ -159,7 +159,7 @@ pub(crate) fn is_office_with_extension(path: &Path, effective_extension: Option<
         .is_some_and(protocol::is_office_extension)
 }
 
-pub(crate) fn equivalent_existing_path(left: &Path, right: &Path) -> bool {
+pub fn equivalent_existing_path(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
     }

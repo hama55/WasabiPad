@@ -2766,4 +2766,36 @@ describe("Feature: Sidebar", () => {
       vi.useRealTimers();
     }
   });
+
+  // Feature: 機密アーカイブ自動クローズ時のツリー折りたたみと展開内容破棄
+  // Scenario: collapseAndUnloadArchives で該当7zのみ折りたたまれ子行と読込済み状態が破棄される
+  // Given: secret.7z が展開され内部ファイルが一覧表示されており、他フォルダも展開されている
+  // When: collapseAndUnloadArchives(["secret.7z"]) を呼び、再度 secret.7z を展開する
+  // Then: secret.7z の子行が消えて折りたたまれ、再展開時に onExpandArchive が再度呼ばれる
+  it("Scenario: collapseAndUnloadArchives で該当7zを折りたたんで子行を破棄し再展開時に再取得させる", async () => {
+    const onExpandFolder = vi.fn(async () => [{ name: "doc.md", is_dir: false, is_archive: false }]);
+    const { host, ports, sidebar } = mount({ onExpandFolder });
+    ports.onExpandArchive.mockResolvedValue(["inside.txt"]);
+    sidebar.setEntries([
+      { name: "secret.7z", is_dir: false, is_archive: true },
+      { name: "docs", is_dir: true, is_archive: false },
+    ]);
+
+    const clickArchive = () =>
+      [...host.querySelectorAll<HTMLElement>(".fv-row")]
+        .find((row) => row.textContent?.includes("secret.7z"))!
+        .click();
+
+    clickArchive();
+    await vi.waitFor(() => expect(host.textContent).toContain("inside.txt"));
+    expect(ports.onExpandArchive).toHaveBeenCalledTimes(1);
+
+    const changed = sidebar.collapseAndUnloadArchives(["secret.7z"]);
+    expect(changed).toBe(true);
+    expect(host.textContent).not.toContain("inside.txt");
+
+    // 再展開時に childrenLoaded が破棄されているためバックエンドへ再取得が走る
+    clickArchive();
+    await vi.waitFor(() => expect(ports.onExpandArchive).toHaveBeenCalledTimes(2));
+  });
 });

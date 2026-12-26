@@ -227,6 +227,16 @@ impl ArchiveSession {
         self.asset = None;
     }
 
+    pub(crate) fn clear_cached_asset_for(&mut self, archive: &Path) {
+        if self
+            .asset
+            .as_ref()
+            .is_some_and(|asset| crate::document_source::equivalent_existing_path(&asset.archive, archive))
+        {
+            self.asset = None;
+        }
+    }
+
     pub(crate) fn cached_asset_len(&self) -> Option<u64> {
         self.asset.as_ref().map(|asset| asset.bytes.len() as u64)
     }
@@ -249,6 +259,22 @@ impl ArchiveSession {
             .get(archive)
             .map(|value| value.as_str())
             .unwrap_or("")
+    }
+
+    pub(crate) fn has_password(&self, archive: &Path) -> bool {
+        self.passwords.contains_key(archive)
+    }
+
+    pub(crate) fn password_paths(&self) -> Vec<PathBuf> {
+        self.passwords.keys().cloned().collect()
+    }
+
+    pub(crate) fn clear_password(&mut self, archive: &Path) -> bool {
+        self.passwords.remove(archive).is_some()
+    }
+
+    pub(crate) fn clear_all_passwords(&mut self) -> Vec<PathBuf> {
+        self.passwords.drain().map(|(path, _)| path).collect()
     }
 
     pub(crate) fn set_password(&mut self, path: PathBuf, password: &str) {
@@ -726,5 +752,37 @@ mod tests {
         };
         let err = plan.read_with_cache(None).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    // Feature: 機密アーカイブのパスワード・展開キャッシュ破棄
+    // Scenario: 指定アーカイブのみ、または全件のパスワードと展開キャッシュを破棄する
+    // Given: 2件の機密アーカイブのパスワードと1件目の展開キャッシュが保持されている
+    // When: 1件目を clear_password + clear_cached_asset_for し、続いて clear_all_passwords する
+    // Then: 1件目のパスワードとキャッシュだけが消え、全件破棄で残りも空になる
+    #[test]
+    fn clears_confidential_passwords_and_cached_assets_selectively_and_all() {
+        let mut session = ArchiveSession::new(Arc::new(StubArchivePort));
+        let a = PathBuf::from("secret-a.7z");
+        let b = PathBuf::from("secret-b.7z");
+        session.set_password(a.clone(), "pass-a");
+        session.set_password(b.clone(), "pass-b");
+        session.asset = Some(CachedArchiveAsset {
+            archive: a.clone(),
+            entry: "pic.png".to_string(),
+            bytes: vec![1, 2, 3],
+        });
+
+        assert!(session.has_password(&a));
+        assert_eq!(session.password_paths().len(), 2);
+
+        assert!(session.clear_password(&a));
+        session.clear_cached_asset_for(&a);
+        assert!(!session.has_password(&a));
+        assert!(session.has_password(&b));
+        assert!(session.cached_asset_len().is_none());
+
+        let remaining = session.clear_all_passwords();
+        assert_eq!(remaining, vec![b]);
+        assert!(session.password_paths().is_empty());
     }
 }

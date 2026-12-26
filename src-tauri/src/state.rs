@@ -101,6 +101,17 @@ impl BinaryArchiveCache {
         let mut guard = lock_recover(&self.0);
         *guard = None;
     }
+
+    pub(crate) fn remove_for_archives(&self, archives: &[PathBuf]) {
+        let mut guard = lock_recover(&self.0);
+        if guard.as_ref().is_some_and(|(cached_archive, _, _)| {
+            archives
+                .iter()
+                .any(|target| wasabipad_core::equivalent_existing_path(cached_archive, target))
+        }) {
+            *guard = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -123,5 +134,28 @@ mod tests {
         });
 
         assert!(lock_doc(&state).is_err());
+    }
+
+    // Feature: 機密アーカイブ自動クローズ時のバイナリキャッシュ破棄
+    // Scenario: remove_for_archives で一致アーカイブのバイナリキャッシュのみ破棄する
+    // Given: 機密アーカイブの展開バイト列が BinaryArchiveCache にキャッシュされている
+    // When: 別パスで remove_for_archives を呼び、その後一致パスで remove_for_archives を呼ぶ
+    // Then: 別パスでは保持され、一致パスでは破棄される
+    #[test]
+    fn binary_archive_cache_removes_only_matching_archives() {
+        let cache = super::BinaryArchiveCache::default();
+        let secret = std::path::PathBuf::from(r"C:\vault\secret.7z");
+        let other = std::path::PathBuf::from(r"C:\vault\other.7z");
+        cache.put(
+            secret.clone(),
+            "note.bin".to_string(),
+            std::sync::Arc::new(vec![1, 2, 3]),
+        );
+
+        cache.remove_for_archives(&[other]);
+        assert!(cache.get(&secret, "note.bin").is_some());
+
+        cache.remove_for_archives(&[secret.clone()]);
+        assert!(cache.get(&secret, "note.bin").is_none());
     }
 }

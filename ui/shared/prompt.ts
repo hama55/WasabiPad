@@ -282,14 +282,23 @@ export function confirmMessage(
 
 export type SaveDiscardChoice = "save" | "discard" | "cancel";
 
-export function confirmSaveDiscard(): Promise<SaveDiscardChoice> {
+export interface SaveDiscardLabels {
+  saveLabel?: string;
+  discardLabel?: string;
+}
+
+export function confirmSaveDiscard(labels?: SaveDiscardLabels): Promise<SaveDiscardChoice> {
   return new Promise((resolve) => {
     // 破棄だけは押し間違いが取り返しつかないので、Enter/Escape の逃げ道には割り当てない
     const { box, close } = openModal({
       onCancel: () => finish("cancel"),
       onAccept: () => finish("save"),
     });
-    box.innerHTML = `<div class="pf-title">未保存のファイルがあります。</div><div class="pf-message">保存して続行するか、変更を破棄してください。</div><div class="pf-btns"><button class="pf-cancel">キャンセル</button><button class="pf-discard">破棄</button><button class="pf-ok">保存して続行</button></div>`;
+    const saveLabel = labels?.saveLabel ?? "保存して続行";
+    const discardLabel = labels?.discardLabel ?? "破棄";
+    box.innerHTML = `<div class="pf-title">未保存のファイルがあります。</div><div class="pf-message">保存して続行するか、変更を破棄してください。</div><div class="pf-btns"><button class="pf-cancel">キャンセル</button><button class="pf-discard"></button><button class="pf-ok"></button></div>`;
+    box.querySelector<HTMLButtonElement>(".pf-discard")!.textContent = discardLabel;
+    box.querySelector<HTMLButtonElement>(".pf-ok")!.textContent = saveLabel;
     const finish = (value: SaveDiscardChoice) => {
       close();
       resolve(value);

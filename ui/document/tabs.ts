@@ -1,4 +1,5 @@
-import type { OpenAs, Pos, WindowRequest } from "../api";
+import type { ClosedConfidentialArchives, OpenAs, Pos, WindowRequest } from "../api";
+import type { SaveDiscardLabels } from "../shared/prompt";
 import type { DocumentSession } from "./session";
 import { DOCUMENT_NOT_FOUND } from "./document-controller";
 import { isArchiveFormat } from "../generated/Protocol";
@@ -28,9 +29,19 @@ import type { TreeSortState } from "../shared/tree-sort";
 import type { SearchHighlightQuery } from "../shared/workspace-search-options";
 import { DEFAULT_MEMO_STEM, DEFAULT_MEMO_EXTENSION, fileNameOf } from "../shared/memo-name";
 
+export interface TabConfidentialArchivePort {
+  listPaths: () => Promise<string[]>;
+  close: (paths: string[] | null) => Promise<ClosedConfidentialArchives>;
+}
+
+export interface TabConfidentialArchiveTimeoutHooks {
+  clearActiveSelection: () => void;
+  collapseArchives: (relPaths: string[]) => void;
+}
+
 export interface TabDocumentPort {
   readonly current: Readonly<DocumentSession>;
-  confirmDiscard: (onProceed?: () => void | Promise<void>) => Promise<boolean>;
+  confirmDiscard: (onProceed?: () => void | Promise<void>, labels?: SaveDiscardLabels) => Promise<boolean>;
   openPath: (path: string, confirm?: boolean, openAs?: OpenAs, signal?: AbortSignal) => Promise<boolean>;
   selectEntry: (relPath: string, openAs?: OpenAs, signal?: AbortSignal) => Promise<boolean>;
   openTabPath?: (path: string, openAs: OpenAs | undefined, signal: AbortSignal) => Promise<boolean>;
@@ -61,6 +72,7 @@ interface TabPorts {
   onChange: (state: StoredTabs) => void;
   onMissingDocument?: (path: string) => void;
   cancelDocumentOpen?: () => Promise<void>;
+  confidentialArchive?: TabConfidentialArchivePort;
   workspace?: TabWorkspaceStatePort;
   findHighlight?: TabFindHighlightPort;
   onError?: (error: unknown, message?: string) => void | Promise<void>;
@@ -72,6 +84,7 @@ interface TabPorts {
   onHistoryChange?: (state: NavigationState) => void;
   onPrivacyModeChange?: (on: boolean) => void;
   onAddFavorite?: (path: string) => void | Promise<unknown>;
+  promptTabRename?: (tab: StoredTab) => Promise<string | null> | string | null;
   revealInExplorer?: (path: string, isDir: boolean) => void | Promise<unknown>;
 }
 
@@ -148,6 +161,7 @@ export class TabManager {
         ? (tab) => this.openTabInNewWindow(tab)
         : undefined,
       onAddFavorite: ports.onAddFavorite,
+      onRenameTab: ports.promptTabRename ? (id) => this.renameTabByPrompt(id) : undefined,
       onError: (error, message) => this.reportError(error, message),
       revealInExplorer: ports.revealInExplorer,
       registeredCommandPorts,
@@ -246,7 +260,10 @@ export class TabManager {
       this.missingSession = null;
     }
     const nextPath = session.folderRoot ?? session.savePath ?? (session.readOnly ? session.displayPath : null);
-    if (!sameTabPath(tab.path, nextPath)) delete tab.favoriteLabel;
+    if (!sameTabPath(tab.path, nextPath)) {
+      delete tab.favoriteLabel;
+      if (tab.path !== null) delete tab.customLabel;
+    }
     tab.path = nextPath;
     tab.kind = session.folderRoot ? "folder" : tab.path ? "file" : "blank";
     tab.label = tab.kind === "blank" ? "無題" : basename(tab.path!);
@@ -509,6 +526,25 @@ export class TabManager {
     if (changed) this.renderAndPersist();
   }
 
+  renameTab(id: string, name: string | null) {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab) return;
+    const trimmed = name?.trim() ?? "";
+    const next = trimmed.length > 0 ? trimmed : undefined;
+    if (tab.customLabel === next) return;
+    if (next === undefined) delete tab.customLabel;
+    else tab.customLabel = next;
+    this.renderAndPersist();
+  }
+
+  private async renameTabByPrompt(id: string) {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab || !this.ports.promptTabRename) return;
+    const result = await this.ports.promptTabRename({ ...tab });
+    if (result === null) return;
+    this.renameTab(id, result);
+  }
+
   async activate(id: string): Promise<boolean> {
     if (this.initializing && !this.initialized) return false;
     const request = ++this.activationRequest;
@@ -559,7 +595,7 @@ export class TabManager {
     try {
       this.rememberActiveView();
       this.persist();
-      proceeded = await this.doc.confirmDiscard(() => this.switchTo(id));
+      proceeded = await this.confirmAndLeaveActiveTab(() => this.switchTo(id), false);
     } catch (error) {
       this.transitionTarget = null;
       this.render();
@@ -570,6 +606,139 @@ export class TabManager {
       this.render();
     }
     return this.activeId === id;
+  }
+
+  private pruneFolderTabArchives(
+    tab: StoredTab,
+    archiveRelPaths: readonly string[],
+    clearedActiveDoc: boolean,
+  ): boolean {
+    const relSet = new Set(archiveRelPaths.map(comparableDocumentPath));
+    const entryMatches = (relPath: string | undefined) => {
+      if (!relPath) return false;
+      const scope = splitArchiveEntryPath(relPath)?.archiveRelPath ?? relPath;
+      return relSet.has(comparableDocumentPath(scope));
+    };
+    const ws = this.workspaceStates.get(tab.id);
+    if (ws && relSet.size > 0) {
+      ws.state = {
+        ...ws.state,
+        expandedRelPaths: ws.state.expandedRelPaths.filter((item) => !relSet.has(comparableDocumentPath(item))),
+      };
+    }
+    const clearSelection = clearedActiveDoc || entryMatches(tab.selectedRelPath);
+    if (clearSelection) {
+      delete tab.selectedRelPath;
+      delete tab.selectedLine;
+      delete tab.viewState;
+      this.openAsStates.delete(tab.id);
+    }
+    return clearSelection;
+  }
+
+  private async confirmAndLeaveActiveTab(
+    onTransition: () => Promise<boolean | void>,
+    rememberInsideCallback = true,
+  ): Promise<boolean> {
+    const confidentialPaths = await this.ports.confidentialArchive?.listPaths() ?? [];
+    const leavingTab = this.active();
+    const closeLeavingTab = Boolean(
+      leavingTab
+      && leavingTab.kind === "file"
+      && leavingTab.path
+      && confidentialPaths.some((path) => sameTabPath(path, leavingTab.path)),
+    );
+    const leavingDocIsConfidential = closeLeavingTab || Boolean(
+      this.doc.current.archivePath
+      && confidentialPaths.some((path) => sameTabPath(path, this.doc.current.archivePath)),
+    );
+    const labels: SaveDiscardLabels | undefined = leavingDocIsConfidential
+      ? { saveLabel: "保存する", discardLabel: "破棄して閉じる" }
+      : undefined;
+
+    return this.doc.confirmDiscard(async () => {
+      if (rememberInsideCallback) this.rememberActiveView();
+      let closedConfidential: ClosedConfidentialArchives | null = null;
+      if (confidentialPaths.length > 0 && this.ports.confidentialArchive) {
+        closedConfidential = await this.ports.confidentialArchive.close(confidentialPaths);
+      }
+      if (closeLeavingTab && leavingTab) {
+        const leavingIndex = this.tabs.findIndex((item) => item.id === leavingTab.id);
+        if (leavingIndex >= 0) {
+          const snapshot = this.state.tabs[leavingIndex];
+          this.closedTabs.push({ tab: snapshot, index: leavingIndex });
+          this.tabs.splice(leavingIndex, 1);
+          this.workspaceStates.delete(leavingTab.id);
+          this.findHighlightStates.delete(leavingTab.id);
+          this.openAsStates.delete(leavingTab.id);
+          this.navigationHistory.delete(leavingTab.id);
+        }
+      } else if (leavingTab?.kind === "folder" && closedConfidential) {
+        this.pruneFolderTabArchives(
+          leavingTab,
+          closedConfidential.workspaceRelPaths,
+          closedConfidential.clearedActiveDoc,
+        );
+      }
+      await onTransition();
+    }, labels);
+  }
+
+  async applyConfidentialArchiveTimeout(
+    closed: ClosedConfidentialArchives,
+    hooks: TabConfidentialArchiveTimeoutHooks,
+  ): Promise<void> {
+    if (closed.archivePaths.length === 0) return;
+    await this.interruptTabOpen();
+    const matchesClosed = (path: string | null) =>
+      path !== null && closed.archivePaths.some((target) => sameTabPath(target, path));
+
+    const snapshots = this.state.tabs;
+    let activeRemoved = false;
+    let removedActiveIndex = 0;
+    const kept: StoredTab[] = [];
+    this.tabs.forEach((tab, index) => {
+      if (tab.kind === "file" && matchesClosed(tab.path)) {
+        if (tab.id === this.activeId) {
+          activeRemoved = true;
+          removedActiveIndex = index;
+        }
+        this.closedTabs.push({ tab: snapshots[index], index });
+        this.workspaceStates.delete(tab.id);
+        this.findHighlightStates.delete(tab.id);
+        this.openAsStates.delete(tab.id);
+        this.navigationHistory.delete(tab.id);
+      } else {
+        kept.push(tab);
+      }
+    });
+    this.tabs = kept;
+
+    if (activeRemoved) {
+      if (this.tabs.length === 0) {
+        const replacement = await this.blankTab(null);
+        this.tabs = [replacement];
+        this.activeId = replacement.id;
+        this.ports.onPrivacyModeChange?.(false);
+        await this.doc.newFile(false, replacement.draftDirectory ?? null);
+        this.ports.findHighlight?.restore(null);
+      } else {
+        this.activateTabAfterRemoval(removedActiveIndex);
+        await this.loadActive();
+      }
+    } else {
+      const activeTab = this.active();
+      if (activeTab?.kind === "folder") {
+        hooks.collapseArchives(closed.workspaceRelPaths);
+        const cleared = this.pruneFolderTabArchives(
+          activeTab,
+          closed.workspaceRelPaths,
+          closed.clearedActiveDoc,
+        );
+        if (cleared) hooks.clearActiveSelection();
+      }
+    }
+    this.renderAndPersist();
   }
 
   navigatePath(path: string): Promise<boolean> {
@@ -726,6 +895,7 @@ export class TabManager {
     if (!target) return false;
 
     const previousFavoriteLabel = tab.favoriteLabel;
+    const previousCustomLabel = tab.customLabel;
     const run = await this.runDocumentNavigation(async () => {
       if (!await this.loadNavigationEntry(target)) return { succeeded: false };
       this.syncActive(this.doc.current);
@@ -738,7 +908,8 @@ export class TabManager {
       return false;
     }
     history.complete(direction, run.previous);
-    if (this.active()?.favoriteLabel !== previousFavoriteLabel) this.renderAndPersist();
+    if (this.active()?.favoriteLabel !== previousFavoriteLabel
+      || this.active()?.customLabel !== previousCustomLabel) this.renderAndPersist();
     else this.render();
     return true;
   }
@@ -772,7 +943,10 @@ export class TabManager {
   private async loadNavigationEntry(entry: NavigationEntry): Promise<boolean> {
     const tab = this.active();
     if (!tab) return false;
-    if (!sameTabPath(tab.path, entry.path)) delete tab.favoriteLabel;
+    if (!sameTabPath(tab.path, entry.path)) {
+      delete tab.favoriteLabel;
+      if (tab.path !== null) delete tab.customLabel;
+    }
     tab.path = entry.path;
     tab.kind = entry.kind;
     tab.label = basename(entry.path);
@@ -834,7 +1008,11 @@ export class TabManager {
       this.transitionTarget = id;
       try {
         this.rememberActiveView();
+        const confidentialPaths = await this.ports.confidentialArchive?.listPaths() ?? [];
         if (id === this.activeId && !(await this.doc.confirmDiscard())) return;
+        if (confidentialPaths.length > 0 && this.ports.confidentialArchive) {
+          await this.ports.confidentialArchive.close(confidentialPaths);
+        }
         if (this.tabs.length !== 1 || this.tabs[0].id !== id) return;
         this.syncActive(this.doc.current);
         const closed = { tab: this.state.tabs[0], index: 0 };
@@ -861,7 +1039,11 @@ export class TabManager {
       this.transitionTarget = id;
       try {
         this.rememberActiveView();
+        const confidentialPaths = await this.ports.confidentialArchive?.listPaths() ?? [];
         if (!(await this.doc.confirmDiscard())) return;
+        if (confidentialPaths.length > 0 && this.ports.confidentialArchive) {
+          await this.ports.confidentialArchive.close(confidentialPaths);
+        }
         const currentIndex = this.tabs.findIndex((tab) => tab.id === id);
         if (currentIndex < 0) return;
         this.syncActive(this.doc.current);
@@ -901,8 +1083,7 @@ export class TabManager {
     this.transitionTarget = closed.tab.id;
     let reopened = false;
     try {
-      await this.doc.confirmDiscard(async () => {
-        this.rememberActiveView();
+      await this.confirmAndLeaveActiveTab(async () => {
         reopened = await this.commitTransition(async () => {
           const tab = {
             ...closed.tab,
@@ -923,7 +1104,10 @@ export class TabManager {
           return this.loadActive(false);
         });
       });
-      if (reopened) this.closedTabs.pop();
+      if (reopened) {
+        const closedIndex = this.closedTabs.indexOf(closed);
+        if (closedIndex >= 0) this.closedTabs.splice(closedIndex, 1);
+      }
       return reopened;
     } finally {
       if (this.transitionTarget === closed.tab.id) this.transitionTarget = null;
@@ -968,8 +1152,7 @@ export class TabManager {
     this.transitionTarget = tab.id;
     let activated = false;
     try {
-      const proceeded = await this.doc.confirmDiscard(async () => {
-        this.rememberActiveView();
+      const proceeded = await this.confirmAndLeaveActiveTab(async () => {
         activated = await this.commitTransition(async () => {
           if (!insert(this.tabs)) return false;
           this.activeId = tab.id;
@@ -1079,6 +1262,7 @@ export class TabManager {
           tab.kind = "blank";
           tab.label = "無題";
           delete tab.favoriteLabel;
+          delete tab.customLabel;
           await this.doc.newFile(false, tab.draftDirectory ?? null);
         } else if (rememberedRelPath) {
           try {
@@ -1388,9 +1572,13 @@ export class TabManager {
     this.transitionTarget = id;
     try {
       const wasActive = id === this.activeId;
+      const confidentialPaths = wasActive ? await this.ports.confidentialArchive?.listPaths() ?? [] : [];
       if (wasActive && !(await this.doc.confirmDiscard())) return;
       if (wasActive) {
         this.rememberActiveView();
+        if (confidentialPaths.length > 0 && this.ports.confidentialArchive) {
+          await this.ports.confidentialArchive.close(confidentialPaths);
+        }
       }
       const tab = this.tabs.find((item) => item.id === id);
       if (!tab || !this.ports.onDetach || !await this.ports.onDetach({

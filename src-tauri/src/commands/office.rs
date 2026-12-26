@@ -21,7 +21,7 @@ pub(crate) async fn read_office_preview(
     access::require_viewer_or_main(&window)?;
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        let (bytes, target_name) = match (archive_path, archive_entry) {
+        let (bytes, target_name, session_archive_path) = match (archive_path, archive_entry) {
             (Some(arc_path), Some(arc_entry)) => {
                 access::authorize_viewer_archive_for_window(
                     &app,
@@ -39,7 +39,7 @@ pub(crate) async fn read_office_preview(
                 };
                 let cache = access::validated_preview_cache_optional(cache_directory.as_deref())?;
                 let bytes = plan.read_with_cache(cache.as_ref())?;
-                (bytes, arc_entry)
+                (bytes, arc_entry, Some(std::path::PathBuf::from(&arc_path)))
             }
             _ => {
                 let raw_path =
@@ -52,7 +52,7 @@ pub(crate) async fn read_office_preview(
                     "Office preview path is not the active document.",
                 )?;
                 let bytes = office_preview::read_office_file_bytes(&authorized)?;
-                (bytes, raw_path)
+                (bytes, raw_path, None)
             }
         };
         let kind = wasabipad_core::office_kind_for_path(
@@ -64,7 +64,7 @@ pub(crate) async fn read_office_preview(
             .map_err(|e| IpcError::from(e.to_string()))?;
         Ok(app
             .state::<office_preview::OfficeSessionStore>()
-            .insert(label, parsed))
+            .insert(label, session_archive_path, parsed))
     })
     .await?
 }

@@ -138,3 +138,39 @@ export function wordBounds(text: string, col: number): { start: number; end: num
   while (end < chars.length && charClass(chars[end]) === cls) end++;
   return { start: index, end };
 }
+
+export function groupVisualRowTops(
+  rects: ArrayLike<{ top: number; height: number }>,
+  innerTop: number,
+  lineHeight: number,
+): number[] {
+  const tops: number[] = [];
+  for (let i = 0; i < rects.length; i++) {
+    const rect = rects[i];
+    if (!(rect.height > 0)) continue;
+    tops.push(rect.top - innerTop);
+  }
+  tops.sort((a, b) => a - b);
+  const threshold = Math.max(1, lineHeight / 2);
+  const grouped: number[] = [];
+  for (const top of tops) {
+    if (grouped.length === 0 || top - grouped[grouped.length - 1] >= threshold) {
+      grouped.push(top);
+    }
+  }
+  return grouped;
+}
+
+export function closestRowIndex(y: number, rowTops: number[]): number {
+  if (rowTops.length <= 1) return 0;
+  let best = 0;
+  let bestDist = Math.abs(rowTops[0] - y);
+  for (let i = 1; i < rowTops.length; i++) {
+    const dist = Math.abs(rowTops[i] - y);
+    if (dist < bestDist) {
+      best = i;
+      bestDist = dist;
+    }
+  }
+  return best;
+}

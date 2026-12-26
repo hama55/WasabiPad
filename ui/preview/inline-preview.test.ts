@@ -1712,3 +1712,38 @@ it("Scenario: canExpand付き全画面状態とさらに拡大通知を送受信
   expect(onExpandPreview).toHaveBeenCalledOnce();
   host.remove();
 });
+
+// Feature: 機密アーカイブ自動クローズとインラインプレビュー連携
+// Scenario: iframe からの操作通知を親へ転送し、clearIfArchiveIn は該当アーカイブのみクリアして通常文書は維持する
+// Given: インラインプレビューが通常文書（archive_path=null）を表示中
+// When: USER_ACTIVITY_MESSAGE を受信し、さらに別アーカイブパスで clearIfArchiveIn を呼ぶ
+// Then: onUserActivity が呼ばれ、通常文書のプレビューには CLEAR_MESSAGE を送らない
+it("Scenario: USER_ACTIVITY_MESSAGE を転送し、clearIfArchiveIn で通常文書プレビューを誤消去しない", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const onUserActivity = vi.fn();
+  const preview = new InlinePreview(host, { onUserActivity });
+  const frame = host.querySelector("iframe")!;
+  const postMessage = vi.spyOn(frame.contentWindow!, "postMessage");
+  await preview.open("markdown", "# normal", null);
+  window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data: { type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE },
+  }));
+
+  window.dispatchEvent(new MessageEvent("message", {
+    source: frame.contentWindow,
+    origin: window.location.origin,
+    data: { type: INLINE_PREVIEW_MESSAGES.USER_ACTIVITY_MESSAGE },
+  }));
+  expect(onUserActivity).toHaveBeenCalledOnce();
+
+  postMessage.mockClear();
+  await preview.clearIfArchiveIn(["C:\\vault\\secret.7z"]);
+  expect(postMessage).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: INLINE_PREVIEW_MESSAGES.CLEAR_MESSAGE }),
+    window.location.origin,
+  );
+  host.remove();
+});

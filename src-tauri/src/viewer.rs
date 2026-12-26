@@ -98,6 +98,38 @@ impl ViewerStore {
         lock_recover(&self.0).remove(owner_label);
     }
 
+    pub(crate) fn take_labels_for_archives(&self, archives: &[std::path::PathBuf]) -> Vec<String> {
+        let mut guard = lock_recover(&self.0);
+        let matched: Vec<String> = guard
+            .iter()
+            .filter_map(|(label, payload)| {
+                payload.archive_path.as_ref().and_then(|arc| {
+                    let arc_path = std::path::Path::new(arc);
+                    archives
+                        .iter()
+                        .any(|target| wasabipad_core::equivalent_existing_path(arc_path, target))
+                        .then(|| label.clone())
+                })
+            })
+            .collect();
+        for label in &matched {
+            guard.remove(label);
+        }
+        matched
+    }
+
+    pub(crate) fn close_viewers_for_archives(
+        app: &AppHandle,
+        state: &ViewerStore,
+        archives: &[std::path::PathBuf],
+    ) {
+        for label in state.take_labels_for_archives(archives) {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.close();
+            }
+        }
+    }
+
     pub(crate) fn source_paths(
         &self,
         label: &str,
@@ -559,5 +591,42 @@ mod tests {
         cleanup_viewer_stores(&viewer_store, &registry, &operations, "viewer-1");
 
         assert!(viewer_store.0.lock().unwrap().is_empty());
+    }
+
+    // Feature: 機密アーカイブ自動クローズ時のビューアウィンドウ解放
+    // Scenario: take_labels_for_archives で一致アーカイブのビューアラベルのみ抽出し、通常ビューアは保持する
+    // Given: 機密アーカイブ由来 viewer-1 と通常ファイル由来 viewer-2 が登録されている
+    // When: 機密アーカイブパスで take_labels_for_archives を呼ぶ
+    // Then: viewer-1 のみ返却・除去され、viewer-2 は残る（close_viewers_for_archives は返却ラベルのウィンドウを閉じる）
+    #[test]
+    fn take_labels_for_archives_extracts_only_matching_viewer_labels() {
+        use super::ViewerStore;
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+        use std::sync::Mutex;
+
+        let secret = PathBuf::from(r"C:\vault\secret.7z");
+        let make_payload = |archive_path: Option<String>| ViewerPayload {
+            format: ViewerFormat::Markdown,
+            text: String::new(),
+            selection: None,
+            source_path: None,
+            effective_extension: None,
+            archive_path,
+            archive_entry: None,
+            external_output_path: None,
+            window_title: None,
+            command_output: None,
+        };
+        let store = ViewerStore(Mutex::new(HashMap::from([
+            ("viewer-1".to_string(), make_payload(Some(secret.to_string_lossy().into_owned()))),
+            ("viewer-2".to_string(), make_payload(None)),
+        ])));
+
+        let labels = store.take_labels_for_archives(&[secret]);
+        assert_eq!(labels, vec!["viewer-1".to_string()]);
+        let remaining = store.0.lock().unwrap();
+        assert!(!remaining.contains_key("viewer-1"));
+        assert!(remaining.contains_key("viewer-2"));
     }
 }

@@ -884,6 +884,46 @@ export class Sidebar {
     return true;
   }
 
+  // 指定されたアーカイブ相対パスを折りたたみ、展開済みの子行と読込済みフラグを破棄する。
+  // 再展開時にバックエンドへ一覧再取得（パスワード再入力）を走らせるために使う。
+  collapseAndUnloadArchives(archiveRelPaths: readonly string[]): boolean {
+    if (archiveRelPaths.length === 0) return false;
+    const targetSet = new Set(archiveRelPaths.map(comparableDocumentPath));
+    let changed = false;
+    for (let i = 0; i < this.rows.length; i += 1) {
+      const row = this.rows[i];
+      if (row.kind !== "archive" || !targetSet.has(comparableDocumentPath(row.relPath))) continue;
+      const hadExpandedOrLoaded = row.expanded || row.childrenLoaded;
+      this.expansionRevision.set(row, (this.expansionRevision.get(row) ?? 0) + 1);
+      row.expanded = false;
+      row.childrenLoaded = false;
+      let end = i + 1;
+      while (end < this.rows.length && this.rows[end].depth > row.depth) end += 1;
+      if (end > i + 1) {
+        this.rows.splice(i + 1, end - (i + 1));
+        changed = true;
+      } else if (hadExpandedOrLoaded) {
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    const isInsideTarget = (path: string) => {
+      const parsed = splitArchiveEntryPath(path);
+      return parsed !== null && targetSet.has(comparableDocumentPath(parsed.archiveRelPath));
+    };
+    if (this.sel && isInsideTarget(this.sel)) this.sel = "";
+    for (const path of [...this.selected]) {
+      if (isInsideTarget(path)) this.selected.delete(path);
+    }
+    if (this.selectionAnchor && isInsideTarget(this.selectionAnchor)) {
+      this.selectionAnchor = null;
+    }
+    this.selectionRequest++;
+    this.treeStructureGeneration++;
+    this.render();
+    return true;
+  }
+
   private collapseAll() {
     if (this.panel.showing) {
       this.panel.collapseAllGroups();

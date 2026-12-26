@@ -310,6 +310,7 @@ export function checkIpcContract() {
     [settingsRs, "AuthorizedExternalPreviewAdapter", "AuthorizedExternalPreviewAdapter", true],
     [settingsRs, "AuthorizedRegisteredCommand", "AuthorizedRegisteredCommand", true],
     [documentTypes, "DocInfo", "DocInfo"],
+    [documentTypes, "ClosedConfidentialArchives", "ClosedConfidentialArchives", true],
     [documentTypes, "DocumentSaveProgress", "DocumentSaveProgress"],
     [documentTypes, "PosC", "Pos"],
     [documentTypes, "EditResult", "EditResult"],

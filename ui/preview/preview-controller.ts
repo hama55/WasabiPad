@@ -786,6 +786,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     onMarkdownSave: (saveAs) =>
       host.runBackground("保存できませんでした", () => host.saveCurrentDocument(saveAs)),
     onFocusChange: (focused) => host.getEditor().setPreviewFocused(focused),
+    onUserActivity: () => host.onUserActivity?.(),
     onFontFamilyChange: (family) => host.getEditor().setFont(family, getSetting("fontSize"), "family"),
     onSelectionChange: (selection) =>
       host.runBackground("エディタの位置を同期できませんでした", () =>

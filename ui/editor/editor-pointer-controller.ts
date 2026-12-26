@@ -194,7 +194,7 @@ export class EditorPointerController {
         this.host.sel.secondary = unique.filter((item) => cmp(item, primary) !== 0);
       }
       this.host.sel.multiCaretX = null;
-      this.host.sel.goalX = null;
+      this.host.sel.clearGoal();
       this.host.render();
       this.host.syncCaretVisibility();
       this.host.notifyCursor();

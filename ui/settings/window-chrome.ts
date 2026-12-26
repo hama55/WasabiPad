@@ -42,9 +42,9 @@ export class WindowChrome {
     runWindowOperation(this.ports.onError, "タイトルを更新できませんでした", () => this.win.setTitle(title));
   }
 
-  notify(text: string) {
+  notify(text: string, durationMs = 2000) {
     this.notice.textContent = text;
     window.clearTimeout(this.noticeTimer);
-    this.noticeTimer = window.setTimeout(() => { this.notice.textContent = ""; }, 2000);
+    this.noticeTimer = window.setTimeout(() => { this.notice.textContent = ""; }, durationMs);
   }
 }

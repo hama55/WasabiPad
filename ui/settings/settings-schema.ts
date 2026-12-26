@@ -51,6 +51,16 @@ export const MIN_MARKDOWN_LINE_HEIGHT = 1.4;
 export const MAX_MARKDOWN_LINE_HEIGHT = 2;
 export const DEFAULT_SQLITE_PREVIEW_ROWS = 100;
 export const MAX_PASTED_IMAGE_WIDTH = 10000;
+export const CONFIDENTIAL_ARCHIVE_AUTO_CLOSE_OPTIONS = [0, 5, 15, 30, 60, 120] as const;
+export type ConfidentialArchiveAutoCloseMinutes = (typeof CONFIDENTIAL_ARCHIVE_AUTO_CLOSE_OPTIONS)[number];
+export const DEFAULT_CONFIDENTIAL_ARCHIVE_AUTO_CLOSE_MINUTES: ConfidentialArchiveAutoCloseMinutes = 60;
+
+export function isValidConfidentialArchiveAutoCloseMinutes(
+  value: unknown,
+): value is ConfidentialArchiveAutoCloseMinutes {
+  return typeof value === "number"
+    && (CONFIDENTIAL_ARCHIVE_AUTO_CLOSE_OPTIONS as readonly number[]).includes(value);
+}
 
 export function isValidPastedImageWidth(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_PASTED_IMAGE_WIDTH;
@@ -95,6 +105,7 @@ export interface Settings {
   externalPreviewTemporaryDirectory: string | null;
   externalPreviewTemporaryDirectories: string[];
   defaultSaveDirectory: string | null;
+  confidentialArchiveAutoCloseMinutes: ConfidentialArchiveAutoCloseMinutes;
   registeredStrings: string[];
   registeredCommands: RegisteredCommand[];
   externalPreviewAdapters: ExternalPreviewAdapter[];
@@ -146,6 +157,7 @@ export const DEFAULT_USER_SETTINGS: Pick<Settings, UserSettingKey> = {
   externalPreviewTemporaryDirectory: null,
   externalPreviewTemporaryDirectories: [],
   defaultSaveDirectory: null,
+  confidentialArchiveAutoCloseMinutes: DEFAULT_CONFIDENTIAL_ARCHIVE_AUTO_CLOSE_MINUTES,
   registeredStrings: [],
   registeredCommands: [],
   externalPreviewAdapters: [],
@@ -261,6 +273,11 @@ export function parseSettingsResult(text: string): SettingsParseResult {
     externalPreviewTemporaryDirectory,
     externalPreviewTemporaryDirectories,
     defaultSaveDirectory: typeof value.defaultSaveDirectory === "string" ? value.defaultSaveDirectory : null,
+    confidentialArchiveAutoCloseMinutes: isValidConfidentialArchiveAutoCloseMinutes(
+      value.confidentialArchiveAutoCloseMinutes,
+    )
+      ? value.confidentialArchiveAutoCloseMinutes
+      : DEFAULTS.confidentialArchiveAutoCloseMinutes,
     registeredStrings: Array.isArray(value.registeredStrings)
       ? value.registeredStrings.filter((item): item is string => typeof item === "string" && item.length > 0)
       : [],

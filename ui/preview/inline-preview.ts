@@ -17,6 +17,7 @@ import {
 } from "../shared/inline-preview-protocol";
 import type { ViewerSelectionWithCaret } from "../viewer/viewer-selection";
 import { DEFAULT_CSV_DELIMITER } from "../shared/viewer-delimiter";
+import { comparablePath } from "../shared/path";
 
 const {
   READY_MESSAGE,
@@ -76,6 +77,7 @@ export interface InlinePreviewPorts {
   onExternalOutputReleased?: (path: string) => void | Promise<void>;
   onExternalPreference?: (key: string, value: boolean | undefined, isCurrent: () => boolean) => Promise<boolean | null>;
   onFocusChange?: (focused: boolean) => void;
+  onUserActivity?: () => void;
   onError?: (error: unknown) => void | Promise<void>;
 }
 
@@ -340,6 +342,9 @@ export class InlinePreview {
           return;
         case INLINE_PREVIEW_MESSAGES.BLUR_MESSAGE:
           this.setPreviewFocused(false);
+          return;
+        case INLINE_PREVIEW_MESSAGES.USER_ACTIVITY_MESSAGE:
+          this.notifyPort(() => this.ports.onUserActivity?.());
           return;
       }
     });
@@ -675,6 +680,33 @@ export class InlinePreview {
     });
     this.clearing = clearing;
     return clearing;
+  }
+
+  async clearConfidentialPreview(): Promise<void> {
+    this.sourcePath = null;
+    this.archivePath = null;
+    this.archiveEntry = null;
+    this.effectiveExtension = null;
+    if (this.label || this.pendingExternalOpen) {
+      await this.clear();
+      return;
+    }
+    if (this.ready) {
+      await this.clearViewerAndWait();
+    }
+  }
+
+  async clearIfArchiveIn(archivePaths: readonly string[]): Promise<void> {
+    if (archivePaths.length === 0) return;
+    const targetSet = new Set(archivePaths.map(comparablePath));
+    const currentArchive = this.archivePath ?? this.payload?.archive_path ?? null;
+    if (currentArchive && targetSet.has(comparablePath(currentArchive))) {
+      await this.clearConfidentialPreview();
+      return;
+    }
+    if (!this.label && !this.pendingExternalOpen && this.ready) {
+      await this.clearViewerAndWait();
+    }
   }
 
   cancelPendingExternalOpen(restoreCurrent = true): Promise<void> {

@@ -1,6 +1,6 @@
 import type { PrivacyMaskOptions } from "../shared/privacy-mode-config";
 import { resolvePreviewPlacement, type PreviewPlacement } from "../shared/preview-layout";
-import { getSetting, subscribeSetting } from "./settings";
+import { getSetting, subscribeSetting, type ConfidentialArchiveAutoCloseMinutes } from "./settings";
 import type { EnabledStandardPreviews } from "../shared/viewer-formats";
 
 export interface SettingsUiSyncPorts {
@@ -16,6 +16,7 @@ export interface SettingsUiSyncPorts {
   setMarkdownMathEnabled?: (enabled: boolean) => void;
   setEnabledStandardPreviews?: (enabled: EnabledStandardPreviews) => void;
   setPreviewCacheDirectory: (directory: string | null) => void;
+  setConfidentialArchiveAutoCloseMinutes?: (minutes: ConfidentialArchiveAutoCloseMinutes) => void;
   syncSidebar?: () => void;
   setPreviewLayout: (layout: {
     placement: PreviewPlacement;
@@ -62,6 +63,7 @@ export function applyUserSettingsToUi(ports: SettingsUiSyncPorts): void {
   ports.setMarkdownMathEnabled?.(getSetting("markdownMathEnabled"));
   ports.setEnabledStandardPreviews?.(getSetting("enabledStandardPreviews"));
   ports.setPreviewCacheDirectory(getSetting("previewCacheDirectory"));
+  ports.setConfidentialArchiveAutoCloseMinutes?.(getSetting("confidentialArchiveAutoCloseMinutes"));
   ports.syncSidebar?.();
   syncPreviewLayout(ports);
 }
@@ -90,6 +92,8 @@ export function bindUserSettingsToUi(ports: SettingsUiSyncPorts): () => void {
     subscribeSetting("markdownMathEnabled", (enabled) => ports.setMarkdownMathEnabled?.(enabled)),
     subscribeSetting("enabledStandardPreviews", (enabled) => ports.setEnabledStandardPreviews?.(enabled)),
     subscribeSetting("previewCacheDirectory", (directory) => ports.setPreviewCacheDirectory(directory)),
+    subscribeSetting("confidentialArchiveAutoCloseMinutes", (minutes) =>
+      ports.setConfidentialArchiveAutoCloseMinutes?.(minutes)),
     subscribeSetting("sidebarWidth", (width) => ports.setSidebarWidth(width)),
     subscribeSetting("treeShowModified", () => ports.syncSidebar?.()),
     subscribeSetting("treeShowSize", () => ports.syncSidebar?.()),

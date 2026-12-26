@@ -3398,4 +3398,373 @@ describe("Feature: TabManager", () => {
     expect(failManager.state.tabs[0].kind).toBe("blank");
     expect(failManager.state.tabs[0].favoriteLabel).toBeUndefined();
   });
+
+  // Feature: 手動タブ名の設定・解除・復元
+  // Scenario: 全種別のタブで手動タブ名を設定・トリム・空文字解除し、再起動でも復元する
+  // Given: 通常タブ・無題タブ・お気に入りタブの3タブを持つ TabManager
+  // When: renameTab で手動タブ名を設定し、空文字/空白で解除し、別 TabManager で init 復元する
+  // Then: customLabel が favoriteLabel/label より優先表示・保存・復元され、空文字で元の表示名へ戻る
+  it("Scenario: 通常・無題・お気に入りタブで手動タブ名を設定・解除・再起動復元する", async () => {
+    const { doc, host } = fixture();
+    const changes: StoredTabs[] = [];
+    const manager = new TabManager(host, doc, { onChange: (s) => changes.push(s) }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "file", path: "C:\\work\\a.txt", kind: "file", label: "a.txt" },
+        { id: "blank", path: null, kind: "blank", label: "無題" },
+        { id: "fav", path: "C:\\work\\b.txt", kind: "file", label: "b.txt", favoriteLabel: "お気に入りB" },
+      ],
+      activeId: "file",
+    }, null);
+
+    manager.renameTab("file", "  作業メモ  ");
+    manager.renameTab("blank", "下書き1");
+    manager.renameTab("fav", "一時上書き");
+
+    expect(manager.state.tabs.map((t) => t.customLabel)).toEqual(["作業メモ", "下書き1", "一時上書き"]);
+    expect([...host.querySelectorAll<HTMLElement>(".doc-tab-label")].map((el) => el.textContent))
+      .toEqual(["作業メモ", "下書き1", "一時上書き"]);
+
+    // 再起動復元でも customLabel が保持される
+    const restoredFx = fixture();
+    const restored = new TabManager(restoredFx.host, restoredFx.doc, { onChange: () => {} }, registeredCommandPorts);
+    await restored.init(changes.at(-1)!, null);
+    expect(restored.state.tabs.map((t) => t.customLabel)).toEqual(["作業メモ", "下書き1", "一時上書き"]);
+    expect([...restoredFx.host.querySelectorAll<HTMLElement>(".doc-tab-label")].map((el) => el.textContent))
+      .toEqual(["作業メモ", "下書き1", "一時上書き"]);
+
+    // 空文字・空白のみで解除すると元の表示名（favoriteLabel / label）に戻る
+    manager.renameTab("fav", "   ");
+    manager.renameTab("blank", "");
+    expect(manager.state.tabs.map((t) => t.customLabel)).toEqual(["作業メモ", undefined, undefined]);
+    expect([...host.querySelectorAll<HTMLElement>(".doc-tab-label")].map((el) => el.textContent))
+      .toEqual(["作業メモ", "無題", "お気に入りB"]);
+  });
+
+  // Feature: 手動タブ名の維持と解除条件
+  // Scenario: 無題タブの初回保存・ファイルリネーム・フォルダ内移動では維持し、別パス移動と失敗空白化で解除する
+  // Given: 手動タブ名を持つ無題タブ・ファイルタブ・フォルダタブ
+  // When: 初回保存(syncActive)、ファイルリネーム(rebasePaths)、フォルダ内移動(navigateEntry)、別パス移動(syncActive/navigatePath/goBack)、読込失敗を実行する
+  // Then: 初回保存・リネーム・フォルダ内移動では維持され、別パス移動・履歴移動・読込失敗では解除される
+  it("Scenario: 無題初回保存・リネーム・フォルダ内移動で維持し、別パス移動・履歴移動・失敗空白化で解除する", async () => {
+    const { doc, host } = fixture();
+    const manager = new TabManager(host, doc, { onChange: () => {} }, registeredCommandPorts);
+
+    // 無題タブの初回保存では維持
+    await manager.init({
+      tabs: [{ id: "blank", path: null, kind: "blank", label: "無題", customLabel: "議事録" }],
+      activeId: "blank",
+    }, null);
+    doc.current.savePath = "C:\\work\\minutes.txt";
+    doc.current.displayPath = "C:\\work\\minutes.txt";
+    manager.syncActive(doc.current);
+    expect(manager.state.tabs[0].path).toBe("C:\\work\\minutes.txt");
+    expect(manager.state.tabs[0].customLabel).toBe("議事録");
+
+    // 既存パスからの別パス保存（別名保存）では解除
+    doc.current.savePath = "C:\\work\\other.txt";
+    doc.current.displayPath = "C:\\work\\other.txt";
+    manager.syncActive(doc.current);
+    expect(manager.state.tabs[0].customLabel).toBeUndefined();
+
+    // ファイルリネーム（rebasePaths）では維持
+    manager.renameTab("blank", "重要ファイル");
+    manager.rebasePaths({
+      oldAbsolute: "C:\\work\\other.txt",
+      newAbsolute: "C:\\work\\renamed.txt",
+      oldRelPath: "",
+      newRelPath: "",
+    });
+    expect(manager.state.tabs[0].path).toBe("C:\\work\\renamed.txt");
+    expect(manager.state.tabs[0].customLabel).toBe("重要ファイル");
+
+    // 別パスへのナビゲーションで解除
+    await manager.navigatePath("C:\\work\\next.txt");
+    expect(manager.state.tabs[0].customLabel).toBeUndefined();
+
+    // 履歴移動（goBack）で別パスへ戻ると解除
+    manager.renameTab("blank", "次ファイル");
+    await manager.goBack();
+    expect(manager.state.tabs[0].customLabel).toBeUndefined();
+
+    // フォルダタブ内の選択変更とリネームでは維持
+    const folderFx = folderTabViewFixture();
+    await folderFx.manager.init({
+      tabs: [{ id: "dir", path: "C:\\work\\docs", kind: "folder", label: "docs", customLabel: "案件資料" }],
+      activeId: "dir",
+    }, null);
+    await folderFx.manager.navigateEntry("sub/note.md");
+    expect(folderFx.manager.state.tabs[0].customLabel).toBe("案件資料");
+    folderFx.manager.rebasePaths({
+      oldAbsolute: "C:\\work\\docs",
+      newAbsolute: "C:\\work\\docs2",
+      oldRelPath: "",
+      newRelPath: "",
+    });
+    expect(folderFx.manager.state.tabs[0].customLabel).toBe("案件資料");
+
+    // loadActive 失敗→空白フォールバックで解除
+    const failFx = fixture();
+    vi.mocked(failFx.doc.openPath).mockResolvedValueOnce(false);
+    const failManager = new TabManager(failFx.host, failFx.doc, { onChange: () => {} }, registeredCommandPorts);
+    await failManager.init({
+      tabs: [{ id: "f", path: "C:\\work\\missing.txt", kind: "file", label: "missing.txt", customLabel: "消えた" }],
+      activeId: "f",
+    }, null);
+    expect(failManager.state.tabs[0].kind).toBe("blank");
+    expect(failManager.state.tabs[0].customLabel).toBeUndefined();
+  });
+
+  // Feature: タブ右クリックメニューからの手動タブ名入力
+  // Scenario: promptTabRename の入力確定で更新し、キャンセル(null)では変更しない
+  // Given: promptTabRename を接続した TabManager とドロップダウンホスト
+  // When: 右クリックメニューから「タブ名を変更...」を2回実行（1回目: nullキャンセル、2回目: "調査メモ"確定）
+  // Then: キャンセル時は onChange が呼ばれず、確定時のみ customLabel が更新・保存される
+  it("Scenario: 右クリックメニューのpromptTabRenameでキャンセル時は不変、確定時に更新する", async () => {
+    const { doc, host } = fixture();
+    const dropdown = document.createElement("div");
+    dropdown.id = "dropdown";
+    document.body.replaceChildren(dropdown, host);
+    const onChange = vi.fn();
+    const promptTabRename = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("調査メモ");
+    const manager = new TabManager(host, doc, { onChange, promptTabRename }, registeredCommandPorts);
+    await manager.init({
+      tabs: [{ id: "a", path: "C:\\work\\a.txt", kind: "file", label: "a.txt" }],
+      activeId: "a",
+    }, null);
+    onChange.mockClear();
+
+    host.querySelector<HTMLElement>("[data-tab-id='a']")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "タブ名を変更...")!.click();
+    await vi.waitFor(() => expect(promptTabRename).toHaveBeenCalledTimes(1));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(manager.state.tabs[0].customLabel).toBeUndefined();
+
+    host.querySelector<HTMLElement>("[data-tab-id='a']")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    [...dropdown.querySelectorAll<HTMLElement>(".dd-item")]
+      .find((item) => item.textContent === "タブ名を変更...")!.click();
+    await vi.waitFor(() => expect(manager.state.tabs[0].customLabel).toBe("調査メモ"));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(host.querySelector<HTMLElement>(".doc-tab-label")?.textContent).toBe("調査メモ");
+  });
+});
+
+describe("Feature: 機密アーカイブ自動クローズ", () => {
+  // Given: 機密7z単体タブと通常ファイルタブの2つがあり、機密7zタブがアクティブ
+  // When: 通常ファイルタブへ切り替える
+  // Then: loadActive より前にパスワード破棄IPCが呼ばれ、機密7zタブは閉じて closedTabs に残る
+  it("Scenario: 機密7z単体タブから別タブへ移動すると元タブを閉じパスワードを破棄する", async () => {
+    const { doc, host } = fixture();
+    const order: string[] = [];
+    const baseOpen = doc.openPath;
+    doc.openPath = vi.fn(async (path: string) => {
+      order.push(`open:${path}`);
+      return baseOpen(path);
+    });
+    const confidentialArchive = {
+      listPaths: vi.fn(async () => ["C:\\vault\\secret.7z"]),
+      close: vi.fn(async (paths: string[] | null) => {
+        order.push("close-confidential");
+        return {
+          archivePaths: paths ?? ["C:\\vault\\secret.7z"],
+          workspaceRelPaths: [],
+          clearedActiveDoc: true,
+        };
+      }),
+    };
+    const manager = new TabManager(host, doc, { onChange: () => {}, confidentialArchive }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "sec", path: "C:\\vault\\secret.7z", kind: "file", label: "secret.7z" },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+      ],
+      activeId: "sec",
+    }, null);
+    order.length = 0;
+
+    await manager.activate("b");
+
+    expect(order).toEqual(["close-confidential", "open:C:\\work\\b.txt"]);
+    expect(manager.state.tabs.map((tab) => tab.id)).toEqual(["b"]);
+    expect(manager.state.activeId).toBe("b");
+
+    // 閉じたタブ履歴から再開できる
+    confidentialArchive.listPaths.mockResolvedValue([]);
+    await expect(manager.reopenLastClosed()).resolves.toBe(true);
+    expect(manager.state.tabs.map((tab) => tab.path)).toContain("C:\\vault\\secret.7z");
+  });
+
+  // Given: 機密7z単体タブがアクティブで未保存編集があり、保存確認でキャンセルを選ぶ
+  // When: 別タブへ移動しようとする
+  // Then: 「保存する / 破棄して閉じる」ラベルで確認され、キャンセルなら移動も破棄も行われない
+  it("Scenario: 機密アーカイブの未保存編集でキャンセルするとタブ移動もパスワード破棄も中止する", async () => {
+    const { doc, host } = fixture();
+    const confirmDiscard = vi.mocked(doc.confirmDiscard);
+    confirmDiscard.mockImplementationOnce(async () => false);
+    const confidentialArchive = {
+      listPaths: vi.fn(async () => ["C:\\vault\\secret.7z"]),
+      close: vi.fn(async () => ({ archivePaths: [], workspaceRelPaths: [], clearedActiveDoc: false })),
+    };
+    const manager = new TabManager(host, doc, { onChange: () => {}, confidentialArchive }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "sec", path: "C:\\vault\\secret.7z", kind: "file", label: "secret.7z" },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+      ],
+      activeId: "sec",
+    }, null);
+
+    await expect(manager.activate("b")).resolves.toBe(false);
+
+    expect(confirmDiscard).toHaveBeenCalledWith(expect.any(Function), {
+      saveLabel: "保存する",
+      discardLabel: "破棄して閉じる",
+    });
+    expect(confidentialArchive.close).not.toHaveBeenCalled();
+    expect(manager.state.activeId).toBe("sec");
+    expect(manager.state.tabs).toHaveLength(2);
+  });
+
+  // Given: フォルダタブ内で機密7z内のエントリを選択し、別タブも開いている
+  // When: 別タブへ切り替える
+  // Then: フォルダタブ自体は残り、選択中文書と該当7zの展開状態がクリアされる
+  it("Scenario: フォルダタブ内の機密7zから別タブへ移動するとタブを残し選択と展開をクリアする", async () => {
+    const { doc, host } = fixture();
+    vi.mocked(doc.openPath).mockImplementation(async (path: string) => {
+      const isFolder = path === "C:\\work";
+      doc.current.folderRoot = isFolder ? path : null;
+      doc.current.savePath = isFolder ? null : path;
+      doc.current.displayPath = path;
+      return true;
+    });
+    const workspace = {
+      capture: vi.fn(() => ({ kind: "folder" as const, expandedRelPaths: ["secret.7z", "docs"], search: null })),
+      reset: vi.fn(),
+      restore: vi.fn(),
+    };
+    const confidentialArchive = {
+      listPaths: vi.fn(async () => ["C:\\work\\secret.7z"]),
+      close: vi.fn(async () => ({
+        archivePaths: ["C:\\work\\secret.7z"],
+        workspaceRelPaths: ["secret.7z"],
+        clearedActiveDoc: true,
+      })),
+    };
+    const manager = new TabManager(host, doc, { onChange: () => {}, workspace, confidentialArchive }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "dir", path: "C:\\work", kind: "folder", label: "work", selectedRelPath: "secret.7z::note.txt" },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+      ],
+      activeId: "dir",
+    }, null);
+
+    await manager.activate("b");
+
+    const dirTab = manager.state.tabs.find((tab) => tab.id === "dir")!;
+    expect(dirTab).toBeDefined();
+    expect(dirTab.selectedRelPath).toBeUndefined();
+    expect(confidentialArchive.close).toHaveBeenCalledWith(["C:\\work\\secret.7z"]);
+  });
+
+  // Given: パスワードなしの7z単体タブ（listPathsが空）と通常タブがある
+  // When: 別タブへ切り替える
+  // Then: パスワードなし7zタブは閉じられずそのまま残る
+  it("Scenario: パスワードなし7zタブはタブ移動で閉じられない", async () => {
+    const { doc, host } = fixture();
+    const confidentialArchive = {
+      listPaths: vi.fn(async () => []),
+      close: vi.fn(async () => ({ archivePaths: [], workspaceRelPaths: [], clearedActiveDoc: false })),
+    };
+    const manager = new TabManager(host, doc, { onChange: () => {}, confidentialArchive }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "plain", path: "C:\\work\\plain.7z", kind: "file", label: "plain.7z" },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+      ],
+      activeId: "plain",
+    }, null);
+
+    await manager.activate("b");
+
+    expect(manager.state.tabs.map((tab) => tab.id)).toEqual(["plain", "b"]);
+    expect(confidentialArchive.close).not.toHaveBeenCalled();
+  });
+
+  // Given: フォルダタブ内で機密7zを開いている状態で無操作タイムアウトが発生する
+  // When: applyConfidentialArchiveTimeout を呼ぶ
+  // Then: 保存確認を出さずに選択中文書をクリアし、該当7zの折りたたみを指示する
+  it("Scenario: 無操作タイムアウト時は確認なしでフォルダタブの機密選択をクリアし7zを折りたたむ", async () => {
+    const { doc, host } = fixture();
+    vi.mocked(doc.openPath).mockImplementation(async (path: string) => {
+      doc.current.folderRoot = path;
+      doc.current.savePath = null;
+      doc.current.displayPath = path;
+      return true;
+    });
+    const confirmDiscard = vi.mocked(doc.confirmDiscard);
+    const clearActiveSelection = vi.fn();
+    const collapseArchives = vi.fn();
+    const manager = new TabManager(host, doc, { onChange: () => {} }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "dir", path: "C:\\work", kind: "folder", label: "work", selectedRelPath: "secret.7z::note.txt" },
+      ],
+      activeId: "dir",
+    }, null);
+    confirmDiscard.mockClear();
+
+    await manager.applyConfidentialArchiveTimeout(
+      {
+        archivePaths: ["C:\\work\\secret.7z"],
+        workspaceRelPaths: ["secret.7z"],
+        clearedActiveDoc: true,
+      },
+      { clearActiveSelection, collapseArchives },
+    );
+
+    expect(confirmDiscard).not.toHaveBeenCalled();
+    expect(collapseArchives).toHaveBeenCalledWith(["secret.7z"]);
+    expect(clearActiveSelection).toHaveBeenCalledTimes(1);
+    expect(manager.state.tabs[0].selectedRelPath).toBeUndefined();
+  });
+
+  // Given: 通常タブbを閉じて履歴にあり、現在アクティブな機密7zタブから Ctrl+Shift+T（reopenLastClosed）を実行する
+  // When: reopenLastClosed() でタブbを復元する
+  // Then: タブbが復元されて履歴から除かれ、閉じた機密7zタブは履歴末尾に正しく残る
+  it("Scenario: 機密7zタブから閉じたタブを復元しても閉じた機密7zタブが履歴から消えない", async () => {
+    const { doc, host } = fixture();
+    const confidentialArchive = {
+      listPaths: vi.fn(async () => ["C:\\vault\\secret.7z"]),
+      close: vi.fn(async () => ({
+        archivePaths: ["C:\\vault\\secret.7z"],
+        workspaceRelPaths: [],
+        clearedActiveDoc: true,
+      })),
+    };
+    const manager = new TabManager(host, doc, { onChange: () => {}, confidentialArchive }, registeredCommandPorts);
+    await manager.init({
+      tabs: [
+        { id: "sec", path: "C:\\vault\\secret.7z", kind: "file", label: "secret.7z" },
+        { id: "b", path: "C:\\work\\b.txt", kind: "file", label: "b.txt" },
+      ],
+      activeId: "sec",
+    }, null);
+
+    // 非アクティブの b.txt を閉じて closedTabs に積む
+    await manager.close("b");
+    expect(manager.state.tabs.map((tab) => tab.id)).toEqual(["sec"]);
+
+    // 機密7zタブから b.txt を復元 → sec は閉じて履歴末尾に残り、b.txt は復元される
+    await expect(manager.reopenLastClosed()).resolves.toBe(true);
+    expect(manager.state.tabs.map((tab) => tab.path)).toEqual(["C:\\work\\b.txt"]);
+
+    // もう一度 reopenLastClosed() すると、閉じた secret.7z が履歴から復元される
+    confidentialArchive.listPaths.mockResolvedValue([]);
+    await expect(manager.reopenLastClosed()).resolves.toBe(true);
+    expect(manager.state.tabs.map((tab) => tab.path)).toContain("C:\\vault\\secret.7z");
+  });
 });

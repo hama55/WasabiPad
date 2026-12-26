@@ -58,6 +58,7 @@ export const INLINE_PREVIEW_MESSAGES = {
   FIND_MESSAGE: "wasabipad-viewer-find",
   FOCUS_MESSAGE: "wasabipad-viewer-focus",
   BLUR_MESSAGE: "wasabipad-viewer-blur",
+  USER_ACTIVITY_MESSAGE: "wasabipad-viewer-user-activity",
 } as const;
 
 export type InlinePreviewMessageType =
@@ -210,6 +211,7 @@ export type ViewerToHostMessage =
   | { type: typeof INLINE_PREVIEW_MESSAGES.MARKDOWN_LINK_MESSAGE; href: string; newTab: boolean }
   | { type: typeof INLINE_PREVIEW_MESSAGES.FOCUS_MESSAGE }
   | { type: typeof INLINE_PREVIEW_MESSAGES.BLUR_MESSAGE }
+  | { type: typeof INLINE_PREVIEW_MESSAGES.USER_ACTIVITY_MESSAGE }
   | (ExternalPreferenceRequest & { render_id: string })
   | (ExternalSourceNavigationRequest & { render_id: string });
 
@@ -407,6 +409,7 @@ export function decodeViewerToHostMessage(data: unknown): ViewerToHostMessage | 
     case INLINE_PREVIEW_MESSAGES.SAVE_EXTERNAL_PREVIEW_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.FOCUS_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.BLUR_MESSAGE:
+    case INLINE_PREVIEW_MESSAGES.USER_ACTIVITY_MESSAGE:
       return { type: c.type };
     case INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE:
     case INLINE_PREVIEW_MESSAGES.DISPLAY_FAILED_MESSAGE:

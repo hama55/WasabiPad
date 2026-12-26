@@ -34,7 +34,9 @@ import {
   charLen,
   charToU16,
   clampImeAnchor,
+  closestRowIndex,
   comparePos as cmp,
+  groupVisualRowTops,
   unescapePattern,
   WrapHeightMap,
 } from "./editor-math";
@@ -723,7 +725,7 @@ export class VirtualEditor {
     };
     this.sel.secondary = [];
     this.sel.block = null;
-    this.sel.goalX = null;
+    this.sel.clearGoal();
     const topLine = Math.max(0, Math.min(this.maxTopLine(), state.topLine));
     if (this.wrap) this.setWrapAnchor(topLine, Math.max(0, state.wrapIntraLinePx));
     else this.setTopLine(topLine);
@@ -798,40 +800,41 @@ export class VirtualEditor {
   }
 
   async applyPreviewSelection(selection: ViewerSelectionWithCaret): Promise<void> {
-    const generation = this.documentGeneration;
-    const rawStart = this.liveViewers.positionInDocument(selection.start);
-    const rawEnd = this.liveViewers.positionInDocument(selection.end);
-    const rawCaret = selection.caret ? this.liveViewers.positionInDocument(selection.caret) : rawEnd;
-    const clampPos = async (pos: Pos): Promise<Pos | null> => {
-      const line = Math.max(0, Math.min(this.lineCount - 1, pos.line));
-      const text = await this.lineCache.line(line);
-      if (generation !== this.documentGeneration) return null;
-      return { line, col: Math.max(0, Math.min(charLen(text), pos.col)) };
-    };
-    const start = await clampPos(rawStart);
-    const end = await clampPos(rawEnd);
-    const caret = await clampPos(rawCaret);
-    if (!start || !end || !caret || generation !== this.documentGeneration) return;
-    const backwards = cmp(caret, start) === 0 && cmp(start, end) !== 0;
-    this.sel.anchor = backwards ? end : start;
-    this.sel.caret = backwards ? start : end;
-    this.sel.secondary = [];
-    this.sel.block = null;
-    this.sel.goalX = null;
-    this.sel.multiCaretX = null;
-    if (this.hasUsableViewport()) {
-      this.ensureVisible();
-      this.render();
-    } else {
-      this.pendingRevealCaret = true;
-    }
-    this.nextPreviewScrollMode = "none";
-    this.previewImmediateDepth++;
-    try {
-      this.notifyCursor();
-    } finally {
-      this.previewImmediateDepth--;
-    }
+    await this.runCursorMove(async (isCurrent) => {
+      const rawStart = this.liveViewers.positionInDocument(selection.start);
+      const rawEnd = this.liveViewers.positionInDocument(selection.end);
+      const rawCaret = selection.caret ? this.liveViewers.positionInDocument(selection.caret) : rawEnd;
+      const clampPos = async (pos: Pos): Promise<Pos | null> => {
+        const line = Math.max(0, Math.min(this.lineCount - 1, pos.line));
+        const text = await this.lineCache.line(line);
+        if (!isCurrent()) return null;
+        return { line, col: Math.max(0, Math.min(charLen(text), pos.col)) };
+      };
+      const start = await clampPos(rawStart);
+      const end = await clampPos(rawEnd);
+      const caret = await clampPos(rawCaret);
+      if (!start || !end || !caret || !isCurrent()) return;
+      const backwards = cmp(caret, start) === 0 && cmp(start, end) !== 0;
+      this.sel.anchor = backwards ? end : start;
+      this.sel.caret = backwards ? start : end;
+      this.sel.secondary = [];
+      this.sel.block = null;
+      this.sel.clearGoal();
+      this.sel.multiCaretX = null;
+      if (this.hasUsableViewport()) {
+        this.ensureVisible();
+        this.render();
+      } else {
+        this.pendingRevealCaret = true;
+      }
+      this.nextPreviewScrollMode = "none";
+      this.previewImmediateDepth++;
+      try {
+        this.notifyCursor();
+      } finally {
+        this.previewImmediateDepth--;
+      }
+    });
   }
 
   async executePreviewCommand(command: PreviewEditCommand): Promise<void> {
@@ -879,8 +882,10 @@ export class VirtualEditor {
         case "selectAll": {
           const range = this.liveViewers.previewRange();
           if (range) {
-            this.sel.anchor = { ...range.start };
-            this.moveTo({ ...range.end }, true, false, false, true, false);
+            await this.runCursorMove(async () => {
+              this.sel.anchor = { ...range.start };
+              this.moveTo({ ...range.end }, true, false, false, true, false);
+            });
           } else {
             await this.selectAll();
           }
@@ -916,7 +921,9 @@ export class VirtualEditor {
               await this.end(ext);
               return;
             case "docStart":
-              this.moveTo({ line: 0, col: 0 }, ext);
+              await this.runCursorMove(async () => {
+                this.moveTo({ line: 0, col: 0 }, ext);
+              });
               return;
             case "docEnd":
               await this.gotoEnd(ext);
@@ -1047,6 +1054,7 @@ export class VirtualEditor {
     const wasAtBottom = topLine >= this.maxTopLine();
     this.wrap = on;
     this.wrapIntraLinePx = 0;
+    this.sel.clearGoal();
     this.resetWrapHeights();
     this.scroll.classList.toggle("wrap", on);
     this.scroll.parentElement!.classList.toggle("hscroll-hidden", on);
@@ -1879,7 +1887,7 @@ export class VirtualEditor {
     }
     this.sel.caret = pos;
     if (!extend) this.sel.anchor = pos;
-    if (!keepGoal) this.sel.goalX = null;
+    if (!keepGoal) this.sel.clearGoal();
     if (reveal) this.ensureVisible();
     this.render();
     this.notifyCursor(updateReplacementSelection);
@@ -1894,40 +1902,48 @@ export class VirtualEditor {
     });
   }
 
+  private runCursorMove(operation: (isCurrent: () => boolean) => Promise<void>): Promise<void> {
+    return this.mutation.enqueue(async (isCurrent) => {
+      if (!isCurrent() || this.busy) return;
+      await operation(isCurrent);
+    }, undefined);
+  }
+
   private async addCaretVert(delta: -1 | 1) {
-    if (this.sel.hasSel()) return;
-    const generation = this.documentGeneration;
-    const revision = this.contentRevision;
-    const from = this.sel.caret;
-    const line = Math.max(0, Math.min(this.lineCount - 1, from.line + delta));
-    if (line === from.line) return;
-    await this.lineCache.line(from.line);
-    if (generation !== this.documentGeneration || revision !== this.contentRevision
-      || this.sel.hasSel() || cmp(this.sel.caret, from) !== 0) return;
-    const fromLine = this.lineElem(from.line);
-    if (this.sel.multiCaretX === null && fromLine) {
-      this.sel.multiCaretX = this.colToX(fromLine, this.displayLineText(from.line), from.col);
-    }
-    const x = this.sel.multiCaretX;
-    await this.lineCache.line(line);
-    if (generation !== this.documentGeneration || revision !== this.contentRevision
-      || this.sel.hasSel() || cmp(this.sel.caret, from) !== 0) return;
-    this.render();
-    const targetText = this.displayLineText(line);
-    const targetLine = this.lineElem(line);
-    const target = {
-      line,
-      col: x !== null && targetLine ? this.xToCol(targetLine, targetText, x) : Math.min(from.col, charLen(targetText)),
-    };
-    if (this.sel.all().some((p) => cmp(p, target) === 0)) return;
-    this.sel.secondary.push(from);
-    this.sel.caret = target;
-    this.sel.anchor = target;
-    this.sel.goalX = null;
-    this.ensureVisible();
-    this.render();
-    this.syncCaretVisibility();
-    this.notifyCursor();
+    await this.runCursorMove(async (isCurrent) => {
+      if (this.sel.hasSel()) return;
+      const revision = this.contentRevision;
+      const from = this.sel.caret;
+      const line = Math.max(0, Math.min(this.lineCount - 1, from.line + delta));
+      if (line === from.line) return;
+      await this.lineCache.line(from.line);
+      if (!isCurrent() || revision !== this.contentRevision
+        || this.sel.hasSel() || cmp(this.sel.caret, from) !== 0) return;
+      const fromLine = this.lineElem(from.line);
+      if (this.sel.multiCaretX === null && fromLine) {
+        this.sel.multiCaretX = this.colToX(fromLine, this.displayLineText(from.line), from.col);
+      }
+      const x = this.sel.multiCaretX;
+      await this.lineCache.line(line);
+      if (!isCurrent() || revision !== this.contentRevision
+        || this.sel.hasSel() || cmp(this.sel.caret, from) !== 0) return;
+      this.render();
+      const targetText = this.displayLineText(line);
+      const targetLine = this.lineElem(line);
+      const target = {
+        line,
+        col: x !== null && targetLine ? this.xToCol(targetLine, targetText, x) : Math.min(from.col, charLen(targetText)),
+      };
+      if (this.sel.all().some((p) => cmp(p, target) === 0)) return;
+      this.sel.secondary.push(from);
+      this.sel.caret = target;
+      this.sel.anchor = target;
+      this.sel.clearGoal();
+      this.ensureVisible();
+      this.render();
+      this.syncCaretVisibility();
+      this.notifyCursor();
+    });
   }
 
   private ensureVisible() {
@@ -1978,81 +1994,330 @@ export class VirtualEditor {
 
 
   private async horiz(dir: -1 | 1, extend: boolean) {
-    const generation = this.documentGeneration;
-    const c = this.sel.caret;
-    if (!extend && cmp(this.sel.anchor, c) !== 0) {
-      // 選択解除は端へ
-      const [s, e] = cmp(this.sel.anchor, c) < 0 ? [this.sel.anchor, c] : [c, this.sel.anchor];
-      this.moveTo(dir < 0 ? s : e, false);
-      return;
-    }
-    if (dir < 0) {
-      if (c.col > 0) this.moveTo({ line: c.line, col: c.col - 1 }, extend);
-      else if (c.line > 0) {
-        const len = await this.lineCache.lineLength(c.line - 1);
-        if (generation !== this.documentGeneration) return;
-        this.moveTo({ line: c.line - 1, col: len }, extend);
+    await this.runCursorMove(async (isCurrent) => {
+      const c = this.sel.caret;
+      if (!extend && cmp(this.sel.anchor, c) !== 0) {
+        // 選択解除は端へ
+        const [s, e] = cmp(this.sel.anchor, c) < 0 ? [this.sel.anchor, c] : [c, this.sel.anchor];
+        this.moveTo(dir < 0 ? s : e, false);
+        return;
       }
-    } else {
-      const len = await this.lineCache.lineLength(c.line);
-      if (generation !== this.documentGeneration) return;
-      if (c.col < len) this.moveTo({ line: c.line, col: c.col + 1 }, extend);
-      else if (c.line + 1 < this.lineCount) this.moveTo({ line: c.line + 1, col: 0 }, extend);
-    }
+      if (dir < 0) {
+        if (c.col > 0) this.moveTo({ line: c.line, col: c.col - 1 }, extend);
+        else if (c.line > 0) {
+          const len = await this.lineCache.lineLength(c.line - 1);
+          if (!isCurrent()) return;
+          this.moveTo({ line: c.line - 1, col: len }, extend);
+        }
+      } else {
+        const len = await this.lineCache.lineLength(c.line);
+        if (!isCurrent()) return;
+        if (c.col < len) this.moveTo({ line: c.line, col: c.col + 1 }, extend);
+        else if (c.line + 1 < this.lineCount) this.moveTo({ line: c.line + 1, col: 0 }, extend);
+      }
+    });
   }
 
   private async wordMove(dir: -1 | 1, extend: boolean) {
-    const generation = this.documentGeneration;
-    const c = this.sel.caret;
-    const s = await this.lineCache.line(c.line);
-    if (generation !== this.documentGeneration) return;
-    const chars = [...s];
-    if (dir < 0) {
-      if (c.col === 0) {
-        if (c.line > 0) {
-          const len = await this.lineCache.lineLength(c.line - 1);
-          if (generation !== this.documentGeneration) return;
-          this.moveTo({ line: c.line - 1, col: len }, extend);
+    await this.runCursorMove(async (isCurrent) => {
+      const c = this.sel.caret;
+      const s = await this.lineCache.line(c.line);
+      if (!isCurrent()) return;
+      const chars = [...s];
+      if (dir < 0) {
+        if (c.col === 0) {
+          if (c.line > 0) {
+            const len = await this.lineCache.lineLength(c.line - 1);
+            if (!isCurrent()) return;
+            this.moveTo({ line: c.line - 1, col: len }, extend);
+          }
+          return;
         }
-        return;
+        let i = c.col - 1;
+        while (i > 0 && charClass(chars[i]) === 0) i--; // 空白スキップ
+        const cls = charClass(chars[i]);
+        while (i > 0 && charClass(chars[i - 1]) === cls) i--;
+        this.moveTo({ line: c.line, col: i }, extend);
+      } else {
+        if (c.col >= chars.length) {
+          if (c.line + 1 < this.lineCount) this.moveTo({ line: c.line + 1, col: 0 }, extend);
+          return;
+        }
+        let i = c.col;
+        const cls = charClass(chars[i]);
+        while (i < chars.length && charClass(chars[i]) === cls) i++;
+        while (i < chars.length && charClass(chars[i]) === 0) i++; // 続く空白
+        this.moveTo({ line: c.line, col: i }, extend);
       }
-      let i = c.col - 1;
-      while (i > 0 && charClass(chars[i]) === 0) i--; // 空白スキップ
-      const cls = charClass(chars[i]);
-      while (i > 0 && charClass(chars[i - 1]) === cls) i--;
-      this.moveTo({ line: c.line, col: i }, extend);
-    } else {
-      if (c.col >= chars.length) {
-        if (c.line + 1 < this.lineCount) this.moveTo({ line: c.line + 1, col: 0 }, extend);
-        return;
-      }
-      let i = c.col;
-      const cls = charClass(chars[i]);
-      while (i < chars.length && charClass(chars[i]) === cls) i++;
-      while (i < chars.length && charClass(chars[i]) === 0) i++; // 続く空白
-      this.moveTo({ line: c.line, col: i }, extend);
-    }
+    });
   }
 
-  private async vert(delta: number, extend: boolean) {
-    const generation = this.documentGeneration;
-    const c = this.sel.caret;
-    const targetLine = Math.max(0, Math.min(this.lineCount - 1, c.line + delta));
-    if (targetLine === c.line) return;
-    if (this.sel.goalX === null) {
-      const s = this.displayLineText(c.line);
-      const lineEl = this.lineElem(c.line);
-      this.sel.goalX = lineEl ? this.colToX(lineEl, s, c.col) - this.paddingLeft : 0;
+  private async ensureLineRendered(line: number, isCurrent: () => boolean): Promise<HTMLElement | null> {
+    await this.lineCache.line(line);
+    if (!isCurrent() || !this.hasUsableViewport()) return null;
+    let lineEl = this.lineElem(line);
+    if (!lineEl) {
+      if (line === this.sel.caret.line) this.ensureVisible();
+      else this.setTopLine(line);
+      this.render();
+      lineEl = this.lineElem(line);
+      if (!lineEl) {
+        this.setTopLine(line);
+        this.render();
+        lineEl = this.lineElem(line);
+      }
+    } else if (lineEl.textContent !== this.displayLineText(line)) {
+      this.render();
+      lineEl = this.lineElem(line);
     }
-    // 目標 x に最も近い列へ (行が描画済みでなければ列を長さで近似)
-    await this.lineCache.line(targetLine);
-    if (generation !== this.documentGeneration) return;
-    this.render();
-    const s = this.displayLineText(targetLine);
-    const lineEl = this.lineElem(targetLine);
-    let col = charLen(s);
-    if (lineEl) col = this.xToCol(lineEl, s, this.paddingLeft + (this.sel.goalX ?? 0));
-    this.moveTo({ line: targetLine, col }, extend, true);
+    return lineEl;
+  }
+
+  private visualRowTops(lineEl: HTMLElement, line: number): { tops: number[]; hasClientRects: boolean } {
+    const node = lineEl.firstChild;
+    if (!node || !node.textContent?.length) {
+      return { tops: [this.rowTop(line)], hasClientRects: false };
+    }
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, node.textContent.length);
+    const inner = this.inner.getBoundingClientRect();
+    const tops = groupVisualRowTops(range.getClientRects(), inner.top, this.metrics.lineHeight);
+    if (tops.length === 0) return { tops: [this.rowTop(line)], hasClientRects: false };
+    return { tops, hasClientRects: true };
+  }
+
+  private findWrapRowRange(
+    lineEl: HTMLElement,
+    s: string,
+    rowTops: number[],
+    targetRow: number,
+  ): { start: number; end: number } {
+    const len = charLen(s);
+    const rowOf = (col: number): number => {
+      const pt = this.wrapPoint(lineEl, s, col);
+      return pt ? closestRowIndex(pt.y, rowTops) : 0;
+    };
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowOf(mid) < targetRow) lo = mid + 1;
+      else hi = mid;
+    }
+    const rowStart = lo;
+    if (rowOf(rowStart) !== targetRow) {
+      const clamped = Math.min(rowStart, len);
+      return { start: clamped, end: clamped };
+    }
+    lo = rowStart;
+    hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (rowOf(mid) <= targetRow) lo = mid;
+      else hi = mid - 1;
+    }
+    return { start: rowStart, end: lo };
+  }
+
+  private xToColInWrapRow(
+    lineEl: HTMLElement,
+    s: string,
+    rowStart: number,
+    rowEnd: number,
+    targetX: number,
+  ): number {
+    let lo = rowStart;
+    let hi = rowEnd;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      const pt = this.wrapPoint(lineEl, s, mid);
+      if (pt && pt.x <= targetX) lo = mid;
+      else hi = mid - 1;
+    }
+    if (lo >= rowEnd) return rowEnd;
+    const p0 = this.wrapPoint(lineEl, s, lo);
+    const p1 = this.wrapPoint(lineEl, s, lo + 1);
+    if (!p0 || !p1) return lo;
+    return targetX - p0.x <= p1.x - targetX ? lo : lo + 1;
+  }
+
+  private vert(delta: number, extend: boolean): Promise<void> {
+    if (delta === 0) return Promise.resolve();
+    return this.runCursorMove(async (isCurrent) => {
+      const collapsingSelection = !extend && this.sel.hasSel();
+      const [selStart, selEnd] = collapsingSelection ? this.sel.norm() : [this.sel.caret, this.sel.caret];
+      const origin = collapsingSelection ? (delta < 0 ? selStart : selEnd) : this.sel.caret;
+      if (collapsingSelection) this.sel.clearGoal();
+
+      if (!this.hasUsableViewport()) {
+        await this.vertLogicalFallback(origin, delta, extend, collapsingSelection, isCurrent);
+        return;
+      }
+
+      if (this.wrap) {
+        await this.vertWrapped(origin, delta, extend, collapsingSelection, isCurrent);
+        return;
+      }
+
+      const targetLine = Math.max(0, Math.min(this.lineCount - 1, origin.line + delta));
+      if (targetLine === origin.line) {
+        if (collapsingSelection) this.moveTo(origin, false);
+        else if (!this.lineElem(origin.line)) { this.ensureVisible(); this.render(); }
+        return;
+      }
+
+      if (this.sel.goalX === null && this.sel.goalCol === null) {
+        this.sel.goalCol = origin.col;
+        const originEl = await this.ensureLineRendered(origin.line, isCurrent);
+        if (!isCurrent()) return;
+        if (originEl && this.hasUsableViewport()) {
+          const measuredX = this.colToX(originEl, this.displayLineText(origin.line), origin.col) - this.paddingLeft;
+          if (origin.col === 0 || measuredX > 0) this.sel.goalX = measuredX;
+        }
+      }
+
+      const targetRaw = await this.lineCache.line(targetLine);
+      if (!isCurrent()) return;
+      if (!this.hasUsableViewport()) {
+        this.moveTo({ line: targetLine, col: Math.min(this.sel.goalCol ?? origin.col, charLen(targetRaw)) }, extend, true);
+        return;
+      }
+      const targetEl = await this.ensureLineRendered(targetLine, isCurrent);
+      if (!isCurrent()) return;
+      const targetText = this.displayLineText(targetLine, targetRaw);
+      const col = this.sel.goalX !== null && targetEl && this.hasUsableViewport()
+        ? this.xToCol(targetEl, targetText, this.paddingLeft + this.sel.goalX)
+        : Math.min(this.sel.goalCol ?? origin.col, charLen(targetRaw));
+      this.moveTo({ line: targetLine, col }, extend, true);
+    });
+  }
+
+  private async vertLogicalFallback(
+    origin: Pos,
+    delta: number,
+    extend: boolean,
+    collapsingSelection: boolean,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const targetLine = Math.max(0, Math.min(this.lineCount - 1, origin.line + delta));
+    if (targetLine === origin.line) {
+      if (collapsingSelection) this.moveTo(origin, false);
+      return;
+    }
+    if (this.sel.goalCol === null) this.sel.goalCol = origin.col;
+    const targetText = await this.lineCache.line(targetLine);
+    if (!isCurrent()) return;
+    this.moveTo({ line: targetLine, col: Math.min(this.sel.goalCol, charLen(targetText)) }, extend, true);
+  }
+
+  private async vertWrapped(
+    origin: Pos,
+    delta: number,
+    extend: boolean,
+    collapsingSelection: boolean,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const originEl = await this.ensureLineRendered(origin.line, isCurrent);
+    if (!isCurrent()) return;
+    if (!this.hasUsableViewport() || !originEl) {
+      await this.vertLogicalFallback(origin, delta, extend, collapsingSelection, isCurrent);
+      return;
+    }
+
+    const originText = this.displayLineText(origin.line);
+    const originRows = this.visualRowTops(originEl, origin.line);
+    const originPt = originRows.hasClientRects ? this.wrapPoint(originEl, originText, origin.col) : null;
+    let rowIndex = originPt ? closestRowIndex(originPt.y, originRows.tops) : 0;
+
+    if ((delta < 0 && origin.line === 0 && rowIndex === 0)
+      || (delta > 0 && origin.line === this.lineCount - 1 && rowIndex === originRows.tops.length - 1)) {
+      if (collapsingSelection) this.moveTo(origin, false);
+      return;
+    }
+
+    if (this.sel.goalX === null && this.sel.goalCol === null) {
+      this.sel.goalCol = origin.col;
+      this.sel.goalX = originPt
+        ? originPt.x - this.paddingLeft
+        : this.colToX(originEl, originText, origin.col) - this.paddingLeft;
+    }
+
+    let line = origin.line;
+    let lineEl: HTMLElement = originEl;
+    let lineText = originText;
+    let lineRows = originRows;
+    let remaining = Math.abs(delta);
+    const dir: -1 | 1 = delta < 0 ? -1 : 1;
+
+    while (remaining > 0) {
+      if (dir < 0) {
+        if (remaining <= rowIndex) {
+          rowIndex -= remaining;
+          remaining = 0;
+        } else if (line === 0) {
+          rowIndex = 0;
+          remaining = 0;
+        } else {
+          remaining -= rowIndex + 1;
+          line -= 1;
+          const nextEl = await this.ensureLineRendered(line, isCurrent);
+          if (!isCurrent()) return;
+          if (!this.hasUsableViewport() || !nextEl) {
+            const fallbackText = await this.lineCache.line(line);
+            if (!isCurrent()) return;
+            this.moveTo({ line, col: Math.min(this.sel.goalCol ?? origin.col, charLen(fallbackText)) }, extend, true);
+            return;
+          }
+          lineEl = nextEl;
+          lineText = this.displayLineText(line);
+          lineRows = this.visualRowTops(lineEl, line);
+          rowIndex = lineRows.tops.length - 1;
+        }
+      } else {
+        const rowsBelow = lineRows.tops.length - 1 - rowIndex;
+        if (remaining <= rowsBelow) {
+          rowIndex += remaining;
+          remaining = 0;
+        } else if (line === this.lineCount - 1) {
+          rowIndex = lineRows.tops.length - 1;
+          remaining = 0;
+        } else {
+          remaining -= rowsBelow + 1;
+          line += 1;
+          const nextEl = await this.ensureLineRendered(line, isCurrent);
+          if (!isCurrent()) return;
+          if (!this.hasUsableViewport() || !nextEl) {
+            const fallbackText = await this.lineCache.line(line);
+            if (!isCurrent()) return;
+            this.moveTo({ line, col: Math.min(this.sel.goalCol ?? origin.col, charLen(fallbackText)) }, extend, true);
+            return;
+          }
+          lineEl = nextEl;
+          lineText = this.displayLineText(line);
+          lineRows = this.visualRowTops(lineEl, line);
+          rowIndex = 0;
+        }
+      }
+    }
+
+    let col: number;
+    if (charLen(lineText) === 0) {
+      col = 0;
+    } else if (this.sel.goalX === null && this.sel.goalCol !== null) {
+      if (lineRows.hasClientRects) {
+        const { start, end } = this.findWrapRowRange(lineEl, lineText, lineRows.tops, rowIndex);
+        col = Math.max(start, Math.min(this.sel.goalCol, end));
+      } else {
+        col = Math.min(this.sel.goalCol, charLen(lineText));
+      }
+    } else if (lineRows.hasClientRects) {
+      const { start, end } = this.findWrapRowRange(lineEl, lineText, lineRows.tops, rowIndex);
+      col = this.xToColInWrapRow(lineEl, lineText, start, end, this.paddingLeft + (this.sel.goalX ?? 0));
+    } else {
+      col = this.xToCol(lineEl, lineText, this.paddingLeft + (this.sel.goalX ?? 0));
+    }
+    this.moveTo({ line, col }, extend, true);
   }
 
   // xピクセル -> col(char)。caretRangeFromPoint はpadding付近の境界で行の
@@ -2081,14 +2346,17 @@ export class VirtualEditor {
   }
 
   private async home(extend: boolean) {
-    this.moveTo({ line: this.sel.caret.line, col: 0 }, extend);
+    await this.runCursorMove(async () => {
+      this.moveTo({ line: this.sel.caret.line, col: 0 }, extend);
+    });
   }
   private async end(extend: boolean) {
-    const generation = this.documentGeneration;
-    const line = this.sel.caret.line;
-    const len = await this.lineCache.lineLength(line);
-    if (generation !== this.documentGeneration) return;
-    this.moveTo({ line, col: len }, extend);
+    await this.runCursorMove(async (isCurrent) => {
+      const line = this.sel.caret.line;
+      const len = await this.lineCache.lineLength(line);
+      if (!isCurrent()) return;
+      this.moveTo({ line, col: len }, extend);
+    });
   }
 
   // ---- 選択 ----
@@ -2120,12 +2388,13 @@ export class VirtualEditor {
       this.pendingSelectAll = true;
       return;
     }
-    const generation = this.documentGeneration;
-    const last = this.lineCount - 1;
-    const len = await this.lineCache.lineLength(last);
-    if (generation !== this.documentGeneration) return;
-    this.sel.anchor = { line: 0, col: 0 };
-    this.moveTo({ line: last, col: len }, true, false, false, true, false);
+    await this.runCursorMove(async (isCurrent) => {
+      const last = this.lineCount - 1;
+      const len = await this.lineCache.lineLength(last);
+      if (!isCurrent()) return;
+      this.sel.anchor = { line: 0, col: 0 };
+      this.moveTo({ line: last, col: len }, true, false, false, true, false);
+    });
   }
 
   // ---- 編集 (backend へ委譲・順序保証) ----
@@ -2171,7 +2440,7 @@ export class VirtualEditor {
     this.sel.anchor = r.caret;
     this.sel.secondary = [];
     this.sel.block = null;
-    this.sel.goalX = null;
+    this.sel.clearGoal();
     this.onDocChange(this.lineCount, edits);
     if (this.previewImmediateDepth > 0) {
       this.liveViewers.scheduleRefresh({ immediate: true, scrollMode: "nearest" });
@@ -2428,7 +2697,8 @@ export class VirtualEditor {
         case "f": e.preventDefault(); this.openSearch(); return;
         case "arrowleft": e.preventDefault(); this.dispatch("カーソルを移動できませんでした", () => this.wordMove(-1, ext)); return;
         case "arrowright": e.preventDefault(); this.dispatch("カーソルを移動できませんでした", () => this.wordMove(1, ext)); return;
-        case "home": e.preventDefault(); this.moveTo({ line: 0, col: 0 }, ext); return;
+        case "home": e.preventDefault(); this.dispatch("カーソルを移動できませんでした", () =>
+          this.runCursorMove(async () => { this.moveTo({ line: 0, col: 0 }, ext); })); return;
         case "end": e.preventDefault(); this.dispatch("カーソルを移動できませんでした", () => this.gotoEnd(ext)); return;
       }
       return;
@@ -2462,12 +2732,13 @@ export class VirtualEditor {
       this.schedule();
       return;
     }
-    const generation = this.documentGeneration;
-    const revision = this.contentRevision;
-    const last = this.lineCount - 1;
-    const len = await this.lineCache.lineLength(last);
-    if (generation !== this.documentGeneration || revision !== this.contentRevision) return;
-    this.moveTo({ line: last, col: len }, extend);
+    await this.runCursorMove(async (isCurrent) => {
+      const revision = this.contentRevision;
+      const last = this.lineCount - 1;
+      const len = await this.lineCache.lineLength(last);
+      if (!isCurrent() || revision !== this.contentRevision) return;
+      this.moveTo({ line: last, col: len }, extend);
+    });
   }
 
   private posFromPoint(cx: number, cy: number): Pos | null {

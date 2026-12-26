@@ -48,6 +48,7 @@ function makePorts(
     externalPreviewTemporaryDirectory: null,
     externalPreviewTemporaryDirectories: [],
     defaultSaveDirectory: null,
+    confidentialArchiveAutoCloseMinutes: 60,
     registeredStrings: [],
     registeredCommands: [],
     externalPreviewAdapters: [],
@@ -1132,5 +1133,38 @@ describe("Feature: 標準プレビューのON/OFFチェックボックスと外�
     halfInput.value = "*#";
     halfInput.dispatchEvent(new Event("change"));
     expect(ports.setSetting).toHaveBeenCalledWith("privacyMaskHalfWidth", "*#");
+  });
+
+  // Feature: 機密アーカイブ自動クローズ設定UI
+  // Scenario: 一般カテゴリに候補ドロップダウンが表示され、選択変更で即時保存される
+  // Given: 既定値 60 分で設定モーダルを開く
+  // When: 一般セクションのドロップダウン選択肢を確認し、15分（"15"）および無効（"0"）を選択する
+  // Then: 6件の候補（無効/5/15/30/60/120分）が並び、選択値が setSetting へ渡される
+  it("Scenario: 一般設定に機密アーカイブ自動クローズの候補ドロップダウンを表示して変更できる", () => {
+    const ports = makePorts();
+    openSettingsModal(ports);
+    const generalSection = document.getElementById("settings-general")!;
+    const select = generalSection.querySelector<HTMLSelectElement>(
+      '[data-setting="confidential-archive-auto-close-minutes"]',
+    )!;
+
+    expect(select).not.toBeNull();
+    expect(select.value).toBe("60");
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ["0", "無効"],
+      ["5", "5分"],
+      ["15", "15分"],
+      ["30", "30分"],
+      ["60", "60分"],
+      ["120", "120分"],
+    ]);
+
+    select.value = "15";
+    select.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).toHaveBeenCalledWith("confidentialArchiveAutoCloseMinutes", 15);
+
+    select.value = "0";
+    select.dispatchEvent(new Event("change"));
+    expect(ports.setSetting).toHaveBeenCalledWith("confidentialArchiveAutoCloseMinutes", 0);
   });
 });

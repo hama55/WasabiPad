@@ -62,7 +62,10 @@ describe("Feature: CSVプレビューのセル操作", () => {
     field.value = "discard";
     key("Escape");
     expect(field.value).toBe("long".repeat(60));
-    expect(post).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: messages.CSV_EDIT_MESSAGE }),
+      expect.anything(),
+    );
     // Then: Enterなら区切り文字を含む値を引用して確定する
     field.value = "new,value";
     key("Enter");

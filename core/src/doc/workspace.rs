@@ -341,4 +341,106 @@ impl Doc {
             &mut previous.delete_backups,
         );
     }
+
+    pub fn confidential_archive_paths(&self) -> Vec<PathBuf> {
+        self.archives.password_paths()
+    }
+
+    pub fn is_confidential_archive(&self, archive: &Path) -> bool {
+        self.archives.has_password(archive)
+    }
+
+    pub fn clear_confidential_archives(
+        &mut self,
+        targets: Option<&[PathBuf]>,
+    ) -> ClosedConfidentialArchives {
+        let removed_paths: Vec<PathBuf> = match targets {
+            None => self.archives.clear_all_passwords(),
+            Some(list) => {
+                let matched: Vec<PathBuf> = self
+                    .archives
+                    .password_paths()
+                    .into_iter()
+                    .filter(|held| list.iter().any(|target| equivalent_existing_path(held, target)))
+                    .collect();
+                for path in &matched {
+                    self.archives.clear_password(path);
+                }
+                matched
+            }
+        };
+
+        for path in &removed_paths {
+            self.archives.clear_cached_asset_for(path);
+        }
+
+        let workspace_rel_paths: Vec<String> = self
+            .source
+            .folder_root()
+            .map(|root| {
+                removed_paths
+                    .iter()
+                    .filter_map(|path| {
+                        path.strip_prefix(root)
+                            .ok()
+                            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let cleared_active_doc = matches!(
+            &self.source.target,
+            Target::Archive { path, .. }
+                if removed_paths.iter().any(|removed| equivalent_existing_path(path, removed))
+        );
+        if cleared_active_doc {
+            self.reset_after_delete_detach(true);
+            self.open_as = None;
+            self.entry_open_as = None;
+            self.diagram_assets.clear_pending();
+            self.bump_edit_seq();
+        }
+
+        ClosedConfidentialArchives {
+            archive_paths: removed_paths
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            workspace_rel_paths,
+            cleared_active_doc,
+        }
+    }
+}
+
+#[cfg(test)]
+mod confidential_archive_tests {
+    use super::*;
+
+    // Feature: Doc の機密アーカイブ一括・選択破棄
+    // Scenario: パスワード保持中のアーカイブを clear_confidential_archives で破棄するとパスワードと展開状態が消える
+    // Given: Doc に2件の機密アーカイブのパスワードが登録されている
+    // When: 1件だけ指定して clear_confidential_archives を呼び、次に None で全件破棄する
+    // Then: 指定分だけが先に消え、残りは全件破棄で消去される
+    #[test]
+    fn clear_confidential_archives_removes_target_and_all_passwords() {
+        let mut doc = Doc::empty();
+        let a = PathBuf::from(r"C:\vault\secret-a.7z");
+        let b = PathBuf::from(r"C:\vault\secret-b.7z");
+        doc.archives.set_password(a.clone(), "pass-a");
+        doc.archives.set_password(b.clone(), "pass-b");
+
+        assert!(doc.is_confidential_archive(&a));
+        assert_eq!(doc.confidential_archive_paths().len(), 2);
+
+        let partial = doc.clear_confidential_archives(Some(std::slice::from_ref(&a)));
+        assert_eq!(partial.archive_paths, vec![a.to_string_lossy().into_owned()]);
+        assert!(!partial.cleared_active_doc);
+        assert!(!doc.is_confidential_archive(&a));
+        assert!(doc.is_confidential_archive(&b));
+
+        let all = doc.clear_confidential_archives(None);
+        assert_eq!(all.archive_paths, vec![b.to_string_lossy().into_owned()]);
+        assert!(doc.confidential_archive_paths().is_empty());
+    }
 }

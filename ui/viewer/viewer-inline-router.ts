@@ -28,6 +28,7 @@ export interface ViewerInlineRouterDeps {
   finishRender: (generation: number) => void;
   revokeArchiveAssetUrls: () => void;
   clearCachedAssets: () => void;
+  onResetState?: () => void;
   onCsvClear: () => void;
   onMarkdownClear: () => void;
   onMarkdownMessage: (message: HostToViewerMessage) => boolean;
@@ -136,6 +137,7 @@ export function createViewerInlineMessageRouter(deps: ViewerInlineRouterDeps) {
         deps.sessions.disposeActive();
         deps.revokeArchiveAssetUrls();
         deps.clearCachedAssets();
+        deps.onResetState?.();
         deps.onCsvClear();
         deps.onMarkdownClear();
         deps.content.replaceChildren();

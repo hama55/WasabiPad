@@ -3,8 +3,10 @@ import {
   charLen,
   charToU16,
   clampImeAnchor,
+  closestRowIndex,
   comparePos,
   findProgressPercent,
+  groupVisualRowTops,
   positionAfterDeletion,
   u16ToChar,
   unescapePattern,
@@ -79,5 +81,24 @@ describe("Feature: editor math", () => {
     expect(heights.totalHeight()).toBe(2120);
     expect(heights.offsetOf(6, 950)).toBe(1070);
     expect(heights.anchorAt(1070)).toEqual({ line: 6, intraLinePx: 950 });
+  });
+
+  // Given: 複数表示行に折り返された rect 群（同一行のサブピクセル差と高さ0のrectを含む）
+  // When: groupVisualRowTops と closestRowIndex を呼ぶ
+  // Then: 高さ0を除外し同一行を1件へまとめて昇順で返し、指定yに最も近い行番号を返す
+  it("Scenario: 折り返し表示行の top 座標を集約し最寄り行インデックスを求める", () => {
+    const rects = {
+      length: 5,
+      0: { top: 140, height: 20 },
+      1: { top: 100.4, height: 20 },
+      2: { top: 100, height: 20 },
+      3: { top: 120, height: 0 },
+      4: { top: 120, height: 20 },
+    };
+    const tops = groupVisualRowTops(rects, 100, 20);
+    expect(tops).toEqual([0, 20, 40]);
+    expect(closestRowIndex(2, tops)).toBe(0);
+    expect(closestRowIndex(18, tops)).toBe(1);
+    expect(closestRowIndex(39, tops)).toBe(2);
   });
 });
