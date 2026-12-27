@@ -227,6 +227,14 @@ pub fn run() {
             git::read_git_text_diff,
             git::read_git_files,
             git::read_git_diff,
+            git::commit_git_files,
+            git::commit_git_file,
+            git::resolve_git_file_target,
+            git::read_git_file_branches,
+            git::read_git_file_history,
+            git::read_git_file_worktree_status,
+            git::read_git_file_worktree_text_diff,
+            git::read_git_file_commit_text_diff,
         ])
         .build(tauri::generate_context!())
     {

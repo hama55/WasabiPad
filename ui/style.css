@@ -622,6 +622,27 @@ body.fv-dragging { cursor: grabbing; user-select: none; }
   position: absolute; height: var(--line-h);
   background: var(--find-hit); z-index: 0; pointer-events: none;
 }
+.ve-link-layer {
+  position: absolute; inset: 0; pointer-events: none; z-index: 1;
+}
+.ve-link-hl {
+  position: absolute; pointer-events: none; box-sizing: border-box;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-bottom: 1px solid var(--accent);
+}
+.ve-link-btn {
+  position: absolute; z-index: 5;
+  display: inline-flex; align-items: center;
+  height: 22px; padding: 0 8px; box-sizing: border-box;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-xs);
+  background: var(--bg-side); color: var(--fg);
+  box-shadow: var(--shadow-popover);
+  font: 11px/1 var(--font-ui); white-space: nowrap; cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.ve-link-btn[hidden] { display: none; }
+.ve-link-btn:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ve-link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .ve-caret {
   position: absolute; width: 2px; height: var(--line-h);
   background: var(--caret); z-index: 3; display: none;

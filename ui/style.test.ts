@@ -416,3 +416,17 @@ describe("Feature: Apple HIG Layout に基づく空間トークン・階層・�
     expect(promptStyle).toMatch(/\.settings-section\s*\{[^}]*border-radius:\s*var\(--radius-md\);/s);
   });
 });
+
+describe("Feature: 本文Webリンクホバースタイル", () => {
+  // Feature: 本文Webリンクホバースタイル
+  // Scenario: 非表示時の[hidden]優先・pointer-events透過・テーマ変数利用・z-index階層を保つ
+  // Given: ui/style.css を読み込む
+  // When: .ve-link-layer / .ve-link-hl / .ve-link-btn の規則を検査する
+  // Then: .ve-link-btn[hidden] { display: none; } と pointer-events: none（layer/hl）、既存テーマ変数参照、z-index: 1 / 5 が保たれる
+  it("Scenario: 非表示時の[hidden]優先・pointer-events透過・テーマ変数利用・z-index階層を保つ", () => {
+    expect(style).toMatch(/\.ve-link-layer\s*\{[^}]*pointer-events:\s*none;[^}]*z-index:\s*1;/s);
+    expect(style).toMatch(/\.ve-link-hl\s*\{[^}]*pointer-events:\s*none;[^}]*border-bottom:\s*1px solid var\(--accent\);/s);
+    expect(style).toMatch(/\.ve-link-btn\s*\{[^}]*z-index:\s*5;[^}]*background:\s*var\(--bg-side\);[^}]*color:\s*var\(--fg\);/s);
+    expect(style).toMatch(/\.ve-link-btn\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
+  });
+});

@@ -39,6 +39,8 @@ export interface ViewerInlineRouterDeps {
   setPreviewVisible: (visible: boolean) => void;
   setPreviewCacheDirectory: (directory: string | null) => void;
   setEnabledStandardPreviews: (enabled: EnabledStandardPreviews) => void;
+  setGitFileState?: (state: { sourcePath: string | null; available: boolean }) => void;
+  isGitFileAvailable?: () => boolean;
   getCurrentState: () => ViewerRenderState;
   syncPreviewStatus: () => void;
   applyFontFamily: (family: string, persist: boolean) => void;
@@ -74,6 +76,12 @@ export function createViewerInlineMessageRouter(deps: ViewerInlineRouterDeps) {
       case INLINE_PREVIEW_MESSAGES.PREVIEW_STATUS_MESSAGE:
         deps.setPreviewStatus(data.status);
         deps.syncPreviewStatus();
+        return;
+      case INLINE_PREVIEW_MESSAGES.GIT_FILE_STATE_MESSAGE:
+        deps.setGitFileState?.({ sourcePath: data.sourcePath, available: data.available });
+        return;
+      case INLINE_PREVIEW_MESSAGES.GIT_DIRTY_STATE_MESSAGE:
+        deps.sessions.current()?.setDirtyFiles?.(data.dirtyFiles);
         return;
       case INLINE_PREVIEW_MESSAGES.VISIBILITY_MESSAGE:
         deps.setPreviewVisible(data.visible);
@@ -178,6 +186,7 @@ export function createViewerInlineMessageRouter(deps: ViewerInlineRouterDeps) {
             classificationSourceOf(state),
             state.archivePath !== null || state.archiveEntry !== null,
             enabled,
+            deps.isGitFileAvailable?.() ?? false,
           );
         }
         if (patch.fontFamily !== undefined) deps.applyFontFamily(patch.fontFamily, false);

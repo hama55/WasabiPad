@@ -75,6 +75,10 @@ import type { GitHistory } from "./generated/GitHistory";
 import type { GitBranch } from "./generated/GitBranch";
 import type { GitChangedFile } from "./generated/GitChangedFile";
 import type { GitFileDiff } from "./generated/GitFileDiff";
+import type { GitCommitResult } from "./generated/GitCommitResult";
+import type { GitFileTarget } from "./generated/GitFileTarget";
+import type { GitFileCommit } from "./generated/GitFileCommit";
+import type { GitFileHistory } from "./generated/GitFileHistory";
 import type { CommandOutputPreviewRequest } from "./generated/CommandOutputPreviewRequest";
 import type { CommandOutputPreviewState } from "./generated/CommandOutputPreviewState";
 import type { ExternalCommandRequest } from "./generated/ExternalCommandRequest";
@@ -164,6 +168,10 @@ export type {
   GitBranch,
   GitChangedFile,
   GitFileDiff,
+  GitCommitResult,
+  GitFileTarget,
+  GitFileCommit,
+  GitFileHistory,
   ExternalCommandRequest,
   ExternalPreviewFormat,
   ExternalPreviewRequest,
@@ -527,6 +535,31 @@ export const readGitDiff = (path: string, commit: string, file: string) =>
   invoke<GitFileDiff>(IPC_COMMANDS.readGitDiff, { path, commit, file });
 export const readGitTextDiff = (path: string, commit: string, file: string, fullContext: boolean) =>
   invoke<TextDiffResult>(IPC_COMMANDS.readGitTextDiff, { path, commit, file, fullContext });
+export const commitGitFiles = (path: string, files: string[], message: string) =>
+  invoke<GitCommitResult>(IPC_COMMANDS.commitGitFiles, { path, files, message });
+export const commitGitFile = (path: string, message: string) =>
+  invoke<GitCommitResult>(IPC_COMMANDS.commitGitFile, { path, message });
+export const resolveGitFileTarget = (path: string) =>
+  invoke<GitFileTarget | null>(IPC_COMMANDS.resolveGitFileTarget, { path });
+export const readGitFileBranches = (path: string) =>
+  invoke<GitBranch[]>(IPC_COMMANDS.readGitFileBranches, { path });
+export const readGitFileHistory = (
+  path: string,
+  head: string | null,
+  offset: number,
+  limit: number | null = null,
+) => invoke<GitFileHistory>(IPC_COMMANDS.readGitFileHistory, { path, head, offset, limit });
+export const readGitFileWorktreeStatus = (path: string) =>
+  invoke<GitChangedFile | null>(IPC_COMMANDS.readGitFileWorktreeStatus, { path });
+export const readGitFileWorktreeTextDiff = (path: string, fullContext: boolean) =>
+  invoke<TextDiffResult>(IPC_COMMANDS.readGitFileWorktreeTextDiff, { path, fullContext });
+export const readGitFileCommitTextDiff = (
+  path: string,
+  head: string | null,
+  commit: string,
+  filePath: string,
+  fullContext: boolean,
+) => invoke<TextDiffResult>(IPC_COMMANDS.readGitFileCommitTextDiff, { path, head, commit, filePath, fullContext });
 export const readSqlitePreview = (
   path: string,
   selectedName: string | null,

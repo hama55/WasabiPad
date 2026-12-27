@@ -60,6 +60,7 @@ import {
 } from "./viewer/viewer-status-sync";
 import { createViewerRendererRegistry } from "./viewer/viewer-renderers";
 import { createViewerInlineMessageRouter } from "./viewer/viewer-inline-router";
+import { comparablePath } from "./shared/path";
 
 export async function bootstrapViewer(): Promise<void> {
   await initSettings((error) => showError("設定を読み込めませんでした", error));
@@ -109,6 +110,16 @@ export async function bootstrapViewer(): Promise<void> {
   let currentWindowTitle: string | null = null;
   let currentCommandOutput: CommandOutputPreviewState | null = null;
   let currentExternalRenderId: string | undefined;
+  let gitFileState: { sourcePath: string | null; available: boolean } = { sourcePath: null, available: false };
+
+  function gitFileAvailableFor(state: ViewerRenderState): boolean {
+    return state.sourcePath !== null
+      && state.archivePath === null
+      && state.archiveEntry === null
+      && gitFileState.sourcePath !== null
+      && comparablePath(state.sourcePath) === comparablePath(gitFileState.sourcePath)
+      && gitFileState.available;
+  }
   let renderGeneration = 0;
   let renderAbortController = new AbortController();
   let imageZoom = DEFAULT_IMAGE_ZOOM;
@@ -278,6 +289,7 @@ export async function bootstrapViewer(): Promise<void> {
       classificationSourceOf(state),
       state.archivePath !== null || state.archiveEntry !== null,
       enabledStandardPreviews,
+      gitFileAvailableFor(state),
     );
     syncHtmlModeButton(dom, currentFormat, currentExternalOutputPath, dynamicHtml);
     syncViewerActionButtons(actionButtons, state.format);
@@ -523,6 +535,7 @@ export async function bootstrapViewer(): Promise<void> {
       currentWindowTitle = null;
       currentCommandOutput = null;
       currentExternalRenderId = undefined;
+      gitFileState = { sourcePath: null, available: false };
     },
     onCsvClear: () => csvController.onClear(),
     onMarkdownClear: () => markdownController.onClear(),
@@ -537,6 +550,19 @@ export async function bootstrapViewer(): Promise<void> {
     setPreviewVisible: (visible) => { previewVisible = visible; },
     setPreviewCacheDirectory: (directory) => { previewCacheDirectory = directory; },
     setEnabledStandardPreviews: (enabled) => { enabledStandardPreviews = enabled; },
+    setGitFileState: (next) => {
+      gitFileState = next;
+      const state = currentViewerRenderState();
+      syncViewerFormatButtons(
+        formatButtons,
+        state.format,
+        classificationSourceOf(state),
+        state.archivePath !== null || state.archiveEntry !== null,
+        enabledStandardPreviews,
+        gitFileAvailableFor(state),
+      );
+    },
+    isGitFileAvailable: () => gitFileAvailableFor(currentViewerRenderState()),
     getCurrentState: currentViewerRenderState,
     syncPreviewStatus: refreshPreviewStatus,
     applyFontFamily,

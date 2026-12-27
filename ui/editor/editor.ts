@@ -16,6 +16,7 @@ import { createEditorFindController } from "./editor-find-controller";
 import { EditorHighlightController } from "./editor-highlight-controller";
 import { EditorImeController } from "./editor-ime-controller";
 import { EditorPointerController } from "./editor-pointer-controller";
+import { EditorWebLinkController } from "./editor-web-link-controller";
 import { FindBar } from "./findbar";
 import { EditorSearchResults } from "./editor-search-results";
 import { clampFontSize, DEFAULT_INDENT_SIZE } from "../settings/font-controls";
@@ -63,6 +64,7 @@ export interface EditorPorts {
   onSearchVisibilityChange?: (open: boolean) => void;
   onFontChange: (fontFamily: string, fontSize: number, changed: "family" | "size" | "both") => void;
   openExternally: (path: string) => void | Promise<unknown>;
+  openExternalUrl?: (url: string) => Promise<void>;
   togglePreview: () => void;
   openInNewTab?: () => void | Promise<unknown>;
   openInNewWindow?: (path: string) => void | Promise<unknown>;
@@ -155,6 +157,7 @@ export class VirtualEditor {
   private imeController!: EditorImeController;
   private highlightController!: EditorHighlightController;
   private pointerController!: EditorPointerController;
+  private webLinkController!: EditorWebLinkController;
   private get composing(): boolean {
     return this.imeController.composing;
   }
@@ -175,6 +178,7 @@ export class VirtualEditor {
   private registeredCommandPath: string | null = null;
   private markdown = false;
   private openExternally: (path: string) => void | Promise<unknown>;
+  private openExternalUrl: (url: string) => Promise<void>;
   private openInNewTab?: () => void | Promise<unknown>;
   private openInNewWindow?: (path: string) => void | Promise<unknown>;
   private openAs?: (openAs: api.OpenAs) => void | Promise<unknown>;
@@ -250,6 +254,7 @@ export class VirtualEditor {
     this.onSearchVisibilityChange = ports.onSearchVisibilityChange;
     this.onFontChange = ports.onFontChange;
     this.openExternally = ports.openExternally;
+    this.openExternalUrl = ports.openExternalUrl ?? api.openExternalUrl;
     this.openInNewTab = ports.openInNewTab;
     this.openInNewWindow = ports.openInNewWindow;
     this.openAs = ports.openAs;
@@ -361,6 +366,7 @@ export class VirtualEditor {
     });
     this.hScroll.addEventListener("scroll", () => {
       this.scroll.scrollLeft = this.hScroll.scrollLeft;
+      this.webLinkController.hide();
     });
     const editor = this;
     this.highlightController = new EditorHighlightController({
@@ -460,15 +466,52 @@ export class VirtualEditor {
       reportActionError: (message, error) => this.reportActionError(message, error),
     });
 
-    this.scroll.addEventListener("wheel", (e) => this.pointerController.onWheel(e), { passive: false });
-    this.scroll.addEventListener("mousedown", (e) => this.pointerController.onMouseDown(e));
-    this.scroll.addEventListener("contextmenu", (e) => this.pointerController.onContextMenu(e));
-    this.gutter.addEventListener("mousedown", (e) => this.pointerController.onGutterMouseDown(e));
-    this.gutter.addEventListener("contextmenu", (e) => this.pointerController.onGutterContextMenu(e));
+    this.webLinkController = new EditorWebLinkController({
+      host: this.host,
+      scroll: this.scroll,
+      inner: this.inner,
+      lineCache: this.lineCache,
+      get lineCount() { return editor.lineCount; },
+      get wrap() { return editor.wrap; },
+      get scaleMode() { return editor.metrics.scaleMode; },
+      get lineHeight() { return editor.metrics.lineHeight; },
+      get viewTopLine() { return editor.viewTopLine; },
+      lineElem: (line) => this.lineElem(line),
+      isSuppressed: () => this.privacyMode || this.composing || this.dragCleanup !== null || this.scrollbarDragging || this.busy,
+      openExternalUrl: (url) => this.openExternalUrl(url),
+      dispatch: (message, operation) => this.dispatch(message, operation),
+    });
+
+    this.scroll.addEventListener("wheel", (e) => {
+      this.webLinkController.hide();
+      this.pointerController.onWheel(e);
+    }, { passive: false });
+    this.scroll.addEventListener("mousedown", (e) => {
+      this.webLinkController.hide();
+      this.pointerController.onMouseDown(e);
+    });
+    this.scroll.addEventListener("contextmenu", (e) => {
+      this.webLinkController.hide();
+      this.pointerController.onContextMenu(e);
+    });
+    this.gutter.addEventListener("mousedown", (e) => {
+      this.webLinkController.hide();
+      this.pointerController.onGutterMouseDown(e);
+    });
+    this.gutter.addEventListener("contextmenu", (e) => {
+      this.webLinkController.hide();
+      this.pointerController.onGutterContextMenu(e);
+    });
     this.input.addEventListener("keydown", (e) => this.onKeyDown(e));
     this.input.addEventListener("paste", (e) => this.onPaste(e));
-    this.input.addEventListener("input", (e) => this.imeController.onInput(e as InputEvent));
-    this.input.addEventListener("compositionstart", () => this.imeController.onCompositionStart());
+    this.input.addEventListener("input", (e) => {
+      if ((e as InputEvent).isComposing) this.webLinkController.hide();
+      this.imeController.onInput(e as InputEvent);
+    });
+    this.input.addEventListener("compositionstart", () => {
+      this.webLinkController.hide();
+      this.imeController.onCompositionStart();
+    });
     this.input.addEventListener("compositionend", () => this.imeController.onCompositionEnd());
     this.input.addEventListener("blur", () => {
       this.imeController.onBlur();
@@ -499,6 +542,7 @@ export class VirtualEditor {
     }, globalSignal);
     window.addEventListener("blur", () => {
       this.ctrlDown = false;
+      this.webLinkController.hide();
     }, globalSignal);
     window.addEventListener("focus", () => this.syncImeAnchorAfterLayout(), globalSignal);
     window.addEventListener("resize", () => this.syncWindowGeometry(), globalSignal);
@@ -509,6 +553,7 @@ export class VirtualEditor {
     window.visualViewport?.addEventListener("scroll", () => this.syncImeAnchorAfterLayout(), globalSignal);
 
     this.resizeObserver = new ResizeObserver(() => {
+      this.webLinkController.hide();
       this.syncFindLayout();
       if (!this.hasUsableViewport()) return;
       const topLine = this.wrap || this.metrics.scaleMode ? this.topLineF : this.pxToLine(this.scroll.scrollTop);
@@ -551,6 +596,7 @@ export class VirtualEditor {
     this.findResults.dispose();
     this.highlightController.dispose();
     this.imeController.dispose();
+    this.webLinkController.dispose();
   }
 
   // ---- 文書ロード ----
@@ -564,6 +610,7 @@ export class VirtualEditor {
   ) {
     this.dragCleanup?.();
     this.clearDragCaret();
+    this.webLinkController.invalidate();
     this.externalFilePath = externalFilePath;
     this.registeredCommandPath = externalFilePath;
     this.markdown = markdown;
@@ -755,6 +802,7 @@ export class VirtualEditor {
   }
 
   syncWindowGeometry() {
+    this.webLinkController.hide();
     this.syncImeAnchorAfterLayout();
     this.schedule();
     this.imeController.scheduleBlurAfterGeometry();
@@ -1068,6 +1116,7 @@ export class VirtualEditor {
 
   setWrap(on: boolean) {
     if (this.wrap === on) return;
+    this.webLinkController.hide();
     const topLine = this.wrap || this.metrics.scaleMode ? this.topLineF : this.pxToLine(this.scroll.scrollTop);
     const wasAtBottom = topLine >= this.maxTopLine();
     this.wrap = on;
@@ -1087,6 +1136,7 @@ export class VirtualEditor {
   }
 
   setFont(fontFamily: string, fontSize: number, changed: "family" | "size" | "both" = "both") {
+    this.webLinkController.hide();
     const topLine = this.wrap || this.metrics.scaleMode ? this.topLineF : this.pxToLine(this.scroll.scrollTop);
     const wasAtBottom = topLine >= this.maxTopLine();
     this.fontFamily = fontFamily;
@@ -1105,6 +1155,7 @@ export class VirtualEditor {
   }
 
   setTabSize(size: number) {
+    this.webLinkController.hide();
     this.tabSize = Math.max(1, Math.min(16, size));
     this.scroll.parentElement!.style.setProperty("--ve-tab-size", String(this.tabSize));
     this.maxWidth = 0;
@@ -1146,6 +1197,7 @@ export class VirtualEditor {
   // render() が topLineF を直接見るため、scrollTop が丸められても表示は壊れない
   // (scrollTop はネイティブスクロールバーのつまみ位置を近似するためだけに使う)。
   private setTopLine(line: number) {
+    this.webLinkController.hide();
     this.topLineF = Math.max(0, Math.min(this.maxTopLine(), line));
     if (this.wrap) this.wrapIntraLinePx = 0;
     this.scroll.scrollTop = this.wrap
@@ -1246,6 +1298,7 @@ export class VirtualEditor {
   }
 
   private scrollWrapBy(deltaPx: number) {
+    this.webLinkController.hide();
     let line = Math.round(this.topLineF);
     let intra = this.wrapIntraLinePx + deltaPx;
     while (intra >= this.wrappedLineHeight(line) && line < this.lineCount - 1) {
@@ -1292,6 +1345,7 @@ export class VirtualEditor {
   }
 
   private onScroll() {
+    this.webLinkController.hide();
     if (this.wrap && this.scrollbarDragging) {
       const anchor = this.wrapAnchorFromPx(this.scroll.scrollTop);
       this.topLineF = anchor.line;
@@ -1354,11 +1408,13 @@ export class VirtualEditor {
     this.updateWidth();
     if (!needFetch) this.updateGutterWidth();
     this.syncImeAnchor();
+    this.webLinkController.syncAfterRender();
   }
 
   setPrivacyMode(on: boolean) {
     if (this.privacyMode === on) return;
     this.privacyMode = on;
+    if (on) this.webLinkController.hide();
     this.render();
   }
 
@@ -2423,6 +2479,7 @@ export class VirtualEditor {
 
   // ---- 編集 (backend へ委譲・順序保証) ----
   private applyResult(r: api.EditResult, fromLine: number, edits: api.EditManyItem[] = []) {
+    this.webLinkController.invalidate();
     this.contentRevision += 1;
     const usableViewport = this.hasUsableViewport();
     const oldScrollTop = this.scroll.scrollTop;

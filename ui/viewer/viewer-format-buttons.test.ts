@@ -127,7 +127,26 @@ describe("Feature: プレビュー形式パネル", () => {
     expect(binBtn.hidden).toBe(true);
     expect(binBtn.disabled).toBe(true);
     expect(binBtn.textContent).toBe("Binary");
-    expect(gitBtn.textContent).toBe("Git History");
+    expect(gitBtn.textContent).toBe("Git");
+  });
+
+  // Feature: ファイル単体Gitプレビューの形式ボタン表示
+  // Scenario: Git管理ファイルではGitボタンが有効表示され、非管理ファイルでは非表示・無効になる
+  // Given: プレビュー形式ボタン群
+  // When: syncViewerFormatButtons を gitFileAvailable=true / false で呼び出す
+  // Then: trueではGitボタンが表示・有効になりクリックで"git"を通知、falseではhiddenかつdisabledになる
+  it("Scenario: Git管理ファイルの判定に応じてGit形式ボタンの表示を切り替える", () => {
+    const { host, onSelect } = mount();
+    syncViewerFormatButtons(host, "markdown", "C:\\repo\\note.md", false, undefined, true);
+    const gitBtn = host.querySelector<HTMLButtonElement>("[data-viewer-format='git']")!;
+    expect(gitBtn.hidden).toBe(false);
+    expect(gitBtn.disabled).toBe(false);
+    gitBtn.click();
+    expect(onSelect).toHaveBeenCalledWith("git");
+
+    syncViewerFormatButtons(host, "markdown", "C:\\other\\note.md", false, undefined, false);
+    expect(gitBtn.hidden).toBe(true);
+    expect(gitBtn.disabled).toBe(true);
   });
 
   // Feature: CSVアクションバー表示切替

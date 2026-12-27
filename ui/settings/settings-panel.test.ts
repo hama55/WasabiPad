@@ -41,7 +41,7 @@ function makePorts(
     markdownHeadingUnderlines: false,
     markdownMathEnabled: true,
     sqlitePreviewRows: 100,
-    gitPreviewRatio: 0.4,
+    gitPreviewRatio: 0.3,
     enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
     autoOpenStandardPreviews: { ...DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS },
     previewCacheDirectory: null,

@@ -154,6 +154,7 @@ export interface DocumentView {
   setTitle: (title: string) => void;
   onDocumentChange?: (session: Readonly<DocumentSession>, keepViewers?: boolean) => void;
   onSessionChange?: (session: Readonly<DocumentSession>) => void;
+  onDocumentSaved?: (session: Readonly<DocumentSession>) => void;
   hideExternalBanner: () => void;
   // ファイル保存先を選ばせる (OS のダイアログ)
   pickSavePath: (defaultPath: string) => Promise<string | null>;
@@ -694,6 +695,7 @@ export class DocumentController {
       this.view.statusbar.setFormat(this.session);
       this.view.fileStatusbar.setModifiedAt(outcome.modified_at);
       this.updateTitle();
+      this.view.onDocumentSaved?.(this.session);
     } catch (error) {
       await this.reportError("保存後の画面更新に失敗しました", error);
     }

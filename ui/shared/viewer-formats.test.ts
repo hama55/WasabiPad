@@ -222,7 +222,7 @@ describe("Feature: viewer formats", () => {
     expect(handlers.sqlite.render).toBe(sqliteRenderer);
     expect(handlers.csv.title).toBe("CSV");
     expect(handlers.markdown.title).toBe("Markdown");
-    expect(handlers.git.title).toBe("Git History");
+    expect(handlers.git.title).toBe("Git");
     expect(handlers.binary.title).toBe("Binary");
     expect(handlers.diff.title).toBe("Diff");
   });
@@ -278,7 +278,23 @@ describe("Feature: viewer formats", () => {
       disabledReasonFormat: "binary",
     });
     expect(viewerFormatSpec("binary").title).toBe("Binary");
-    expect(viewerFormatSpec("git").title).toBe("Git History");
+    expect(viewerFormatSpec("git").title).toBe("Git");
+  });
+
+  // Feature: ファイル単体Gitプレビューの形式選択可否
+  // Scenario: Git管理下の実ファイルのみ手動でGit形式を選択でき、自動表示はしない
+  // Given: 通常ファイル、アーカイブ内ファイル、無題タブ、.git項目、およびgit無効設定
+  // When: canRenderViewerFormat("git", ..., gitFileAvailable) と viewerFormatForAutomaticPreview を呼ぶ
+  // Then: gitFileAvailable=trueの実ファイル（画像やOffice含む）で選択可能、除外対象や自動表示では不可になる
+  it("Scenario: Git管理下の実ファイルのみGit形式を選択できる", () => {
+    expect(canRenderViewerFormat("git", "C:\\repo\\note.md", false, DEFAULT_ENABLED_STANDARD_PREVIEWS, true)).toBe(true);
+    expect(canRenderViewerFormat("git", "C:\\repo\\photo.png", false, DEFAULT_ENABLED_STANDARD_PREVIEWS, true)).toBe(true);
+    expect(canRenderViewerFormat("git", "C:\\repo\\book.xlsx", false, DEFAULT_ENABLED_STANDARD_PREVIEWS, true)).toBe(true);
+    expect(canRenderViewerFormat("git", "C:\\repo\\note.md", false, DEFAULT_ENABLED_STANDARD_PREVIEWS, false)).toBe(false);
+    expect(canRenderViewerFormat("git", "C:\\repo\\a.zip::note.md", true, DEFAULT_ENABLED_STANDARD_PREVIEWS, true)).toBe(false);
+    expect(canRenderViewerFormat("git", null, false, DEFAULT_ENABLED_STANDARD_PREVIEWS, true)).toBe(false);
+    expect(canRenderViewerFormat("git", "C:\\repo\\note.md", false, { ...DEFAULT_ENABLED_STANDARD_PREVIEWS, git: false }, true)).toBe(false);
+    expect(viewerFormatForAutomaticPreview("C:\\repo\\note.txt", DEFAULT_ENABLED_STANDARD_PREVIEWS)).toBeNull();
   });
 
   // Feature: 標準プレビューの自動表示ON/OFF判定

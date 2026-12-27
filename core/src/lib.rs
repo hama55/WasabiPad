@@ -80,9 +80,12 @@ pub use fileio::{is_load_cancelled, Encoding, EncodingId, Eol, LOAD_CANCELLED_ER
 pub use filename::{next_available_path, validate_windows_file_name};
 pub use folder::{tree_metadata, TreeMetadata};
 pub use git_preview::{
-    read_git_branches, read_git_diff, read_git_files, read_git_history, read_git_text_diff,
+    commit_git_file, commit_git_files, read_git_branches, read_git_diff, read_git_file_branches,
+    read_git_file_commit_text_diff, read_git_file_history, read_git_file_worktree_status,
+    read_git_file_worktree_text_diff, read_git_files, read_git_history, read_git_text_diff,
     read_git_worktree_diff, read_git_worktree_files, read_git_worktree_text_diff,
-    resolve_git_worktree_file, GitBranch, GitChangedFile, GitCommit, GitFileDiff, GitHistory,
+    resolve_git_file_target, resolve_git_worktree_file, GitBranch, GitChangedFile, GitCommit,
+    GitCommitResult, GitFileCommit, GitFileDiff, GitFileHistory, GitFileTarget, GitHistory,
 };
 pub use huge_search::{find_all_in_range_snapshot, find_in_snapshot, search_all_in_snapshot};
 pub use hugebuf::BackgroundIndexer;

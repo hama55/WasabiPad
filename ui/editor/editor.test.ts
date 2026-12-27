@@ -186,7 +186,7 @@ describe("Feature: エディタ全て検索", () => {
 function mount(
   initial: string,
   saveImage?: EditorPorts["saveImage"],
-  overrides: Partial<Pick<EditorPorts, "revealInExplorer" | "openInNewTab" | "openInNewWindow" | "openAs" | "registeredCommandPorts" | "openViewer" | "updateViewer" | "closeViewer" | "togglePreview" | "prepareDiagram">> = {},
+  overrides: Partial<Pick<EditorPorts, "openExternalUrl" | "revealInExplorer" | "openInNewTab" | "openInNewWindow" | "openAs" | "registeredCommandPorts" | "openViewer" | "updateViewer" | "closeViewer" | "togglePreview" | "prepareDiagram">> = {},
 ) {
   const host = document.createElement("div");
   document.body.replaceChildren(host);
@@ -202,6 +202,7 @@ function mount(
     onCursor: (line, col) => { events.cursor = [line, col]; },
     onFontChange: (family, size, changed) => { events.fontChanges.push({ family, size, changed }); },
     openExternally: () => {},
+    openExternalUrl: overrides.openExternalUrl,
     openInNewTab: overrides.openInNewTab,
     openInNewWindow: overrides.openInNewWindow,
     openAs: overrides.openAs,
@@ -4382,6 +4383,164 @@ describe("Feature: エディタ上下矢印移動（非表示・折り返し・�
       editor.dispose();
       expect(document.body.querySelector(".editor-search-results")).toBeNull();
     } finally {
+      host.remove();
+    }
+  });
+});
+
+describe("Feature: VirtualEditor 外部Webリンク統合", () => {
+  // Feature: VirtualEditor 外部Webリンク統合
+  // Scenario: 非Markdownの通常テキストファイルでもURLホバーボタンから openExternalUrl を呼ぶ
+  // Given: externalFilePath が "C:\\work\\memo.txt"（markdown=false）で本文に https://example.com がある
+  // When: URL上へ mousemove し、「リンクを開く」ボタンをクリックする
+  // Then: ports.openExternalUrl("https://example.com") が呼ばれる
+  it("Scenario: 非Markdownの通常テキストファイルでもURLホバーボタンからopenExternalUrlを呼ぶ", async () => {
+    const openExternalUrl = vi.fn(async () => {});
+    const { host, editor } = mount("see https://example.com/guide here", undefined, { openExternalUrl });
+    const rectSpy = vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([
+      { left: 60, top: 0, right: 220, bottom: 18, width: 160, height: 18, x: 60, y: 0, toJSON: () => ({}) },
+    ] as unknown as DOMRectList);
+    try {
+      const scroll = host.querySelector<HTMLElement>(".ve-scroll")!;
+      host.getBoundingClientRect = () => ({ left: 0, top: 0, right: 500, bottom: 300, width: 500, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+      scroll.getBoundingClientRect = () => ({ left: 40, top: 0, right: 500, bottom: 300, width: 460, height: 300, x: 40, y: 0, toJSON: () => ({}) });
+      editor.open(1, false, false, "C:\\work\\memo.txt", false);
+      await settle();
+
+      scroll.dispatchEvent(new MouseEvent("mousemove", { clientX: 100, clientY: 10, bubbles: true }));
+      const btn = host.querySelector<HTMLButtonElement>(".ve-link-btn")!;
+      expect(btn).not.toBeNull();
+      expect(btn.hidden).toBe(false);
+
+      btn.click();
+      await settle();
+      expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/guide");
+      expect(btn.hidden).toBe(true);
+    } finally {
+      rectSpy.mockRestore();
+      editor.dispose();
+      host.remove();
+    }
+  });
+
+  // Feature: VirtualEditor 外部Webリンク統合
+  // Scenario: openExternalUrl失敗時はports.onErrorへ通知される
+  // Given: ports.openExternalUrl が reject する
+  // When: 「リンクを開く」ボタンをクリックする
+  // Then: events.errors に message="既定のブラウザで開けませんでした" が記録される
+  it("Scenario: openExternalUrl失敗時はports.onErrorへ通知される", async () => {
+    const openExternalUrl = vi.fn(async () => { throw new Error("launch failed"); });
+    const { host, editor, events } = mount("https://example.com/fail", undefined, { openExternalUrl });
+    const rectSpy = vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([
+      { left: 60, top: 0, right: 220, bottom: 18, width: 160, height: 18, x: 60, y: 0, toJSON: () => ({}) },
+    ] as unknown as DOMRectList);
+    try {
+      const scroll = host.querySelector<HTMLElement>(".ve-scroll")!;
+      host.getBoundingClientRect = () => ({ left: 0, top: 0, right: 500, bottom: 300, width: 500, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+      scroll.getBoundingClientRect = () => ({ left: 40, top: 0, right: 500, bottom: 300, width: 460, height: 300, x: 40, y: 0, toJSON: () => ({}) });
+      editor.open(1, false);
+      await settle();
+
+      scroll.dispatchEvent(new MouseEvent("mousemove", { clientX: 100, clientY: 10, bubbles: true }));
+      host.querySelector<HTMLButtonElement>(".ve-link-btn")!.click();
+      await settle();
+      expect(events.errors).toContainEqual(expect.objectContaining({ message: "既定のブラウザで開けませんでした" }));
+    } finally {
+      rectSpy.mockRestore();
+      editor.dispose();
+      host.remove();
+    }
+  });
+
+  // Feature: VirtualEditor 外部Webリンク統合
+  // Scenario: プライバシーモード中は即閉じ、キャレット近傍の可視URLでも全面無効化される
+  // Given: URLホバーでボタン表示中、かつキャレットがURL直上にある
+  // When: editor.setPrivacyMode(true) を呼び、再度URL上へ mousemove する
+  // Then: ボタンが即閉じ、プライバシーモード解除まで再表示されない
+  it("Scenario: プライバシーモード中は即閉じ全面無効化される", async () => {
+    const { host, editor } = mount("https://example.com/secret");
+    const rectSpy = vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([
+      { left: 60, top: 0, right: 220, bottom: 18, width: 160, height: 18, x: 60, y: 0, toJSON: () => ({}) },
+    ] as unknown as DOMRectList);
+    try {
+      const scroll = host.querySelector<HTMLElement>(".ve-scroll")!;
+      host.getBoundingClientRect = () => ({ left: 0, top: 0, right: 500, bottom: 300, width: 500, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+      scroll.getBoundingClientRect = () => ({ left: 40, top: 0, right: 500, bottom: 300, width: 460, height: 300, x: 40, y: 0, toJSON: () => ({}) });
+      editor.open(1, false);
+      await settle();
+
+      scroll.dispatchEvent(new MouseEvent("mousemove", { clientX: 100, clientY: 10, bubbles: true }));
+      const btn = host.querySelector<HTMLButtonElement>(".ve-link-btn")!;
+      expect(btn.hidden).toBe(false);
+
+      editor.setPrivacyMode(true);
+      expect(btn.hidden).toBe(true);
+      scroll.dispatchEvent(new MouseEvent("mousemove", { clientX: 100, clientY: 10, bubbles: true }));
+      expect(btn.hidden).toBe(true);
+
+      editor.setPrivacyMode(false);
+      scroll.dispatchEvent(new MouseEvent("mousemove", { clientX: 100, clientY: 10, bubbles: true }));
+      expect(btn.hidden).toBe(false);
+    } finally {
+      rectSpy.mockRestore();
+      editor.dispose();
+      host.remove();
+    }
+  });
+
+  // Feature: VirtualEditor 外部Webリンク統合
+  // Scenario: scroll・wheel・mousedown・compositionstart・文字編集・openでボタンが即閉じる
+  // Given: URLホバーでボタン表示中である
+  // When: 各操作を行う
+  // Then: いずれの場合も猶予時間を待たず即座にハイライトとボタンが閉じる
+  it("Scenario: scroll・wheel・mousedown・compositionstart・文字編集・openでボタンが即閉じる", async () => {
+    const { host, editor, type } = mount("https://example.com/a\nline2");
+    const rectSpy = vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([
+      { left: 60, top: 0, right: 220, bottom: 18, width: 160, height: 18, x: 60, y: 0, toJSON: () => ({}) },
+    ] as unknown as DOMRectList);
+    try {
+      const scroll = host.querySelector<HTMLElement>(".ve-scroll")!;
+      const input = host.querySelector<HTMLTextAreaElement>(".ve-input")!;
+      host.getBoundingClientRect = () => ({ left: 0, top: 0, right: 500, bottom: 300, width: 500, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+      scroll.getBoundingClientRect = () => ({ left: 40, top: 0, right: 500, bottom: 300, width: 460, height: 300, x: 40, y: 0, toJSON: () => ({}) });
+      editor.open(2, false);
+      await settle();
+
+      const btn = host.querySelector<HTMLButtonElement>(".ve-link-btn")!;
+      const showBtn = () => {
+        scroll.dispatchEvent(new MouseEvent("mousemove", { clientX: 100, clientY: 10, bubbles: true }));
+        expect(btn.hidden).toBe(false);
+      };
+
+      showBtn();
+      scroll.dispatchEvent(new Event("scroll"));
+      expect(btn.hidden).toBe(true);
+
+      showBtn();
+      scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: 20, bubbles: true, cancelable: true }));
+      expect(btn.hidden).toBe(true);
+
+      showBtn();
+      scroll.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 60, clientY: 10, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      expect(btn.hidden).toBe(true);
+
+      showBtn();
+      input.dispatchEvent(new Event("compositionstart"));
+      expect(btn.hidden).toBe(true);
+      input.dispatchEvent(new Event("compositionend"));
+
+      showBtn();
+      type("x");
+      await settle();
+      expect(btn.hidden).toBe(true);
+
+      showBtn();
+      editor.open(2, false);
+      expect(btn.hidden).toBe(true);
+    } finally {
+      rectSpy.mockRestore();
+      editor.dispose();
       host.remove();
     }
   });

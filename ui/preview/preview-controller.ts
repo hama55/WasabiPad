@@ -3,7 +3,6 @@ import * as api from "../api";
 import {
   externalPreviewAdapterForPath,
   previewSelectionForAdapter,
-  type ExternalPreviewAdapter,
 } from "../shared/external-preview-adapter-model";
 import { createExternalPreviewSession } from "./external-preview-session";
 import { isArchiveFormat } from "../generated/Protocol";
@@ -11,7 +10,7 @@ import type { InlinePreviewPorts } from "./inline-preview";
 import { markdownLinkActionOf } from "./markdown-link-navigation";
 import { showMenu } from "../shared/menu";
 import { MENU_ICON } from "../shared/menu-icons";
-import { basename } from "../shared/path";
+import { basename, comparablePath, isDescendantPath, parentDirectory } from "../shared/path";
 import {
   effectivePreviewFormat,
   isCurrentPreviewDocument,
@@ -19,7 +18,6 @@ import {
   shouldKeepPreviewFullscreen,
   shouldReopenBinaryPreviewOnSourceChange,
   shouldResendPreviewOnRestore,
-  type PreviewDocument,
   type PreviewPlacement,
 } from "../shared/preview-layout";
 import {
@@ -29,11 +27,13 @@ import { createRegisteredCommandMenu } from "../settings/registered-command-menu
 import {
   classificationPathOf,
   documentPathOf,
+  isFolderDraftInfo,
   type DocumentSession,
 } from "../document/session";
 import { flushSettings, getSetting, setSetting } from "../settings/settings";
 import {
   isAssetViewerFormat,
+  isGitPreviewPath,
   isStandardPreviewAutoOpenEnabled,
   isStandardPreviewEnabled,
   resolvePreviewToggleTarget,
@@ -43,7 +43,7 @@ import {
   viewerFormatSpec,
   type EnabledStandardPreviews,
 } from "../shared/viewer-formats";
-import type { GitPreviewTarget } from "../viewer/viewer-git";
+import type { GitPreviewMode, GitPreviewPayloadData, GitPreviewTarget } from "../viewer/viewer-git";
 import type {
   ManagedPreviewDocument,
   OpenPreviewFormatOptions,
@@ -100,7 +100,98 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
   const dynamicHtmlByTab = new Map<string, string | null>();
   let gitPreviewTarget: (GitPreviewTarget & { token: string }) | null = null;
   let gitSelectionGeneration = 0;
+  let gitFileProbeGeneration = 0;
+  let probedGitFileSourcePath: string | null = null;
+  let activeGitFileContext: (api.GitFileTarget & { filePath: string }) | null = null;
+  let fileGitPreviewToken: string | null = null;
+  let lastSyncedSession: Readonly<DocumentSession> | null = null;
   let previewRequestGeneration = 0;
+
+  function collectWindowDirtyPaths(session: Readonly<DocumentSession>): string[] {
+    return session.dirty && session.savePath && session.archivePath === null && session.archiveEntry === null
+      ? [session.savePath]
+      : [];
+  }
+
+  function scopedDirtyFiles(
+    session: Readonly<DocumentSession>,
+    mode: GitPreviewMode,
+    repoRoot: string | null,
+    filePath: string | null,
+  ): string[] {
+    const dirty = collectWindowDirtyPaths(session);
+    if (dirty.length === 0) return [];
+    if (mode === "file") {
+      if (!filePath) return [];
+      const target = comparablePath(filePath);
+      return dirty.filter((p) => comparablePath(p) === target);
+    }
+    if (!repoRoot) return [];
+    const normalizedRoot = comparablePath(repoRoot);
+    return dirty.filter((p) => comparablePath(p) === normalizedRoot || isDescendantPath(p, repoRoot));
+  }
+
+  function syncGitDirtyState(session: Readonly<DocumentSession>) {
+    const inlinePreview = host.getInlinePreview();
+    if (gitPreviewTarget && previewDocument?.format === "git" && previewDocument.gitMode !== "file") {
+      inlinePreview.setGitDirtyFiles?.(
+        scopedDirtyFiles(session, "repo", parentDirectory(gitPreviewTarget.path), null),
+      );
+      return;
+    }
+    if (previewDocument?.format === "git" && previewDocument.gitMode === "file" && activeGitFileContext) {
+      inlinePreview.setGitDirtyFiles?.(
+        scopedDirtyFiles(session, "file", activeGitFileContext.repoRoot, activeGitFileContext.filePath),
+      );
+      return;
+    }
+    inlinePreview.setGitDirtyFiles?.([]);
+  }
+
+  function probeGitFileContext(session: Readonly<DocumentSession>, force = false) {
+    const inlinePreview = host.getInlinePreview();
+    const candidatePath = session.savePath;
+    if (
+      !candidatePath
+      || session.archivePath !== null
+      || session.archiveEntry !== null
+      || isFolderDraftInfo({ path: session.displayPath, folder_root: session.folderRoot })
+      || isGitPreviewPath(candidatePath)
+      || !isStandardPreviewEnabled("git", getSetting("enabledStandardPreviews"))
+    ) {
+      gitFileProbeGeneration++;
+      probedGitFileSourcePath = null;
+      activeGitFileContext = null;
+      inlinePreview.setGitFileAvailable?.(false, null);
+      return;
+    }
+    if (!force && probedGitFileSourcePath !== null && comparablePath(probedGitFileSourcePath) === comparablePath(candidatePath)) {
+      inlinePreview.setGitFileAvailable?.(activeGitFileContext !== null, candidatePath);
+      return;
+    }
+    const probeGen = ++gitFileProbeGeneration;
+    const ownerTabId = host.getTabs()?.state.activeId ?? null;
+    probedGitFileSourcePath = candidatePath;
+    activeGitFileContext = null;
+    inlinePreview.setGitFileAvailable?.(false, candidatePath);
+    if (typeof api.resolveGitFileTarget !== "function") return;
+    void api.resolveGitFileTarget(candidatePath).then((target) => {
+      if (
+        probeGen !== gitFileProbeGeneration
+        || ownerTabId !== (host.getTabs()?.state.activeId ?? null)
+        || !host.getDoc().current.savePath
+        || comparablePath(host.getDoc().current.savePath!) !== comparablePath(candidatePath)
+      ) {
+        return;
+      }
+      activeGitFileContext = target ? { ...target, filePath: candidatePath } : null;
+      inlinePreview.setGitFileAvailable?.(activeGitFileContext !== null, candidatePath);
+    }).catch(() => {
+      if (probeGen !== gitFileProbeGeneration) return;
+      activeGitFileContext = null;
+      inlinePreview.setGitFileAvailable?.(false, candidatePath);
+    });
+  }
   const previewReplacementLifecycle = createPreviewReplacementLifecycle();
   let openingPreviewRequestGeneration: number | null = null;
   let pendingPreviewClear: Promise<void> = Promise.resolve();
@@ -171,6 +262,14 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
 
   function handleEnabledStandardPreviewsChange(enabled: EnabledStandardPreviews) {
     host.getInlinePreview().setEnabledStandardPreviews(enabled);
+    if (!isStandardPreviewEnabled("git", enabled)) {
+      gitFileProbeGeneration++;
+      probedGitFileSourcePath = null;
+      activeGitFileContext = null;
+      host.getInlinePreview().setGitFileAvailable?.(false, null);
+    } else if (lastSyncedSession) {
+      probeGitFileContext(lastSyncedSession, true);
+    }
     if (previewDocument && !previewDocument.externalAdapter && !isStandardPreviewEnabled(previewDocument.format, enabled)) {
       if (previewDocument.format === "git") gitPreviewTarget = null;
       clearPreview(host.getDoc().current);
@@ -229,7 +328,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     }
     if (gitPreviewTarget && (!previewAvailable || previewDocument?.format !== "git")) {
       gitPreviewTarget.collapsed = false;
-      openPreviewFormat(doc.current, gitPreviewTarget.path, "git", null, { placement });
+      openPreviewFormat(doc.current, gitPreviewTarget.path, "git", null, { placement, gitMode: "repo" });
       return;
     }
     if (!previewAvailable) {
@@ -299,10 +398,13 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     openingPreviewRequestGeneration = null;
     cancelPendingExternalPreviewRequest();
     const previousPreviewDocument = keepCurrentUntilOpened ? previewDocument : null;
-    const document: PreviewDocument & { externalAdapter?: ExternalPreviewAdapter; binaryMemory?: boolean } = {
+    const isRepoGit = format === "git" && options.gitMode !== "file" && gitPreviewTarget?.path === path;
+    const gitMode: GitPreviewMode | undefined = format === "git" ? (isRepoGit ? "repo" : "file") : undefined;
+    const document: ManagedPreviewDocument = {
       ownerTabId: host.getTabs()?.state.activeId ?? null,
       path,
       format,
+      ...(gitMode ? { gitMode } : {}),
     };
     if (externalAdapter) document.externalAdapter = externalAdapter;
     const requestGeneration = ++previewRequestGeneration;
@@ -316,7 +418,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     const pendingContentClear = keepCurrentUntilOpened ? Promise.resolve() : inlinePreview.clear();
     const isCurrentRequest = () => requestGeneration === previewRequestGeneration
       && document.ownerTabId === (host.getTabs()?.state.activeId ?? null)
-      && document.path === (format === "git" ? gitPreviewTarget?.path : documentPathOf(host.getDoc().current));
+      && document.path === (isRepoGit ? gitPreviewTarget?.path : documentPathOf(host.getDoc().current));
     previewDocument = document;
     openingPreviewRequestGeneration = requestGeneration;
     const initialStatus = {
@@ -401,7 +503,13 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
           }
         }
         if (!isCurrentRequest()) return;
-        const resolvedSource = resolvePreviewSource(resolvedFormat, session, path, effectiveExtension);
+        const resolvedSource = resolvePreviewSource(
+          resolvedFormat,
+          session,
+          path,
+          effectiveExtension,
+          document.gitMode ?? "repo",
+        );
         const binaryMemory = resolvedSource.binaryMemory;
         if (resolvedFormat === "binary") document.binaryMemory = binaryMemory;
         inlinePreview.setHtmlMode(document.ownerTabId !== null
@@ -461,10 +569,11 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
           clearDisplayedExternalPreviewOutput();
         }
         previewDocument = document;
-        if (resolvedFormat === "git" && gitPreviewTarget?.collapsed) {
+        if (resolvedFormat === "git" && document.gitMode === "repo" && gitPreviewTarget?.collapsed) {
           previewCollapsed = true;
           host.updatePreviewVisibility();
         }
+        syncGitDirtyState(session);
         const nextDisplayedSource = generatedOutputPath && resolvedExternalKind === "sibling"
           ? `同じフォルダの ${basename(generatedOutputPath)} を表示中` : null;
         externalSession.setDisplayedSource(nextDisplayedSource);
@@ -556,7 +665,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       return;
     }
     gitPreviewTarget = { path, documentPath, collapsed: false, token: window.crypto.randomUUID() };
-    openPreviewFormat(session, path, "git");
+    openPreviewFormat(session, path, "git", null, { gitMode: "repo" });
   }
 
   async function navigateTreeEntry(relPath: string, openAs?: api.OpenAs) {
@@ -573,6 +682,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
   }
 
   function syncPreviewDocument(session: Readonly<DocumentSession>, force = false, fragment: string | null = null) {
+    lastSyncedSession = session;
     const path = documentPathOf(session);
     const activeTabId = host.getTabs()?.state.activeId ?? null;
     const enabledStandardPreviews = getSetting("enabledStandardPreviews");
@@ -586,13 +696,16 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
           host.updatePreviewVisibility();
         }
         if (!gitPreviewTarget.collapsed && !isCurrentPreviewDocument(previewDocument, activeTabId, gitPreviewTarget.path)) {
-          openPreviewFormat(session, gitPreviewTarget.path, "git");
+          openPreviewFormat(session, gitPreviewTarget.path, "git", null, { gitMode: "repo" });
         }
+        syncGitDirtyState(session);
         return;
       } else {
         gitPreviewTarget = null;
       }
     }
+    probeGitFileContext(session);
+    if (previewDocument?.format === "git") syncGitDirtyState(session);
     if (previewDocument?.format === "video" && !isCurrentPreviewDocument(previewDocument, activeTabId, path)) {
       host.getInlinePreview().setVisibility(false, true);
     }
@@ -712,6 +825,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       return undefined;
     }),
     onGitOpenFile: (path, commit, file) => host.runBackground("現在の作業ファイルを開けませんでした", async () => {
+      if (previewDocument?.gitMode !== "repo") return;
       const target = gitPreviewTarget;
       const tabs = host.getTabs()!;
       const owner = tabs.state.activeId;
@@ -758,6 +872,28 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
         return;
       }
       const session = host.getDoc().current;
+      if (format === "git") {
+        if (
+          !session.savePath
+          || session.archivePath !== null
+          || session.archiveEntry !== null
+          || isGitPreviewPath(session.savePath)
+          || !activeGitFileContext
+          || comparablePath(activeGitFileContext.filePath) !== comparablePath(session.savePath)
+        ) {
+          host.notifyStatusbar("このファイルではGitプレビューを表示できません");
+          return;
+        }
+        fileGitPreviewToken = window.crypto.randomUUID();
+        openPreviewFormat(
+          session,
+          documentPathOf(session),
+          "git",
+          null,
+          { gitMode: "file", keepPreviewRange: true, errorTitle: "Gitプレビューを表示できませんでした" },
+        );
+        return;
+      }
       openPreviewFormat(
         session,
         documentPathOf(session),
@@ -874,9 +1010,40 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
     const path = documentPathOf(session);
     const ownerTabId = host.getTabs()?.state.activeId ?? null;
     if (format === "git") {
-      if (!gitPreviewTarget || !isCurrentRequest()) return null;
-      text = JSON.stringify({ token: gitPreviewTarget.token });
-      selection = null;
+      if (!isCurrentRequest()) return null;
+      if (previewDocument?.gitMode === "file") {
+        if (
+          !activeGitFileContext
+          || !fileGitPreviewToken
+          || !session.savePath
+          || comparablePath(activeGitFileContext.filePath) !== comparablePath(session.savePath)
+        ) {
+          return null;
+        }
+        const payloadData: GitPreviewPayloadData = {
+          token: fileGitPreviewToken,
+          mode: "file",
+          gitPath: activeGitFileContext.gitDirPath,
+          repoRoot: activeGitFileContext.repoRoot,
+          filePath: activeGitFileContext.filePath,
+          relPath: activeGitFileContext.relPath,
+          dirtyFiles: scopedDirtyFiles(session, "file", activeGitFileContext.repoRoot, activeGitFileContext.filePath),
+        };
+        text = JSON.stringify(payloadData);
+        selection = null;
+      } else {
+        if (!gitPreviewTarget) return null;
+        const repoRoot = parentDirectory(gitPreviewTarget.path);
+        const payloadData: GitPreviewPayloadData = {
+          token: gitPreviewTarget.token,
+          mode: "repo",
+          gitPath: gitPreviewTarget.path,
+          ...(repoRoot ? { repoRoot } : {}),
+          dirtyFiles: scopedDirtyFiles(session, "repo", repoRoot, null),
+        };
+        text = JSON.stringify(payloadData);
+        selection = null;
+      }
     }
     if (format === "video") {
       if (session.archivePath !== null || session.archiveEntry !== null) return null;
@@ -973,6 +1140,23 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
       if (owner && dynamicHtmlByTab.get(owner) !== documentPathOf(session)) dynamicHtmlByTab.delete(owner);
       syncPreviewDocument(session, !keepViewers, fragment);
     },
+    onDocumentSaved: (session) => {
+      lastSyncedSession = session;
+      probeGitFileContext(session, true);
+      if (previewDocument?.format === "git" && host.isPreviewShown() && session.savePath) {
+        if (previewDocument.gitMode === "file") {
+          if (activeGitFileContext && comparablePath(activeGitFileContext.filePath) === comparablePath(session.savePath)) {
+            host.getInlinePreview().refreshGit();
+          }
+        } else if (gitPreviewTarget) {
+          const repoRoot = parentDirectory(gitPreviewTarget.path);
+          if (repoRoot && (comparablePath(session.savePath) === comparablePath(repoRoot) || isDescendantPath(session.savePath, repoRoot))) {
+            host.getInlinePreview().refreshGit();
+          }
+        }
+      }
+      syncGitDirtyState(session);
+    },
     onTabsChanged: (tabIds) => {
       for (const owner of dynamicHtmlByTab.keys()) {
         if (!tabIds.includes(owner)) dynamicHtmlByTab.delete(owner);
@@ -997,7 +1181,7 @@ export function createPreviewController(host: PreviewControllerHost): PreviewCon
         collapsed: !autoOpenGit,
         token: window.crypto.randomUUID(),
       };
-      if (autoOpenGit) openPreviewFormat(session, gitPreviewTarget.path, "git");
+      if (autoOpenGit) openPreviewFormat(session, gitPreviewTarget.path, "git", null, { gitMode: "repo" });
     },
   };
 }

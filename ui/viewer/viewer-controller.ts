@@ -9,7 +9,12 @@ import { basename } from "../shared/path";
 import { imageUrlFromPathWithCacheBust } from "./viewer-image-source";
 import { createSqlitePreviewController } from "./viewer-sqlite";
 import { createVideoPreview } from "./viewer-video";
-import { createGitPreviewController, type GitPreviewPorts } from "./viewer-git";
+import {
+  createGitPreviewController,
+  type GitPreviewMode,
+  type GitPreviewPayloadData,
+  type GitPreviewPorts,
+} from "./viewer-git";
 import { createOfficePreviewController, type OfficePreviewPorts } from "./viewer-office";
 import {
   createBinaryPreviewController,
@@ -50,6 +55,7 @@ export interface ViewerActiveSession {
   dispose(): void;
   openFind?(): boolean;
   setVisible?(visible: boolean, reset?: boolean): void;
+  setDirtyFiles?(files: string[]): void;
   refresh?(): void | Promise<unknown>;
   refreshLayout?(): void;
   onWheel?(event: WheelEvent): boolean;
@@ -98,7 +104,7 @@ const SESSION_DISPOSE_POLICY: Partial<Record<
   ViewerActiveSession["id"],
   { readonly format: ViewerFormat; readonly disposeOnSourceChange: boolean }
 >> = {
-  git: { format: "git", disposeOnSourceChange: false },
+  git: { format: "git", disposeOnSourceChange: true },
   office: { format: "office", disposeOnSourceChange: true },
   sqlite: { format: "sqlite", disposeOnSourceChange: false },
   binary: { format: "binary", disposeOnSourceChange: true },
@@ -261,16 +267,39 @@ export async function renderGitSession(
   return runAsyncSessionRender(host, async (generation, commitSession) => {
     try {
       if (!state.sourcePath || state.archivePath !== null || state.archiveEntry !== null) {
-        throw new Error("Git履歴には実 .git 項目が必要です");
+        throw new Error("Git履歴には実ファイルまたは実 .git 項目が必要です");
       }
-      const input = JSON.parse(text);
+      const input = JSON.parse(text) as Partial<GitPreviewPayloadData>;
       if (typeof input.token !== "string") throw new Error("Git履歴の表示データが不正です");
-      const controller = createGitPreviewController(host.content, host.summary, state.sourcePath, ports);
+      const mode: GitPreviewMode = input.mode === "file" ? "file" : "repo";
+      const gitPath = mode === "file" ? input.gitPath : (input.gitPath ?? state.sourcePath);
+      if (typeof gitPath !== "string" || !gitPath) {
+        throw new Error("Git履歴の表示データが不正です");
+      }
+      const fileTarget = mode === "file"
+        ? (() => {
+          const filePath = typeof input.filePath === "string" && input.filePath ? input.filePath : state.sourcePath;
+          if (!filePath || typeof input.repoRoot !== "string" || typeof input.relPath !== "string" || !input.relPath) {
+            throw new Error("Git履歴の表示データが不正です");
+          }
+          return { repoRoot: input.repoRoot, filePath, relPath: input.relPath };
+        })()
+        : undefined;
+      const dirtyFiles = Array.isArray(input.dirtyFiles)
+        ? input.dirtyFiles.filter((item): item is string => typeof item === "string")
+        : undefined;
+      const controller = createGitPreviewController(host.content, host.summary, gitPath, ports, {
+        mode,
+        repoRoot: typeof input.repoRoot === "string" ? input.repoRoot : undefined,
+        fileTarget,
+        initialDirtyFiles: dirtyFiles,
+      });
       commitSession({
         id: "git",
         disposeBeforeNextRender: true,
         dispose: () => controller.dispose(),
         setVisible: (visible) => controller.setVisible(visible),
+        setDirtyFiles: (files) => controller.setDirtyFiles(files),
         refresh: () => controller.refresh(),
         handleContextMenu: onContextMenu,
       });

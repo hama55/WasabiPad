@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createGitPreviewController, resetGitDiffPreviewViewState } from "./viewer-git";
 import { createDiffPreviewController, resetDiffPreviewViewState } from "./viewer-diff";
 import type { GitHistory, TextDiffResult } from "../api";
+
+const viewerCss = readFileSync(resolve(process.cwd(), "ui/viewer.css"), "utf8");
 
 function makeAddedDiff(line: string, extra?: Partial<TextDiffResult>): TextDiffResult {
   return {
@@ -28,16 +32,19 @@ const commitB = "b".repeat(40);
 function history(ids = [commitA], branch: string | null = "main"): GitHistory {
   return { head: ids[0] ?? null, branch, commits: ids.map(oid => ({ oid, author: "Author", date: "2026-10-04T12:00:00+09:00", message: oid === commitA ? "first" : "second" })), hasMore: false };
 }
-function mount(overrides: Partial<Parameters<typeof createGitPreviewController>[3]> = {}) {
+function mount(
+  overrides: Partial<Parameters<typeof createGitPreviewController>[3]> = {},
+  options?: Parameters<typeof createGitPreviewController>[4],
+) {
   const host = document.createElement("div");
   const ports = {
     branches: vi.fn(async () => []), worktreeFiles: vi.fn(async () => []), worktreeDiff: vi.fn(async () => makeAddedDiff("saved")),
     history: vi.fn(async () => history()),
     files: vi.fn(async () => [{ path: "one.txt", oldPath: null, status: "M" }, { path: "two.txt", oldPath: null, status: "A" }]),
     diff: vi.fn(async (_path: string, _commit: string, file: string, _fullContext: boolean) => makeAddedDiff(file)),
-    getRatio: () => 0.4, saveRatio: vi.fn(), ...overrides,
+    getRatio: () => 0.3, saveRatio: vi.fn(), ...overrides,
   };
-  const controller = createGitPreviewController(host, document.createElement("span"), "C:/repo/.git", ports);
+  const controller = createGitPreviewController(host, document.createElement("span"), "C:/repo/.git", ports, options);
   return { host, ports, controller };
 }
 const fileButton = (host: HTMLElement, file: string) => host.querySelector<HTMLButtonElement>(`button[data-file="${file}"]`)!;
@@ -295,29 +302,52 @@ describe("Feature: Git履歴プレビュー画面", () => {
     missing.controller.dispose();
   });
 
-  // Given: 上40%の上下分割
-  // When: 境界をキーボードで下へ移動する
-  // Then: 比率を調整して保存する
+  // Feature: Git履歴プレビュー左右分割リサイズ
+  // Scenario: 分割位置はキーボードの左右矢印で調整して保存できる
+  // Given: 左30%の左右分割
+  // When: 境界をキーボードで右・左・上・下へ操作する
+  // Then: 左右矢印のみ比率を調整して保存し、上下矢印は無視する
   it("Scenario: 分割位置はキーボードでも調整して保存できる", () => {
     const { host, ports, controller } = mount();
-    host.querySelector("[role=separator]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    expect(ports.saveRatio).toHaveBeenCalledWith(0.45);
-    expect(host.querySelector("[role=separator]")!.getAttribute("aria-valuenow")).toBe("45");
+    const separator = host.querySelector<HTMLElement>("[role=separator]")!;
+    const root = host.querySelector<HTMLElement>(".git-preview")!;
+    expect(separator.getAttribute("aria-orientation")).toBe("vertical");
+    expect(separator.getAttribute("aria-label")).toBe("Gitプレビュー履歴ペインの幅");
+    separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(ports.saveRatio).toHaveBeenCalledWith(0.35);
+    expect(separator.getAttribute("aria-valuenow")).toBe("35");
+    expect(root.style.gridTemplateColumns).toBe("minmax(0, 0.35fr) 6px minmax(0, 0.65fr)");
+    separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(ports.saveRatio).toHaveBeenCalledWith(0.3);
+    expect(separator.getAttribute("aria-valuenow")).toBe("30");
+    (ports.saveRatio as ReturnType<typeof vi.fn>).mockClear();
+    separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(ports.saveRatio).not.toHaveBeenCalled();
+    expect(separator.getAttribute("aria-valuenow")).toBe("30");
     controller.dispose();
   });
-  // Given: mainの履歴と変更ファイルがある
+  // Feature: Git履歴プレビュー初期表示
+  // Scenario: 未コミット0件の初回は未コミット欄と最新コミットを左ペインに展開し右ペインに差分を表示する
+  // Given: mainの履歴と変更ファイルがあり、未コミットは0件
   // When: Gitプレビューを開く
-  // Then: 上段にブランチと最新コミットを展開し下段に最初の差分を表示する
-  it("Scenario: 初回は最新コミットの最初の変更ファイルを上下分割で表示する", async () => {
+  // Then: 左右分割（左30%）で未コミット欄（「変更なし」）と最新コミットを展開し、右ペインに最初の差分を表示する
+  it("Scenario: 初回は未コミット0件でも未コミット欄と最新コミットを左右分割で表示する", async () => {
     const host = document.createElement("div");
     const controller = createGitPreviewController(host, document.createElement("span"), "C:/repo/.git", {
       branches: async () => [], worktreeFiles: async () => [], worktreeDiff: async () => makeAddedDiff(""),
       history: async () => ({ head: "a".repeat(40), branch: "main", commits: [{ oid: "a".repeat(40), author: "Author", date: "2026-10-04T12:00:00+09:00", message: "first" }], hasMore: false }),
       files: async () => [{ path: "note.txt", oldPath: null, status: "A" }],
       diff: async () => makeAddedDiff("hello"),
-      getRatio: () => 0.4, saveRatio: vi.fn(),
+      getRatio: () => 0.3, saveRatio: vi.fn(),
     });
     await controller.load();
+    const root = host.querySelector<HTMLElement>(".git-preview")!;
+    expect(root.style.gridTemplateColumns).toBe("minmax(0, 0.3fr) 6px minmax(0, 0.7fr)");
+    expect(root.style.gridTemplateRows).toBe("");
+    const worktree = host.querySelector<HTMLDetailsElement>('details[data-commit="worktree"]')!;
+    expect(worktree.open).toBe(true);
+    expect(worktree.textContent).toContain("変更なし");
     expect(host.querySelector(".git-history")?.textContent).toContain("main");
     expect(host.querySelector<HTMLDetailsElement>(".git-commits details[data-commit]")?.open).toBe(true);
     expect(host.querySelector(".git-diff")?.textContent).toContain("hello");
@@ -426,5 +456,365 @@ describe("Feature: Git履歴プレビュー画面", () => {
       host.remove();
       externalInput.remove();
     }
+  });
+
+  // Feature: Git履歴プレビューの未コミット初期展開
+  // Scenario: 空リポジトリでも未コミット欄を初期展開し「変更なし」を表示する
+  // Given: 未コミット0件かつコミット0件
+  // When: Gitプレビューを読み込む
+  // Then: 未コミット欄が開いて「変更なし」を表示し、履歴欄は「コミットがありません」になる
+  it("Scenario: 空リポジトリでも未コミット欄を初期展開し変更なしを表示する", async () => {
+    const { host, controller } = mount({ history: async () => history([]), worktreeFiles: async () => [] });
+    await controller.load();
+    const worktree = host.querySelector<HTMLDetailsElement>('details[data-commit="worktree"]')!;
+    expect(worktree.open).toBe(true);
+    expect(worktree.textContent).toContain("変更なし");
+    expect(host.querySelector(".git-commits")?.textContent).toContain("コミットがありません");
+    controller.dispose();
+  });
+
+  // Feature: Git履歴プレビューの未コミット初期展開
+  // Scenario: ブランチ切替時は未コミット件数に関わらず未コミットと最新コミットを展開する
+  // Examples: 未コミット0件 / 未コミット1件以上
+  // Given: mainで未コミット欄を手動で閉じた状態、otherブランチ（commitB）がある
+  // When: ブランチ一覧からotherを選択する
+  // Then: 未コミット欄とcommitBの両方が展開され、右ペインにcommitBの1件目差分を表示する
+  it.each([
+    { label: "0件", worktreeFiles: [] as { path: string; oldPath: null; status: string }[], expectedText: "変更なし" },
+    { label: "1件以上", worktreeFiles: [{ path: "dirty.txt", oldPath: null, status: "M" }], expectedText: "dirty.txt" },
+  ])("Scenario: ブランチ切替時は未コミット$labelでも未コミットと最新コミットを展開する", async ({ worktreeFiles, expectedText }) => {
+    const { host, controller } = mount({
+      branches: async () => [{ name: "other", oid: commitB, remote: false }],
+      worktreeFiles: async () => worktreeFiles,
+      history: async (_path, head) => head === commitB ? history([commitB], "other") : history([commitA], "main"),
+      files: async (_path, commit) => [{ path: commit === commitB ? "other-file.txt" : "main-file.txt", oldPath: null, status: "M" }],
+    });
+    await controller.load();
+    const worktree = host.querySelector<HTMLDetailsElement>('details[data-commit="worktree"]')!;
+    worktree.open = false;
+    worktree.dispatchEvent(new Event("toggle"));
+    host.querySelector<HTMLButtonElement>('button[aria-label="閲覧ブランチを選択"]')!.click();
+    await vi.waitFor(() => expect(host.querySelector('button[data-branch="other"]')).not.toBeNull());
+    host.querySelector<HTMLButtonElement>('button[data-branch="other"]')!.click();
+    await vi.waitFor(() => expect(host.querySelector(".git-diff")?.textContent).toContain("other-file.txt"));
+    expect(worktree.open).toBe(true);
+    expect(worktree.textContent).toContain(expectedText);
+    expect(host.querySelector<HTMLDetailsElement>(`details[data-commit="${commitB}"]`)?.open).toBe(true);
+    controller.dispose();
+  });
+
+  // Feature: Git履歴プレビューの未コミット初期展開
+  // Scenario: 外部ブランチ変更の更新時は閉じた未コミット欄を再展開する
+  // Given: main（未コミット0件）で未コミット欄を手動で閉じた状態
+  // When: 外部操作でotherブランチへ切り替わった状態でrefresh()する
+  // Then: 未コミット欄とother最新コミットが展開される
+  it("Scenario: 外部ブランチ変更の更新時は閉じた未コミット欄を再展開する", async () => {
+    let current = history([commitA], "main");
+    const { host, controller } = mount({
+      worktreeFiles: async () => [],
+      history: async () => current,
+      files: async (_path, commit) => [{ path: commit === commitB ? "other-file.txt" : "main-file.txt", oldPath: null, status: "M" }],
+    });
+    await controller.load();
+    const worktree = host.querySelector<HTMLDetailsElement>('details[data-commit="worktree"]')!;
+    worktree.open = false;
+    worktree.dispatchEvent(new Event("toggle"));
+    current = history([commitB], "other");
+    await controller.refresh();
+    expect(worktree.open).toBe(true);
+    expect(worktree.textContent).toContain("変更なし");
+    expect(host.querySelector<HTMLDetailsElement>(`details[data-commit="${commitB}"]`)?.open).toBe(true);
+    expect(host.querySelector(".git-diff")?.textContent).toContain("other-file.txt");
+    controller.dispose();
+  });
+
+  // Feature: Git履歴プレビューの未コミット初期展開
+  // Scenario: 再表示すると手動で閉じた未コミット欄が初期展開に戻る
+  // Given: 初回表示（未コミット0件）後に未コミット欄を手動で閉じた状態
+  // When: setVisible(false) の後に setVisible(true) で再表示する
+  // Then: 未コミット欄と最新コミットが再び初期展開され、右ペインに差分を表示する
+  it("Scenario: 再表示すると手動で閉じた未コミット欄が初期展開に戻る", async () => {
+    const { host, ports, controller } = mount({ worktreeFiles: async () => [] });
+    await controller.load();
+    const worktree = host.querySelector<HTMLDetailsElement>('details[data-commit="worktree"]')!;
+    worktree.open = false;
+    worktree.dispatchEvent(new Event("toggle"));
+    const historyCallsBefore = (ports.history as ReturnType<typeof vi.fn>).mock.calls.length;
+    controller.setVisible(false);
+    controller.setVisible(true);
+    await vi.waitFor(() => {
+      expect((ports.history as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(historyCallsBefore);
+      expect(worktree.open).toBe(true);
+    });
+    expect(worktree.textContent).toContain("変更なし");
+    expect(host.querySelector<HTMLDetailsElement>(`details[data-commit="${commitA}"]`)?.open).toBe(true);
+    expect(host.querySelector(".git-diff")?.textContent).toContain("one.txt");
+    controller.dispose();
+  });
+
+  // Feature: Git履歴プレビューの未コミット初期展開
+  // Scenario: 更新ボタン押下時は未コミット欄の手動開閉を維持する
+  // Given: 同一ブランチで未コミット欄を手動で閉じた状態
+  // When: refresh() を実行する
+  // Then: 手動で閉じた未コミット欄は閉じたまま維持される
+  it("Scenario: 更新ボタン押下時は未コミット欄の手動閉を維持する", async () => {
+    const { host, controller } = mount({ worktreeFiles: async () => [] });
+    await controller.load();
+    const worktree = host.querySelector<HTMLDetailsElement>('details[data-commit="worktree"]')!;
+    worktree.open = false;
+    worktree.dispatchEvent(new Event("toggle"));
+    await controller.refresh();
+    expect(worktree.open).toBe(false);
+    controller.dispose();
+  });
+
+  // Feature: Git履歴プレビュー左右分割リサイズ
+  // Scenario: 分割比率はセパレータの左右境界値でクランプされる
+  // Given: 左比率0.15または0.85のGitプレビュー
+  // When: 境界外方向へArrowLeftまたはArrowRightを押す
+  // Then: 0.15〜0.85の範囲にクランプして保存する
+  it("Scenario: 分割比率はセパレータの左右境界値でクランプされる", () => {
+    const min = mount({ getRatio: () => 0.15 });
+    min.host.querySelector("[role=separator]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(min.ports.saveRatio).toHaveBeenCalledWith(0.15);
+    expect(min.host.querySelector("[role=separator]")!.getAttribute("aria-valuenow")).toBe("15");
+    min.controller.dispose();
+
+    const max = mount({ getRatio: () => 0.85 });
+    max.host.querySelector("[role=separator]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(max.ports.saveRatio).toHaveBeenCalledWith(0.85);
+    expect(max.host.querySelector("[role=separator]")!.getAttribute("aria-valuenow")).toBe("85");
+    max.controller.dispose();
+  });
+
+  // Feature: Git履歴プレビュー左右分割リサイズ
+  // Scenario: セパレータの左右ドラッグで比率を調整しpointerup時に保存する
+  // Given: 幅1000pxのGitプレビュー（左端100px、初期比率0.3）
+  // When: セパレータをpointerdown→clientX=550へpointermove→pointerupする
+  // Then: 移動中は0.45fr/0.55frに更新され保存されず、pointerupで0.45が保存される
+  it("Scenario: セパレータの左右ドラッグで比率を調整しpointerup時に保存する", () => {
+    const { host, ports, controller } = mount();
+    const root = host.querySelector<HTMLElement>(".git-preview")!;
+    const separator = host.querySelector<HTMLElement>("[role=separator]")!;
+    root.getBoundingClientRect = () => ({ left: 100, right: 1100, top: 0, bottom: 600, width: 1000, height: 600, x: 100, y: 0, toJSON: () => ({}) });
+    let captured = false;
+    separator.setPointerCapture = () => { captured = true; };
+    separator.hasPointerCapture = () => captured;
+    separator.releasePointerCapture = () => { captured = false; };
+    const PointerEventCtor = window.PointerEvent ?? MouseEvent;
+    separator.dispatchEvent(new PointerEventCtor("pointerdown", { button: 0, clientX: 400, bubbles: true }));
+    separator.dispatchEvent(new PointerEventCtor("pointermove", { clientX: 550, clientY: 999, bubbles: true }));
+    expect(root.style.gridTemplateColumns).toBe("minmax(0, 0.45fr) 6px minmax(0, 0.55fr)");
+    expect(ports.saveRatio).not.toHaveBeenCalled();
+    separator.dispatchEvent(new PointerEventCtor("pointerup", { clientX: 550, bubbles: true }));
+    expect(ports.saveRatio).toHaveBeenCalledTimes(1);
+    expect(ports.saveRatio).toHaveBeenCalledWith(0.45);
+    controller.dispose();
+  });
+
+  // Feature: Git履歴プレビュー左右分割リサイズ
+  // Scenario: 履歴ペイン内の左右矢印は詳細開閉のみ行い分割比率を変更しない
+  // Given: 履歴ペイン内の未コミットsummaryにフォーカスがある
+  // When: ArrowLeft と ArrowRight を順に押す
+  // Then: 未コミット欄の開閉だけが切り替わり、分割比率は変更・保存されない
+  it("Scenario: 履歴ペイン内の左右矢印は詳細開閉のみ行い分割比率を変更しない", async () => {
+    const { host, ports, controller } = mount({ worktreeFiles: async () => [] });
+    await controller.load();
+    const worktree = host.querySelector<HTMLDetailsElement>('details[data-commit="worktree"]')!;
+    const summaryEl = worktree.querySelector("summary")!;
+    summaryEl.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(worktree.open).toBe(false);
+    summaryEl.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(worktree.open).toBe(true);
+    expect(ports.saveRatio).not.toHaveBeenCalled();
+    expect(host.querySelector("[role=separator]")!.getAttribute("aria-valuenow")).toBe("30");
+    controller.dispose();
+  });
+
+  // Feature: Git履歴プレビュー左右分割レイアウト
+  // Scenario: 狭い幅でも自動上下フォールバックせず左右分割を維持する
+  // Given: 左右分割のGitプレビューとviewer.css
+  // When: 初期描画とCSS定義を確認する
+  // Then: gridTemplateColumnsのみ設定され、.git-previewは1行グリッド・min-width:0、.git-separatorはew-resizeを持つ
+  it("Scenario: 狭い幅でも自動上下フォールバックせず左右分割を維持する", () => {
+    const { host, controller } = mount();
+    const root = host.querySelector<HTMLElement>(".git-preview")!;
+    expect(root.style.gridTemplateColumns).toBe("minmax(0, 0.3fr) 6px minmax(0, 0.7fr)");
+    expect(root.style.gridTemplateRows).toBe("");
+    expect(viewerCss).toMatch(/\.git-preview\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)/);
+    expect(viewerCss).toMatch(/\.git-preview\s*\{[^}]*min-width:\s*0/);
+    expect(viewerCss).toMatch(/\.git-separator\s*\{[^}]*cursor:\s*ew-resize/);
+    controller.dispose();
+  });
+
+  // Feature: Gitプレビューの選択コミットUI
+  // Scenario: チェックボックス選択・全解除・Ctrl+Enter送信・成功後リフレッシュと最新コミット展開が動作する
+  // Given: 未コミット変更2件 (a.txt, b.txt) を持つリポジトリモードのGitプレビュー
+  // When: b.txtのチェックを外してメッセージを入力しCtrl+Enterでコミットする
+  // Then: a.txt のみがcommitへ送信され、成功後にメッセージがクリアされてリフレッシュされる
+  it("Scenario: 選択ファイルのみをコミットし成功後にメッセージクリアとリフレッシュを行う", async () => {
+    const commitC = "c".repeat(40);
+    let committed = false;
+    const commitMock = vi.fn(async () => {
+      committed = true;
+      return { oid: commitC, branch: "main", committedFiles: ["a.txt"] };
+    });
+    const { host, controller } = mount({
+      worktreeFiles: async () => committed ? [] : [
+        { path: "a.txt", oldPath: null, status: "M", worktreeStatus: "M" },
+        { path: "b.txt", oldPath: null, status: "A", worktreeStatus: "?" },
+      ],
+      history: async () => committed ? history([commitC, commitA]) : history([commitA]),
+      files: async (_p, oid) => oid === commitC ? [{ path: "a.txt", oldPath: null, status: "M" }] : [{ path: "one.txt", oldPath: null, status: "M" }],
+      commit: commitMock,
+    });
+    await controller.load();
+
+    const panel = host.querySelector<HTMLElement>("[data-git-commit-panel]")!;
+    const textarea = host.querySelector<HTMLTextAreaElement>(".git-commit-message")!;
+    const submitBtn = host.querySelector<HTMLButtonElement>('[data-action="git-commit"]')!;
+    const checkB = host.querySelector<HTMLInputElement>('input[data-commit-check="b.txt"]')!;
+
+    expect(panel.hidden).toBe(false);
+    expect(submitBtn.textContent).toBe("コミット (2件)");
+    expect(submitBtn.disabled).toBe(true);
+
+    checkB.checked = false;
+    checkB.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(submitBtn.textContent).toBe("コミット (1件)");
+
+    textarea.value = "fix a\n\ndetails";
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(submitBtn.disabled).toBe(false);
+
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    await vi.waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    expect(commitMock).toHaveBeenCalledWith("C:/repo/.git", ["a.txt"], "fix a\n\ndetails");
+    await vi.waitFor(() => expect(panel.hidden).toBe(true));
+    expect(textarea.value).toBe("");
+    expect(host.querySelector<HTMLDetailsElement>(`details[data-commit="${commitC}"]`)?.open).toBe(true);
+    controller.dispose();
+  });
+
+  // Feature: Gitプレビューのコミット制約と未保存警告・エラー保持
+  // Scenario: 競合・detached HEADではコミット無効、未保存警告はライブ更新、エラー時は入力メッセージを保持する
+  // Given: 未コミット変更があるGitプレビュー
+  // When: 未保存通知・エラー発生・競合状態・detached HEAD状態をそれぞれ検証する
+  // Then: 適切な警告/無効理由が表示され、エラー時も入力メッセージは消えない
+  it("Scenario: 未保存警告のライブ更新・エラー時メッセージ保持・競合とdetached HEADでの無効化を行う", async () => {
+    const commitMock = vi.fn(async () => { throw new Error("user.name is not set"); });
+    const { host, controller } = mount({
+      worktreeFiles: async () => [{ path: "a.txt", oldPath: null, status: "M", worktreeStatus: "M" }],
+      commit: commitMock,
+    });
+    await controller.load();
+
+    const warning = host.querySelector<HTMLElement>(".git-commit-warning")!;
+    expect(warning.hidden).toBe(true);
+    controller.setDirtyFiles(["C:/repo/a.txt"]);
+    expect(warning.hidden).toBe(false);
+    expect(warning.textContent).toContain("a.txt");
+
+    const textarea = host.querySelector<HTMLTextAreaElement>(".git-commit-message")!;
+    const submitBtn = host.querySelector<HTMLButtonElement>('[data-action="git-commit"]')!;
+    textarea.value = "keep me";
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    submitBtn.click();
+    await vi.waitFor(() => expect(host.querySelector<HTMLElement>(".git-commit-error")!.hidden).toBe(false));
+    expect(textarea.value).toBe("keep me");
+    expect(host.querySelector<HTMLElement>(".git-commit-error")!.textContent).toContain("user.name");
+    controller.dispose();
+
+    const conflict = mount({
+      worktreeFiles: async () => [{ path: "a.txt", oldPath: null, status: "U" }],
+      commit: vi.fn(),
+    });
+    await conflict.controller.load();
+    const conflictBtn = conflict.host.querySelector<HTMLButtonElement>('[data-action="git-commit"]')!;
+    const conflictText = conflict.host.querySelector<HTMLTextAreaElement>(".git-commit-message")!;
+    conflictText.value = "try commit";
+    conflictText.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(conflictBtn.disabled).toBe(true);
+    expect(conflict.host.querySelector<HTMLElement>(".git-commit-blocker")!.textContent).toContain("競合");
+    conflict.controller.dispose();
+
+    const detached = mount({
+      history: async () => history([commitA], null),
+      worktreeFiles: async () => [{ path: "a.txt", oldPath: null, status: "M", worktreeStatus: "M" }],
+      commit: vi.fn(),
+    });
+    await detached.controller.load();
+    const detachedText = detached.host.querySelector<HTMLTextAreaElement>(".git-commit-message")!;
+    detachedText.value = "try commit";
+    detachedText.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(detached.host.querySelector<HTMLButtonElement>('[data-action="git-commit"]')!.disabled).toBe(true);
+    expect(detached.host.querySelector<HTMLElement>(".git-commit-blocker")!.textContent).toContain("detached HEAD");
+    detached.controller.dispose();
+  });
+
+  // Feature: ファイル単体Gitプレビュー
+  // Scenario: 1階層コミット一覧でリネーム前パスを使って差分表示し、チェックボックス無しで単体コミットできる
+  // Given: old.md から new.md へリネームされた履歴と未コミット変更を持つファイル単体Gitプレビュー
+  // When: 初期表示・過去コミット選択・単体コミットを実行する
+  // Then: 過去コミットのold.mdパスで差分を取得し、単体コミット成功後に新コミットを選択表示する
+  it("Scenario: ファイル単体モードで1階層履歴・リネーム追従差分・単体コミットが動作する", async () => {
+    const commitNew = "d".repeat(40);
+    let committed = false;
+    const fileCommitDiff = vi.fn(async (_p: string, _head: string | null, _c: string, filePath: string) => makeAddedDiff(filePath));
+    const fileWorktreeDiff = vi.fn(async () => makeAddedDiff("worktree-edit"));
+    const commitFile = vi.fn(async () => {
+      committed = true;
+      return { oid: commitNew, branch: "main", committedFiles: ["docs/new.md"] };
+    });
+    const { host, controller } = mount(
+      {
+        worktreeFiles: async () => committed ? [] : [{ path: "docs/new.md", oldPath: null, status: "M", worktreeStatus: "M" }],
+        fileHistory: async () => ({
+          head: committed ? commitNew : commitB,
+          branch: "main",
+          commits: committed
+            ? [
+              { oid: commitNew, author: "Author", date: "2026-12-27", message: "single commit", filePath: "docs/new.md", oldPath: null, status: "M" },
+              { oid: commitB, author: "Author", date: "2026-10-05", message: "rename", filePath: "docs/new.md", oldPath: "docs/old.md", status: "R" },
+              { oid: commitA, author: "Author", date: "2026-10-04", message: "init", filePath: "docs/old.md", oldPath: null, status: "A" },
+            ]
+            : [
+              { oid: commitB, author: "Author", date: "2026-10-05", message: "rename", filePath: "docs/new.md", oldPath: "docs/old.md", status: "R" },
+              { oid: commitA, author: "Author", date: "2026-10-04", message: "init", filePath: "docs/old.md", oldPath: null, status: "A" },
+            ],
+          hasMore: false,
+        }),
+        fileWorktreeDiff,
+        fileCommitDiff,
+        commitFile,
+      },
+      {
+        mode: "file",
+        repoRoot: "C:/repo",
+        fileTarget: { repoRoot: "C:/repo", filePath: "C:/repo/docs/new.md", relPath: "docs/new.md" },
+      },
+    );
+    await controller.load();
+
+    // No checkboxes in file mode
+    expect(host.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(host.querySelectorAll(".git-commits-flat .git-flat-row")).toHaveLength(2);
+    expect(fileWorktreeDiff).toHaveBeenCalledTimes(1);
+
+    // Click pre-rename commit row -> requests diff with old path
+    const oldRow = host.querySelector<HTMLButtonElement>(`button[data-commit="${commitA}"]`)!;
+    oldRow.click();
+    await vi.waitFor(() => expect(fileCommitDiff).toHaveBeenCalledWith("C:/repo/docs/new.md", commitB, commitA, "docs/old.md", false));
+
+    // Commit single file
+    const textarea = host.querySelector<HTMLTextAreaElement>(".git-commit-message")!;
+    const submitBtn = host.querySelector<HTMLButtonElement>('[data-action="git-commit"]')!;
+    expect(submitBtn.textContent).toBe("このファイルをコミット");
+    textarea.value = "single commit";
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    submitBtn.click();
+    await vi.waitFor(() => expect(commitFile).toHaveBeenCalledWith("C:/repo/docs/new.md", "single commit"));
+    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(`button[data-commit="${commitNew}"]`)?.classList.contains("selected")).toBe(true));
+    controller.dispose();
   });
 });

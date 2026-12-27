@@ -10,6 +10,7 @@ import {
 } from "./registered-command-model";
 import {
   clampSidebarWidth,
+  GIT_PREVIEW_DEFAULT_RATIO,
   GIT_PREVIEW_MAX_RATIO,
   GIT_PREVIEW_MIN_RATIO,
   isPreviewPlacement,
@@ -150,7 +151,7 @@ export const DEFAULT_USER_SETTINGS: Pick<Settings, UserSettingKey> = {
   markdownHeadingUnderlines: false,
   markdownMathEnabled: true,
   sqlitePreviewRows: DEFAULT_SQLITE_PREVIEW_ROWS,
-  gitPreviewRatio: 0.4,
+  gitPreviewRatio: GIT_PREVIEW_DEFAULT_RATIO,
   enabledStandardPreviews: { ...DEFAULT_ENABLED_STANDARD_PREVIEWS },
   autoOpenStandardPreviews: { ...DEFAULT_AUTO_OPEN_STANDARD_PREVIEWS },
   previewCacheDirectory: null,

@@ -6,7 +6,21 @@ vi.mock("../settings/settings", () => ({
   setSetting: vi.fn(),
 }));
 
+vi.mock("../api", async () => {
+  const actual = await vi.importActual<typeof import("../api")>("../api");
+  return {
+    ...actual,
+    openExternalUrl: vi.fn(async () => {}),
+  };
+});
+
+vi.mock("../shared/dialogs", () => ({
+  showError: vi.fn(async () => {}),
+}));
+
+import * as api from "../api";
 import { setSetting } from "../settings/settings";
+import { showError } from "../shared/dialogs";
 
 describe("Feature: editing-surface-wiring", () => {
   beforeEach(() => {
@@ -181,5 +195,35 @@ describe("Feature: editing-surface-wiring", () => {
 
     await expect(wiring.hostPorts.statusbar.onReadEncoding?.("sjis")).resolves.toBe(false);
     expect(reloadWithEncoding).not.toHaveBeenCalled();
+  });
+
+  // Feature: エディタ・ステータスバー配線ガード
+  // Scenario: editorPorts.openExternalUrl が api.openExternalUrl に委譲し、onError が showError に接続される
+  // Given: api.openExternalUrl と dialogs.showError をモックした EditingSurfaceWiring
+  // When: hostPorts.editor.openExternalUrl("https://example.com") と hostPorts.editor.onError("既定のブラウザで開けませんでした", err) を呼ぶ
+  // Then: api.openExternalUrl("https://example.com") と showError("既定のブラウザで開けませんでした", err) が呼ばれる
+  it("Scenario: editorPorts.openExternalUrlがapi.openExternalUrlへ委譲しonErrorがshowErrorへ接続される", async () => {
+    const wiring = createEditingSurfaceWiring({
+      getDoc: () => ({ current: { dirty: false, readOnly: false } }) as never,
+      getTabs: () => ({ state: { activeId: "t1" } }) as never,
+      getEditor: () => ({}) as never,
+      getInlinePreview: () => ({}) as never,
+      getEditingStatusbar: () => ({}) as never,
+      getSidebar: () => undefined,
+      getAddressbar: () => undefined,
+      preview: { setPrivacyMode: vi.fn(), openPreview: vi.fn(), openViewer: vi.fn(), inlinePreviewPorts: {} } as never,
+      registeredCommandPorts: {} as never,
+      runBackground: vi.fn(),
+      launchNewWindow: vi.fn(),
+      scheduleImageCleanup: vi.fn(),
+      onCurrentLineChange: vi.fn(),
+    });
+
+    await wiring.hostPorts.editor.openExternalUrl?.("https://example.com");
+    expect(api.openExternalUrl).toHaveBeenCalledWith("https://example.com");
+
+    const err = new Error("open failed");
+    await wiring.hostPorts.editor.onError("既定のブラウザで開けませんでした", err);
+    expect(showError).toHaveBeenCalledWith("既定のブラウザで開けませんでした", err);
   });
 });

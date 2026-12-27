@@ -3,6 +3,7 @@ import { isFolderDraftInfo, type DocumentSession } from "../document/session";
 import { isArchiveEntryPath } from "../shared/archive-path";
 import { MAX_TEXT_IN_RANGE_BYTES } from "../shared/text-limits";
 import { sourcePathForViewer } from "../shared/viewer-formats";
+import type { GitPreviewMode } from "../viewer/viewer-git";
 
 export const AUTO_PREVIEW_TEXT_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -98,15 +99,19 @@ export function resolvePreviewSource(
   session: Readonly<DocumentSession>,
   path: string,
   effectiveExtension: string | null,
+  gitMode: GitPreviewMode = "repo",
 ): ResolvedPreviewSource {
   const binaryMemory = format === "binary" && isBinaryMemorySource(session);
   const diffFolderDraft = format === "diff"
     && isFolderDraftInfo({ path: session.displayPath, folder_root: session.folderRoot });
-  const sourcePath = format === "git"
+  const isRepoGit = format === "git" && gitMode === "repo";
+  const sourcePath = isRepoGit
     ? path
     : binaryMemory || diffFolderDraft
       ? null
-      : sourcePathForViewer(format, session.savePath, session.displayPath);
+      : format === "git"
+        ? session.savePath
+        : sourcePathForViewer(format, session.savePath, session.displayPath);
   const omitArchiveMeta = format === "git" || binaryMemory;
   return {
     sourcePath,

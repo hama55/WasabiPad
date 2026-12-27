@@ -76,6 +76,8 @@ function createHost(session: DocumentSession, overrides: Partial<PreviewControll
     mayReferenceExternalOutputPath: vi.fn(() => false),
     resend: vi.fn(),
     refreshGit: vi.fn(),
+    setGitFileAvailable: vi.fn(),
+    setGitDirtyFiles: vi.fn(),
     open: vi.fn(async () => "inline-1"),
   };
   const editor = {
@@ -245,5 +247,71 @@ describe("Feature: プレビュー状態コントローラ", () => {
     activeTabId = "tab-2";
     controller.syncPreviewDocument(createSession({ savePath: "C:\\work\\other.md", displayPath: "C:\\work\\other.md" }));
     expect(onFullscreenExit).toHaveBeenCalledTimes(4);
+  });
+
+  // Feature: ファイル単体Gitプレビューの保存時リフレッシュ
+  // Scenario: 保存通知 onDocumentSaved でGitプレビュー表示中に対象リポジトリ配下なら refreshGit と未保存状態同期を呼ぶ
+  // Given: リポジトリGitプレビューが表示中の PreviewController
+  // When: リポジトリ配下のファイル保存で onDocumentSaved を呼ぶ
+  // Then: refreshGit が呼ばれ、setGitDirtyFiles で未保存一覧が更新される
+  it("Scenario: 保存時にGitプレビュー表示中なら自動リフレッシュと未保存状態同期を行う", async () => {
+    const refreshGit = vi.fn();
+    const setGitDirtyFiles = vi.fn();
+    const setGitFileAvailable = vi.fn();
+    const session = createSession({
+      savePath: "C:\\repo\\docs\\note.md",
+      displayPath: "C:\\repo\\docs\\note.md",
+      folderRoot: "C:\\repo",
+      dirty: false,
+    });
+    let controller!: ReturnType<typeof createPreviewController>;
+    const pendingBg: Promise<unknown>[] = [];
+    const { host, setShown } = createHost(session, {
+      runBackground: (_title, operation) => {
+        pendingBg.push(Promise.resolve().then(operation));
+      },
+      getEditor: () => ({
+        captureViewState: vi.fn(() => null),
+        cancelPendingTextViewerOpens: vi.fn(async () => {}),
+        resetPreviewRange: vi.fn(() => false),
+        openTextViewer: vi.fn(async () => {
+          controller.inlinePreviewPorts.onAvailabilityChange?.(true, "inline-1");
+          return "inline-1";
+        }),
+        setPreviewFocused: vi.fn(),
+        setFont: vi.fn(),
+      }) as unknown as ReturnType<PreviewControllerHost["getEditor"]>,
+      getInlinePreview: () => ({
+        clear: vi.fn(async () => {}),
+        open: vi.fn(async () => "inline-1"),
+        resend: vi.fn(),
+        refreshGit,
+        setGitFileAvailable,
+        setGitDirtyFiles,
+        syncCsvEditState: vi.fn(),
+        setPreviewStatus: vi.fn(),
+        setPendingExternalOutputPath: vi.fn(),
+        setSourcePath: vi.fn(),
+        setExternalOutputPath: vi.fn(),
+        setExternalSaveState: vi.fn(),
+        setEnabledStandardPreviews: vi.fn(),
+        setHtmlMode: vi.fn(),
+        setDiffInitialState: vi.fn(),
+        setVisibility: vi.fn(),
+        setDelimiter: vi.fn(),
+        setMarkdownFragment: vi.fn(),
+        setExternalSourceNavigator: vi.fn(),
+        promoteSavedExternalOutputPath: vi.fn(),
+        mayReferenceExternalOutputPath: vi.fn(() => false),
+      }),
+    });
+    setShown(true);
+    controller = createPreviewController(host);
+    await controller.openGitPreview(".git");
+    await Promise.all(pendingBg);
+    expect(controller.getGitPreviewPath()).toBe("C:\\repo\\.git");
+    controller.onDocumentSaved(session);
+    expect(refreshGit).toHaveBeenCalled();
+    expect(setGitDirtyFiles).toHaveBeenCalled();
   });
 });

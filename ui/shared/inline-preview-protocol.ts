@@ -51,6 +51,8 @@ export const INLINE_PREVIEW_MESSAGES = {
   EXTERNAL_SAVE_STATE_MESSAGE: "wasabipad-viewer-external-save-state",
   SAVE_EXTERNAL_PREVIEW_MESSAGE: "wasabipad-viewer-save-external-preview",
   GIT_OPEN_FILE_MESSAGE: "wasabipad-viewer-git-open-file",
+  GIT_FILE_STATE_MESSAGE: "wasabipad-viewer-git-file-state",
+  GIT_DIRTY_STATE_MESSAGE: "wasabipad-viewer-git-dirty-state",
   FOCUS_CLOSE_MESSAGE: "wasabipad-viewer-focus-close",
   SELECTION_CHANGE_MESSAGE: "wasabipad-viewer-selection-change",
   MARKDOWN_LINK_MESSAGE: "wasabipad-viewer-markdown-link",
@@ -147,6 +149,15 @@ export type HostToViewerMessage =
   | { type: typeof INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE }
   | { type: typeof INLINE_PREVIEW_MESSAGES.FOCUS_CLOSE_MESSAGE }
   | { type: typeof INLINE_PREVIEW_MESSAGES.FIND_MESSAGE }
+  | {
+      type: typeof INLINE_PREVIEW_MESSAGES.GIT_FILE_STATE_MESSAGE;
+      available: boolean;
+      sourcePath: string | null;
+    }
+  | {
+      type: typeof INLINE_PREVIEW_MESSAGES.GIT_DIRTY_STATE_MESSAGE;
+      dirtyFiles: string[];
+    }
   | { type: typeof EXTERNAL_PREFERENCE_READY; render_id: string }
   | (ExternalPreferenceResult & { render_id: string })
   | {
@@ -354,6 +365,14 @@ export function decodeHostToViewerMessage(data: unknown): HostToViewerMessage | 
         : null;
     case INLINE_PREVIEW_MESSAGES.OUTPUT_FOLDER_STATE_MESSAGE:
       return typeof c.available === "boolean" ? { type: c.type, available: c.available } : null;
+    case INLINE_PREVIEW_MESSAGES.GIT_FILE_STATE_MESSAGE:
+      return typeof c.available === "boolean" && (c.sourcePath === null || typeof c.sourcePath === "string")
+        ? { type: c.type, available: c.available, sourcePath: c.sourcePath }
+        : null;
+    case INLINE_PREVIEW_MESSAGES.GIT_DIRTY_STATE_MESSAGE:
+      return Array.isArray(c.dirtyFiles) && c.dirtyFiles.every((item) => typeof item === "string")
+        ? { type: c.type, dirtyFiles: c.dirtyFiles }
+        : null;
     case INLINE_PREVIEW_MESSAGES.EXTERNAL_SAVE_STATE_MESSAGE:
       return (c.sourceKind === null || c.sourceKind === "saved" || c.sourceKind === "temporary" || c.sourceKind === "sibling")
         && typeof c.saving === "boolean"

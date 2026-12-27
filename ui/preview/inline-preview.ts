@@ -135,6 +135,9 @@ export class InlinePreview {
   private pendingDiffTargetPath: string | null = null;
   private pendingDiffDocError: TextDiffResult | null = null;
   private previewFocused = false;
+  private gitFileAvailable = false;
+  private gitFileStateSourcePath: string | null = null;
+  private gitDirtyFiles: string[] = [];
 
   constructor(
     private host: HTMLElement,
@@ -216,8 +219,13 @@ export class InlinePreview {
             || message.file.split("/").some((part: string) => part === ".." || part === "." || part === ".git")
             || !(message.commit === "worktree" || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(message.commit))) return;
           let token: unknown;
-          try { token = JSON.parse(this.payload.text).token; } catch { return; }
-          if (typeof token !== "string" || message.token !== token) return;
+          let mode: unknown;
+          try {
+            const parsed = JSON.parse(this.payload.text) as { token?: unknown; mode?: unknown };
+            token = parsed.token;
+            mode = parsed.mode;
+          } catch { return; }
+          if (mode === "file" || typeof token !== "string" || message.token !== token) return;
           this.notifyPort(() => this.ports.onGitOpenFile?.(message.path, message.commit, message.file));
           return;
         }
@@ -228,6 +236,8 @@ export class InlinePreview {
           this.sendPreviewStatus();
           this.sendOutputFolderState();
           this.sendExternalSaveState();
+          this.sendGitFileState();
+          this.sendGitDirtyFiles();
           if (this.pendingCloseFocus) this.focusCloseButton();
           return;
         case DISPLAY_COMMITTED_MESSAGE:
@@ -614,6 +624,39 @@ export class InlinePreview {
     this.frame.contentWindow?.postMessage({ type: INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE }, window.location.origin);
   }
 
+  setGitFileAvailable(available: boolean, sourcePath: string | null) {
+    if (this.gitFileAvailable === available && this.gitFileStateSourcePath === sourcePath) return;
+    this.gitFileAvailable = available;
+    this.gitFileStateSourcePath = sourcePath;
+    this.sendGitFileState();
+  }
+
+  setGitDirtyFiles(dirtyFiles: string[]) {
+    if (dirtyFiles.length === this.gitDirtyFiles.length
+      && dirtyFiles.every((item, index) => item === this.gitDirtyFiles[index])) {
+      return;
+    }
+    this.gitDirtyFiles = [...dirtyFiles];
+    this.sendGitDirtyFiles();
+  }
+
+  private sendGitFileState() {
+    if (!this.ready) return;
+    this.postToViewer({
+      type: INLINE_PREVIEW_MESSAGES.GIT_FILE_STATE_MESSAGE,
+      available: this.gitFileAvailable,
+      sourcePath: this.gitFileStateSourcePath,
+    });
+  }
+
+  private sendGitDirtyFiles() {
+    if (!this.ready) return;
+    this.postToViewer({
+      type: INLINE_PREVIEW_MESSAGES.GIT_DIRTY_STATE_MESSAGE,
+      dirtyFiles: this.gitDirtyFiles,
+    });
+  }
+
   async update(
     label: string,
     text: string,
@@ -675,6 +718,7 @@ export class InlinePreview {
     this.pendingMarkdownFragment = null;
     this.pendingDiffTargetPath = null;
     this.pendingDiffDocError = null;
+    this.gitDirtyFiles = [];
     this.host.hidden = true;
     this.notifyPort(() => this.ports.onAvailabilityChange?.(false, label));
   }
@@ -882,6 +926,14 @@ export class InlinePreview {
       this.pendingMarkdownFragment = null;
     }
     this.sendVisibilityFor(payload);
+    if (payload.format === "git") {
+      this.sendGitDirtyFiles();
+    }
+    if (payload.source_path !== null
+      && this.gitFileStateSourcePath !== null
+      && comparablePath(payload.source_path) === comparablePath(this.gitFileStateSourcePath)) {
+      this.sendGitFileState();
+    }
   }
 
   private send() {

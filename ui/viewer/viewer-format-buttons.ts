@@ -58,18 +58,20 @@ export function syncViewerFormatButtons(
   sourcePath: string | null = null,
   archiveSource = false,
   enabledStandardPreviews?: EnabledStandardPreviews,
+  gitFileAvailable = false,
 ) {
   host.querySelector<HTMLButtonElement>(".viewer-format-trigger")?.replaceChildren(document.createTextNode(`${viewerFormatSpec(current).title} ▾`));
   host.querySelectorAll<HTMLButtonElement>("[data-viewer-format]").forEach((button) => {
     const format = button.dataset.viewerFormat as ViewerFormat;
     const enabled = isStandardPreviewEnabled(format, enabledStandardPreviews);
+    const gitFileOption = format === "git" && sourcePath !== null && !archiveSource && gitFileAvailable;
     const available = !enabled
       ? false
       : (sourcePath && isSqliteCandidatePath(sourcePath)
         ? (current === "sqlite"
-          ? format === "sqlite" || format === "binary"
-          : format === current || format === "sqlite" || format === "binary")
-        : canRenderViewerFormat(format, sourcePath, archiveSource, enabledStandardPreviews));
+          ? format === "sqlite" || format === "binary" || gitFileOption
+          : format === current || format === "sqlite" || format === "binary" || gitFileOption)
+        : canRenderViewerFormat(format, sourcePath, archiveSource, enabledStandardPreviews, gitFileAvailable));
     button.disabled = !available;
     button.hidden = !enabled || (format === "git" && !available);
     button.setAttribute("aria-disabled", String(!available));

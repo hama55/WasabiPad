@@ -122,6 +122,7 @@ export function createEditingSurfaceWiring(deps: EditingSurfaceWiringDeps): Edit
     },
     registeredCommandPorts: deps.registeredCommandPorts,
     openExternally: (path) => openInOtherApp(path),
+    openExternalUrl: (url) => api.openExternalUrl(url),
     openInNewTab: () => deps.runBackground("新規タブで開けませんでした", () => deps.getTabs().openCurrentInNewTab()),
     openInNewWindow: (path) => deps.runBackground("新規ウィンドウで開けませんでした", () => deps.launchNewWindow({ path })),
     openAs: (openAs) => deps.runBackground("指定した形式で開けませんでした", () => deps.getTabs().openCurrentAs(openAs)),

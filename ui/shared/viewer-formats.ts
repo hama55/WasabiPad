@@ -143,7 +143,7 @@ export const VIEWER_FORMATS: Record<ViewerFormat, ViewerFormatSpec> = {
     ],
   },
   git: {
-    id: "git", label: "Git履歴", title: "Git History", settingsLabel: "Git履歴", previewOrder: 8,
+    id: "git", label: "Git履歴", title: "Git", settingsLabel: "Git履歴", previewOrder: 8,
     iconClass: MENU_ICON.expandFolder, extensions: [],
     supportsDelimiter: false, supportsChart: false, supportsDefaultBrowser: false,
   },
@@ -315,10 +315,12 @@ export function canRenderViewerFormat(
   sourcePath: string | null,
   archiveSource = false,
   enabled?: EnabledStandardPreviews,
+  gitFileAvailable = false,
 ): boolean {
   if (!isStandardPreviewEnabled(format, enabled)) return false;
-  const gitTarget = sourcePath !== null && isGitPreviewPath(sourcePath) && !archiveSource;
-  if (format === "git" || gitTarget) return format === "git" && gitTarget;
+  const repoGitTarget = sourcePath !== null && isGitPreviewPath(sourcePath) && !archiveSource;
+  if (repoGitTarget) return format === "git";
+  if (format === "git") return sourcePath !== null && !archiveSource && gitFileAvailable;
   if (format === "binary") return true;
   if (format === "video" && archiveSource) return false;
   if (sourcePath && isSqliteCandidatePath(sourcePath)) return format === "sqlite";

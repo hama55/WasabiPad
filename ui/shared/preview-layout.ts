@@ -192,5 +192,6 @@ export function resolvePaneVisibility(input: PaneVisibilityInput): PaneVisibilit
     fullscreen: false,
   };
 }
+export const GIT_PREVIEW_DEFAULT_RATIO = 0.3;
 export const GIT_PREVIEW_MIN_RATIO = 0.15;
 export const GIT_PREVIEW_MAX_RATIO = 0.85;

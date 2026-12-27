@@ -77,6 +77,9 @@ export function createDocumentWatchWiring(deps: DocumentWatchWiringDeps): Docume
       deps.getTabs()?.syncActive(session);
       deps.preview.syncPreviewDocument(session);
     },
+    onDocumentSaved: (session) => {
+      deps.preview.onDocumentSaved(session);
+    },
     hideExternalBanner: () => externalWatch.hide(),
     pickSavePath: async (defaultPath) => {
       const path = await saveDialog({

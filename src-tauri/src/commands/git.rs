@@ -142,3 +142,113 @@ pub(crate) async fn read_git_diff(
     })
     .await
 }
+
+#[tauri::command]
+pub(crate) async fn commit_git_files(
+    path: String,
+    files: Vec<String>,
+    message: String,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<wasabipad_core::GitCommitResult, IpcError> {
+    spawn_git_preview(path, window, app, move |authorized| {
+        wasabipad_core::commit_git_files(authorized, &files, &message)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn commit_git_file(
+    path: String,
+    message: String,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<wasabipad_core::GitCommitResult, IpcError> {
+    spawn_git_preview(path, window, app, move |authorized| {
+        wasabipad_core::commit_git_file(authorized, &message)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn resolve_git_file_target(
+    path: String,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<wasabipad_core::GitFileTarget>, IpcError> {
+    spawn_git_preview(path, window, app, wasabipad_core::resolve_git_file_target).await
+}
+
+#[tauri::command]
+pub(crate) async fn read_git_file_branches(
+    path: String,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<Vec<wasabipad_core::GitBranch>, IpcError> {
+    spawn_git_preview(path, window, app, wasabipad_core::read_git_file_branches).await
+}
+
+#[tauri::command]
+pub(crate) async fn read_git_file_history(
+    path: String,
+    head: Option<String>,
+    offset: usize,
+    limit: Option<usize>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<wasabipad_core::GitFileHistory, IpcError> {
+    spawn_git_preview(path, window, app, move |authorized| {
+        wasabipad_core::read_git_file_history(authorized, head.as_deref(), offset, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn read_git_file_worktree_status(
+    path: String,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<wasabipad_core::GitChangedFile>, IpcError> {
+    spawn_git_preview(
+        path,
+        window,
+        app,
+        wasabipad_core::read_git_file_worktree_status,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn read_git_file_worktree_text_diff(
+    path: String,
+    full_context: bool,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<wasabipad_core::TextDiffResult, IpcError> {
+    spawn_git_preview(path, window, app, move |authorized| {
+        wasabipad_core::read_git_file_worktree_text_diff(authorized, full_context)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn read_git_file_commit_text_diff(
+    path: String,
+    head: Option<String>,
+    commit: String,
+    file_path: String,
+    full_context: bool,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<wasabipad_core::TextDiffResult, IpcError> {
+    spawn_git_preview(path, window, app, move |authorized| {
+        wasabipad_core::read_git_file_commit_text_diff(
+            authorized,
+            head.as_deref(),
+            &commit,
+            &file_path,
+            full_context,
+        )
+    })
+    .await
+}

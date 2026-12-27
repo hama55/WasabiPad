@@ -211,12 +211,15 @@ export function createViewerChrome(deps: ViewerChromeDeps) {
       const { file, commit } = gitFile.dataset;
       const path = state.sourcePath;
       let token: unknown;
+      let mode: unknown;
       try {
-        token = (JSON.parse(state.text) as { token?: unknown } | null)?.token;
+        const parsed = JSON.parse(state.text) as { token?: unknown; mode?: unknown } | null;
+        token = parsed?.token;
+        mode = parsed?.mode;
       } catch {
         token = undefined;
       }
-      if (file && commit && typeof token === "string") {
+      if (mode !== "file" && file && commit && typeof token === "string") {
         deps.contextMenu.append(createViewerNewTabMenuItem(() => {
           deps.contextMenu.hidden = true;
           if (gitFile.isConnected && !gitFile.closest("[inert]")) {

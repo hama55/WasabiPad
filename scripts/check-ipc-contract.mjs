@@ -232,7 +232,7 @@ export function findViewerLabelPrefix(backendFiles) {
 }
 
 function invokeArgumentKeys(source, command) {
-  const call = source.match(new RegExp(`invoke(?:<[^;()]+>)?\\(\\s*IPC_COMMANDS\\.${camelCase(command)}`));
+  const call = source.match(new RegExp(`invoke(?:<[^;()]+>)?\\(\\s*IPC_COMMANDS\\.${camelCase(command)}\\b`));
   if (!call) fail(`cannot find TypeScript invoke ${command}`);
   let comma = call.index + call[0].length;
   while (/\s/.test(source[comma] ?? "")) comma += 1;
@@ -412,6 +412,10 @@ export function checkIpcContract() {
     [gitPreview, "GitHistory", "GitHistory", true],
     [gitPreview, "GitChangedFile", "GitChangedFile", true],
     [gitPreview, "GitFileDiff", "GitFileDiff", true],
+    [gitPreview, "GitCommitResult", "GitCommitResult", true],
+    [gitPreview, "GitFileTarget", "GitFileTarget", true],
+    [gitPreview, "GitFileCommit", "GitFileCommit", true],
+    [gitPreview, "GitFileHistory", "GitFileHistory", true],
     [sqlitePreview, "SqliteObject", "SqliteObject", true],
     [sqlitePreview, "SqlitePreview", "SqlitePreview", true],
     [binaryPreview, "BinaryPreviewInfo", "BinaryPreviewInfo", true],

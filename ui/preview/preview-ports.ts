@@ -8,11 +8,13 @@ import type { PreviewEditCommand, ViewerSelectionWithCaret } from "../shared/inl
 import type { PreviewDocument, PreviewPlacement } from "../shared/preview-layout";
 import type { EnabledStandardPreviews, SqlitePreviewFallback } from "../shared/viewer-formats";
 import type { InlinePreview, InlinePreviewPorts } from "./inline-preview";
+import type { GitPreviewMode } from "../viewer/viewer-git";
 
 export type ManagedPreviewDocument = PreviewDocument & {
   externalAdapter?: ExternalPreviewAdapter;
   rangeReset?: boolean;
   binaryMemory?: boolean;
+  gitMode?: GitPreviewMode;
 };
 
 export interface PreviewLayoutState {
@@ -34,6 +36,7 @@ export interface OpenPreviewFormatOptions {
   placement?: PreviewPlacement;
   diffTargetPath?: string | null;
   diffDocError?: api.TextDiffResult | null;
+  gitMode?: GitPreviewMode;
 }
 
 export interface PreviewDocumentPort {
@@ -77,6 +80,8 @@ export type PreviewInlineSurfacePort = Pick<
   | "open"
   | "resend"
   | "refreshGit"
+  | "setGitFileAvailable"
+  | "setGitDirtyFiles"
   | "syncCsvEditState"
   | "setPreviewStatus"
   | "setPendingExternalOutputPath"
@@ -155,6 +160,7 @@ export interface PreviewController {
   openPreview: (placement?: PreviewPlacement) => void;
   closePreview: (returnFocusToOpenButton?: boolean) => void;
   onDocumentChanged: (session: Readonly<DocumentSession>, keepViewers?: boolean, fragment?: string | null) => void;
+  onDocumentSaved: (session: Readonly<DocumentSession>) => void;
   onTabsChanged: (tabIds: readonly string[]) => void;
   getGitPreviewPath: () => string | null;
   resetGitPreview: () => void;
