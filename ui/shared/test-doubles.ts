@@ -31,4 +31,8 @@ export function installDomStubs() {
 // マイクロタスク/rAF に積まれた描画と IPC チェーンを待つ。
 export async function settle(times = 4) {
   for (let i = 0; i < times; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  if (typeof requestAnimationFrame === "function") {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 }

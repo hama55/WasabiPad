@@ -4442,7 +4442,9 @@ describe("Feature: VirtualEditor 外部Webリンク統合", () => {
       await settle();
 
       scroll.dispatchEvent(new MouseEvent("mousemove", { clientX: 100, clientY: 10, bubbles: true }));
-      host.querySelector<HTMLButtonElement>(".ve-link-btn")!.click();
+      const btn = host.querySelector<HTMLButtonElement>(".ve-link-btn")!;
+      expect(btn.hidden).toBe(false);
+      btn.click();
       await settle();
       expect(events.errors).toContainEqual(expect.objectContaining({ message: "既定のブラウザで開けませんでした" }));
     } finally {
