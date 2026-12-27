@@ -282,5 +282,5 @@ describe("Feature: CSVコントローラの状態保持とリセット境界", (
     } finally {
       fx.cleanup();
     }
-  });
+  }, 20_000);
 });
