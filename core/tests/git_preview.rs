@@ -5,8 +5,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 use wasabipad_core::{
-    read_git_branches, read_git_diff, read_git_files, read_git_history, read_git_worktree_diff,
-    read_git_worktree_files, resolve_git_worktree_file,
+    read_git_branches, read_git_diff, read_git_files, read_git_history, read_git_text_diff,
+    read_git_worktree_diff, read_git_worktree_files, read_git_worktree_text_diff,
+    resolve_git_worktree_file, DiffLineKind, DiffPreviewStatus,
 };
 
 // Feature: Gitの変更ファイルを通常タブで開く
@@ -526,4 +527,104 @@ fn merge_first_parent_and_read_only() {
     let diff = read_git_diff(&repo.path(), history.head.as_deref().unwrap(), "side.txt").unwrap();
     assert!(diff.text.contains("+side value"));
     assert_eq!(snapshot(&repo.0.join(".git")), before);
+}
+
+// Feature: ローカル .git/config に仕込まれたコマンド実行の無害化 (C-4)
+// Scenario: core.fsmonitor と filter.*.clean が設定されたリポジトリの変更一覧と差分を読む
+// Given: 実行されるとマーカーファイルを作るコマンドが .git/config と .gitattributes に設定されたリポジトリ
+// When: read_git_history, read_git_worktree_files, read_git_worktree_diff を呼ぶ
+// Then: 外部フィルタや fsmonitor は一切実行されず、マーカーファイルも生成されない
+#[test]
+fn local_git_config_filters_and_fsmonitor_are_never_executed() {
+    let repo = Repo::new();
+    fs::write(repo.0.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+    repo.commit("base\n", "base");
+
+    let marker = repo.0.join("pwned-marker.txt");
+    let marker_str = marker.to_string_lossy().replace('\\', "/");
+    let command = format!("sh -c \"echo pwned > '{marker_str}'\"");
+
+    repo.git(&["config", "--local", "core.fsmonitor", &command]);
+    repo.git(&["config", "--local", "filter.evil.clean", &command]);
+    repo.git(&["config", "--local", "filter.evil.smudge", &command]);
+    repo.git(&["config", "--local", "filter.evil.process", &command]);
+    repo.git(&["config", "--local", "filter.evil.required", "true"]);
+
+    // index 削除を伴う worktree 検査 (hash-object --path 経路) も通す
+    fs::remove_file(repo.0.join(".git/index")).unwrap();
+    fs::write(repo.0.join("note.txt"), "changed\n").unwrap();
+
+    let history = read_git_history(&repo.path(), None, 0).unwrap();
+    assert_eq!(history.commits.len(), 1);
+    let files = read_git_worktree_files(&repo.path()).unwrap();
+    assert!(files.iter().any(|f| f.path == "note.txt"));
+    let diff = read_git_worktree_diff(&repo.path(), "note.txt").unwrap();
+    assert!(diff.text.contains("+changed"));
+    assert!(
+        !marker.exists(),
+        "ローカル .git/config のコマンドが実行されてはならない"
+    );
+}
+
+// Feature: Git履歴プレビューの構造化テキスト差分 (差分プレビュー共通エンジン)
+// Scenario: コミット差分・未コミット差分ともに full_context 切替とバイナリ判定が機能する
+// Given: 複数行のテキスト変更コミット・未コミット変更・バイナリ変更を含むリポジトリ
+// When: read_git_text_diff と read_git_worktree_text_diff を full_context=false/true で呼ぶ
+// Then: 差分のみ時は前後3行に絞られ、全文時は全行が返り、バイナリは NotText になる
+#[test]
+fn structured_git_text_diff_supports_full_context_and_binary() {
+    let repo = Repo::new();
+    let initial = (1..=12)
+        .map(|i| format!("line{i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    repo.commit(&initial, "init");
+    let modified = (1..=12)
+        .map(|i| {
+            if i == 10 {
+                "line10-edited".to_string()
+            } else {
+                format!("line{i}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let commit = repo.commit(&modified, "edit line 10");
+
+    let compact = read_git_text_diff(&repo.path(), &commit, "note.txt", false).unwrap();
+    assert_eq!(compact.status, DiffPreviewStatus::Ok);
+    assert_eq!(compact.added_lines, 1);
+    assert_eq!(compact.removed_lines, 1);
+    assert_eq!(compact.change_count, 1);
+    assert!(compact.hunks[0].rows.len() < 12);
+
+    let full = read_git_text_diff(&repo.path(), &commit, "note.txt", true).unwrap();
+    assert_eq!(full.status, DiffPreviewStatus::Ok);
+    assert_eq!(full.hunks.len(), 1);
+    assert_eq!(full.hunks[0].rows.len(), 13); // 11 context + 1 removed + 1 added
+    assert!(full.hunks[0]
+        .rows
+        .iter()
+        .any(|r| r.kind == DiffLineKind::Added && r.text == "line10-edited"));
+
+    // 未コミット変更
+    fs::write(
+        repo.0.join("note.txt"),
+        modified.replace("line1", "line1-wt"),
+    )
+    .unwrap();
+    let wt = read_git_worktree_text_diff(&repo.path(), "note.txt", false).unwrap();
+    assert_eq!(wt.status, DiffPreviewStatus::Ok);
+    assert!(wt
+        .hunks
+        .iter()
+        .flat_map(|h| &h.rows)
+        .any(|r| r.kind == DiffLineKind::Added && r.text == "line1-wt"));
+
+    // バイナリファイル
+    fs::write(repo.0.join("bin.dat"), b"\x00\x01\x02binary").unwrap();
+    let wt_bin = read_git_worktree_text_diff(&repo.path(), "bin.dat", false).unwrap();
+    assert_eq!(wt_bin.status, DiffPreviewStatus::NotText);
 }

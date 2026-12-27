@@ -33,7 +33,7 @@ impl PreviewCache {
 
     pub fn load(&self, key: &str, fingerprint: &str) -> io::Result<Option<Vec<u8>>> {
         let path = self.cache_path(key);
-        let mut file = match File::open(path) {
+        let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -42,7 +42,11 @@ impl PreviewCache {
             return Ok(None);
         }
         let mut encoded = Vec::new();
-        file.read_to_end(&mut encoded)?;
+        file.take(MAX_CACHE_FILE_BYTES.saturating_add(1))
+            .read_to_end(&mut encoded)?;
+        if encoded.len() as u64 > MAX_CACHE_FILE_BYTES {
+            return Ok(None);
+        }
         let Some(payload) = decode_cache(&encoded, fingerprint) else {
             return Ok(None);
         };
@@ -148,7 +152,64 @@ fn decode_cache<'a>(encoded: &'a [u8], fingerprint: &str) -> Option<&'a [u8]> {
     let fingerprint_start = length_end;
     let payload_start = fingerprint_start.checked_add(fingerprint_len)?;
     let stored = encoded.get(fingerprint_start..payload_start)?;
-    (stored == fingerprint.as_bytes()).then(|| encoded.get(payload_start..)).flatten()
+    (stored == fingerprint.as_bytes())
+        .then(|| encoded.get(payload_start..))
+        .flatten()
+}
+
+pub(crate) fn fingerprint(path: &std::path::Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(format!(
+        "v1:size={};mtime={}.{}",
+        metadata.len(),
+        modified.as_secs(),
+        modified.subsec_nanos(),
+    ))
+}
+
+pub(crate) fn archive_key(archive: &std::path::Path, entry: &str) -> String {
+    let archive = archive.to_string_lossy();
+    format!(
+        "wasabipad-preview:v1:archive:path-len={}:{}:entry-len={}:{}",
+        archive.len(),
+        archive,
+        entry.len(),
+        entry,
+    )
+}
+
+pub(crate) fn file_key(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    format!("wasabipad-preview:v1:file:path-len={}:{}", path.len(), path)
+}
+
+pub(crate) fn load_cached(
+    cache: Option<&PreviewCache>,
+    key: Option<&str>,
+    fingerprint: Option<&str>,
+) -> Option<Vec<u8>> {
+    let (Some(cache), Some(key), Some(fingerprint)) = (cache, key, fingerprint) else {
+        return None;
+    };
+    let bytes = cache.load(key, fingerprint).ok().flatten()?;
+    (bytes.len() <= crate::ziptext::MAX_ENTRY).then_some(bytes)
+}
+
+pub(crate) fn save_cached(
+    cache: Option<&PreviewCache>,
+    key: Option<&str>,
+    fingerprint: Option<&str>,
+    bytes: &[u8],
+) {
+    let (Some(cache), Some(key), Some(fingerprint)) = (cache, key, fingerprint) else {
+        return;
+    };
+    let _ = cache.save(key, fingerprint, bytes);
 }
 
 #[cfg(test)]
@@ -176,7 +237,9 @@ mod tests {
         let root = test_root("roundtrip");
         let cache = PreviewCache::new(root.clone());
 
-        cache.save("C:\\docs\\manual.pdf::page", "stamp-a", b"pdf-bytes").unwrap();
+        cache
+            .save("C:\\docs\\manual.pdf::page", "stamp-a", b"pdf-bytes")
+            .unwrap();
 
         assert_eq!(
             cache.load("C:\\docs\\manual.pdf::page", "stamp-a").unwrap(),
@@ -231,7 +294,9 @@ mod tests {
         let cache = PreviewCache::new(root.clone());
         let outside = root.parent().unwrap().join("outside");
 
-        cache.save(r"..\outside\secret", "stamp", b"secret").unwrap();
+        cache
+            .save(r"..\outside\secret", "stamp", b"secret")
+            .unwrap();
 
         assert!(!outside.exists());
         assert!(cache.total_bytes().unwrap() > 0);
@@ -250,7 +315,10 @@ mod tests {
         let oversized = vec![0u8; crate::ziptext::MAX_ENTRY + 1];
 
         assert_eq!(
-            cache.save("oversized", "stamp", &oversized).unwrap_err().kind(),
+            cache
+                .save("oversized", "stamp", &oversized)
+                .unwrap_err()
+                .kind(),
             std::io::ErrorKind::FileTooLarge
         );
 

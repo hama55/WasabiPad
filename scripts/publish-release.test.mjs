@@ -1,5 +1,23 @@
-import { describe, expect, it, vi } from "vitest";
-import { publishRelease } from "./publish-release.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { publishRelease, releaseAssets } from "./publish-release.mjs";
+
+const tempDirs = [];
+
+function createReleaseDir(files) {
+  const dir = mkdtempSync(join(tmpdir(), "wasabipad-publish-release-"));
+  tempDirs.push(dir);
+  for (const file of files) {
+    writeFileSync(join(dir, file), "");
+  }
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("Feature: GitHubリリース公開の再試行", () => {
   // Scenario: 既存リリースへのasset uploadが一時的に503になる
@@ -61,5 +79,53 @@ describe("Feature: GitHubリリース公開の再試行", () => {
 
     expect(run.mock.calls.filter(([args]) => args[1] === "upload")).toHaveLength(2);
     expect(run.mock.calls.filter(([args]) => args[1] === "edit")).toHaveLength(0);
+  });
+});
+
+describe("Feature: リリースassetのバージョン一致検証", () => {
+  // Scenario: タグ由来バージョンと一致するインストーラが1個存在する
+  // Given: releaseディレクトリにwasabipad.exeとタグ一致の*-setup.exeがある
+  // When: releaseAssets(tag) を呼び出す
+  // Then: wasabipad.exe と該当インストーラのパスを返す
+  it.each([
+    ["v1.5.2", "WasabiPad_1.5.2_x64-setup.exe"],
+    ["v1.5.2-rc.1", "WasabiPad_1.5.2-rc.1_x64-setup.exe"],
+  ])("Scenario: タグ %s と一致するインストーラ %s を受け入れる", (tag, installer) => {
+    const releaseDir = createReleaseDir(["wasabipad.exe", installer]);
+    expect(releaseAssets(tag, { releaseDir })).toEqual([
+      join(releaseDir, "wasabipad.exe"),
+      join(releaseDir, installer),
+    ]);
+  });
+
+  // Scenario: 古い版やプリリリース不一致のインストーラが残っている
+  // Given: releaseディレクトリにタグと異なるバージョンの*-setup.exeがある
+  // When: releaseAssets(tag) を呼び出す
+  // Then: バージョン不一致エラーで公開を中止する
+  it.each([
+    ["v1.5.2", "WasabiPad_1.5.1_x64-setup.exe"],
+    ["v1.5.2", "WasabiPad_1.5.2-rc.1_x64-setup.exe"],
+    ["v1.5.2-rc.1", "WasabiPad_1.5.2_x64-setup.exe"],
+  ])("Scenario: タグ %s と一致しないインストーラ %s を拒否する", (tag, installer) => {
+    const releaseDir = createReleaseDir(["wasabipad.exe", installer]);
+    expect(() => releaseAssets(tag, { releaseDir })).toThrow(
+      `setup.exeのバージョンがタグ ${tag} と一致しません: ${installer}`,
+    );
+  });
+
+  // Scenario: setup.exe が存在しないか複数存在する
+  // Given: releaseディレクトリにsetup.exeが0個または2個ある
+  // When: releaseAssets(tag) を呼び出す
+  // Then: 検出数エラーで公開を中止する
+  it("Scenario: setup.exeが1個でない場合は拒否する", () => {
+    const emptyDir = createReleaseDir(["wasabipad.exe"]);
+    expect(() => releaseAssets("v1.5.2", { releaseDir: emptyDir })).toThrow("setup.exeは1個必要です。検出数: 0");
+
+    const multiDir = createReleaseDir([
+      "wasabipad.exe",
+      "WasabiPad_1.5.2_x64-setup.exe",
+      "WasabiPad_1.5.1_x64-setup.exe",
+    ]);
+    expect(() => releaseAssets("v1.5.2", { releaseDir: multiDir })).toThrow("setup.exeは1個必要です。検出数: 2");
   });
 });

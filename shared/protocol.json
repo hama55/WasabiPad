@@ -1,13 +1,28 @@
 {
   "archiveEntrySeparator": "::",
   "passwordErrorMarker": "7z-password",
-  "archiveFormats": ["zip", "7z", "xlsx", "xls"],
+  "errorCodes": {
+    "documentNotFound": "document_not_found",
+    "documentOpenCancelled": "document_open_cancelled",
+    "externalMergeRetry": "external_merge_retry"
+  },
+  "archiveFormats": ["zip", "7z", "xls"],
+  "officeFormats": {
+    "word": ["docx", "docm"],
+    "excel": ["xlsx", "xlsm"],
+    "powerpoint": ["pptx", "pptm"]
+  },
   "videoExtensions": ["mov", "mp4"],
   "events": {
     "externalWindowRequest": "external-window-request",
     "workspaceSearchBatch": "workspace-search-batch",
     "documentLoadProgress": "document-load-progress",
-    "viewerUpdate": "viewer-update"
+    "documentIndexProgress": "document-index-progress",
+    "documentSaveProgress": "document-save-progress",
+    "docFindProgress": "doc-find-progress",
+    "docSearchAllBatch": "doc-search-all-batch",
+    "viewerUpdate": "viewer-update",
+    "viewerFind": "viewer-find"
   },
   "imageFormats": [
     { "extensions": ["svg"], "mimeTypes": ["image/svg+xml"] },

@@ -1,17 +1,20 @@
-// テキストバッファ: 通常は行単位 Vec<String>、巨大ファイルは mmap ベース (hugebuf)。
+// テキストバッファ: 通常は行単位 Vec<String>、巨大ファイルは seek_read ベース (hugebuf)。
 // 内部 UTF-8、\r は持たない。
-use crate::hugebuf::HugeBuf;
+use crate::hugebuf::{BackgroundIndexer, HugeBuf, HugeSearchSnapshot};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
-pub struct Pos {
-    pub line: usize,
-    pub col: usize, // 行内 UTF-8 バイトオフセット (char 境界)
+pub use crate::primitives::Pos;
+
+#[derive(Clone)]
+pub enum TextSnapshot {
+    Small(Arc<Vec<String>>),
+    Huge(HugeSearchSnapshot),
 }
 
 pub enum Store {
-    Small(Vec<String>),
+    Small(Arc<Vec<String>>),
     Huge(Box<HugeBuf>),
 }
 
@@ -20,9 +23,18 @@ pub struct TextBuffer {
     image_tag_lines: BTreeSet<usize>,
 }
 
+impl Default for TextBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TextBuffer {
     pub fn new() -> Self {
-        TextBuffer { store: Store::Small(vec![String::new()]), image_tag_lines: BTreeSet::new() }
+        TextBuffer {
+            store: Store::Small(Arc::new(vec![String::new()])),
+            image_tag_lines: BTreeSet::new(),
+        }
     }
 
     pub fn from_text(text: &str) -> Self {
@@ -33,31 +45,77 @@ impl TextBuffer {
         if lines.is_empty() {
             lines.push(String::new());
         }
-        let image_tag_lines = lines.iter().enumerate().filter_map(|(i, line)| Self::has_image_tag(line).then_some(i)).collect();
-        TextBuffer { store: Store::Small(lines), image_tag_lines }
+        let image_tag_lines = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| Self::has_image_tag(line).then_some(i))
+            .collect();
+        TextBuffer {
+            store: Store::Small(Arc::new(lines)),
+            image_tag_lines,
+        }
     }
 
     pub fn from_huge(h: HugeBuf) -> Self {
-        let image_tag_lines = h.image_tag_lines().clone();
-        TextBuffer { store: Store::Huge(Box::new(h)), image_tag_lines }
+        TextBuffer {
+            store: Store::Huge(Box::new(h)),
+            image_tag_lines: BTreeSet::new(),
+        }
     }
 
     pub(crate) fn has_image_tag(text: &str) -> bool {
-        text.as_bytes().windows(4).any(|part| part.eq_ignore_ascii_case(b"<img"))
+        text.as_bytes()
+            .windows(4)
+            .any(|part| part.eq_ignore_ascii_case(b"<img"))
     }
 
     pub(crate) fn preceding_image_tag_line(&self, line: usize) -> Option<usize> {
-        self.image_tag_lines.range(..=line).next_back().copied()
+        match &self.store {
+            Store::Small(_) => self.image_tag_lines.range(..=line).next_back().copied(),
+            Store::Huge(h) => {
+                let total = h.line_count();
+                if total == 0 {
+                    return None;
+                }
+                let start = line.min(total - 1);
+                let min_line = start.saturating_sub(crate::primitives::MAX_IMAGE_TAG_SCAN_LINES);
+                let mut scanned_bytes = 0usize;
+                for current in (min_line..=start).rev() {
+                    let text = h.line(current);
+                    scanned_bytes = scanned_bytes.saturating_add(text.len() + 1);
+                    if Self::has_image_tag(&text) {
+                        return Some(current);
+                    }
+                    if scanned_bytes >= crate::primitives::MAX_IMAGE_TAG_SCAN_BYTES {
+                        break;
+                    }
+                }
+                None
+            }
+        }
     }
 
     fn update_image_tag_lines(&mut self, first: usize, old_last: usize, new_last: usize) {
-        self.image_tag_lines = self.image_tag_lines.iter().filter_map(|&line| {
-            if line < first { Some(line) }
-            else if line > old_last { Some(line - old_last + new_last) }
-            else { None }
-        }).collect();
+        if self.is_huge() {
+            return;
+        }
+        self.image_tag_lines = self
+            .image_tag_lines
+            .iter()
+            .filter_map(|&line| {
+                if line < first {
+                    Some(line)
+                } else if line > old_last {
+                    Some(line - old_last + new_last)
+                } else {
+                    None
+                }
+            })
+            .collect();
         for line in first..=new_last {
-            if Self::has_image_tag(&self.line(line)) { self.image_tag_lines.insert(line); }
+            if Self::has_image_tag(&self.line(line)) {
+                self.image_tag_lines.insert(line);
+            }
         }
     }
 
@@ -65,10 +123,79 @@ impl TextBuffer {
         matches!(self.store, Store::Huge(_))
     }
 
+    pub fn search_snapshot(&self) -> TextSnapshot {
+        match &self.store {
+            Store::Small(lines) => TextSnapshot::Small(Arc::clone(lines)),
+            Store::Huge(h) => TextSnapshot::Huge(h.search_snapshot()),
+        }
+    }
+
+    pub(crate) fn has_backing_file(&self) -> bool {
+        match &self.store {
+            Store::Small(_) => true,
+            Store::Huge(h) => h.has_backing_file(),
+        }
+    }
+
+    pub(crate) fn release_backing_file(&mut self) -> bool {
+        match &mut self.store {
+            Store::Small(_) => false,
+            Store::Huge(h) => h.release_backing_file(),
+        }
+    }
+
+    pub(crate) fn restore_backing_file(&mut self, file: std::fs::File) -> std::io::Result<()> {
+        match &mut self.store {
+            Store::Small(_) => Ok(()),
+            Store::Huge(h) => h.restore_backing_file(file),
+        }
+    }
+
     pub fn line_count(&self) -> usize {
         match &self.store {
             Store::Small(lines) => lines.len(),
             Store::Huge(h) => h.line_count(),
+        }
+    }
+
+    pub fn indexed_line_count(&self) -> usize {
+        match &self.store {
+            Store::Small(lines) => lines.len(),
+            Store::Huge(h) => h.indexed_line_count(),
+        }
+    }
+
+    pub fn is_index_complete(&self) -> bool {
+        match &self.store {
+            Store::Small(_) => true,
+            Store::Huge(h) => h.is_index_complete(),
+        }
+    }
+
+    pub fn index_id(&self) -> u64 {
+        match &self.store {
+            Store::Small(_) => 0,
+            Store::Huge(h) => h.index_id(),
+        }
+    }
+
+    pub fn wait_for_index(&self) -> std::io::Result<()> {
+        match &self.store {
+            Store::Small(_) => Ok(()),
+            Store::Huge(h) => h.wait_for_index(),
+        }
+    }
+
+    pub fn wait_for_index_progress(&self, timeout: std::time::Duration) {
+        if let Store::Huge(h) = &self.store {
+            h.wait_for_index_progress(timeout);
+        }
+    }
+
+    pub fn take_background_indexer(&self) -> Option<BackgroundIndexer> {
+        match &self.store {
+            Store::Small(_) => None,
+            Store::Huge(h) => h.take_background_indexer(),
         }
     }
 
@@ -79,6 +206,7 @@ impl TextBuffer {
         }
     }
 
+    #[cfg(test)]
     pub fn line_len(&self, i: usize) -> usize {
         match &self.store {
             Store::Small(lines) => lines[i].len(),
@@ -90,7 +218,7 @@ impl TextBuffer {
     #[cfg(test)]
     pub fn small_lines(&self) -> Option<&Vec<String>> {
         match &self.store {
-            Store::Small(lines) => Some(lines),
+            Store::Small(lines) => Some(lines.as_ref()),
             Store::Huge(_) => None,
         }
     }
@@ -105,9 +233,13 @@ impl TextBuffer {
     fn insert_inner(&mut self, pos: Pos, text: &str) -> Pos {
         match &mut self.store {
             Store::Small(lines) => {
+                let lines = Arc::make_mut(lines);
                 if !text.contains('\n') {
                     lines[pos.line].insert_str(pos.col, text);
-                    return Pos { line: pos.line, col: pos.col + text.len() };
+                    return Pos {
+                        line: pos.line,
+                        col: pos.col + text.len(),
+                    };
                 }
                 let tail = lines[pos.line].split_off(pos.col);
                 let mut it = text.split('\n');
@@ -118,7 +250,10 @@ impl TextBuffer {
                     cur += 1;
                     lines.insert(cur, seg.to_string());
                 }
-                let end = Pos { line: cur, col: lines[cur].len() };
+                let end = Pos {
+                    line: cur,
+                    col: lines[cur].len(),
+                };
                 lines[cur].push_str(&tail);
                 end
             }
@@ -136,6 +271,7 @@ impl TextBuffer {
     fn delete_inner(&mut self, start: Pos, end: Pos) -> String {
         match &mut self.store {
             Store::Small(lines) => {
+                let lines = Arc::make_mut(lines);
                 if start.line == end.line {
                     return lines[start.line].drain(start.col..end.col).collect();
                 }
@@ -180,7 +316,10 @@ impl TextBuffer {
     // pos に text を挿入した場合の終端位置 (undo 用、変更なし)
     pub fn end_of_insert(pos: Pos, text: &str) -> Pos {
         match text.rfind('\n') {
-            None => Pos { line: pos.line, col: pos.col + text.len() },
+            None => Pos {
+                line: pos.line,
+                col: pos.col + text.len(),
+            },
             Some(i) => Pos {
                 line: pos.line + text.matches('\n').count(),
                 col: text.len() - i - 1,

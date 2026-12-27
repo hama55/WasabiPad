@@ -2,6 +2,18 @@
    片方だけで使う変数は各ファイル側に置き、ここには両方で使うものだけを置く。 */
 :root {
   --font-ui: "Yu Gothic UI", "Segoe UI", sans-serif;
+  /* Apple HIG Layout に基づく共通の余白・角丸・コントロール寸法 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --control-height: 28px;
+  --focus-ring: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 /* VSCode Dark+ 系パレット (既定) */
@@ -16,6 +28,18 @@
   --hover: #ffffff1a;
   --border: #00000066;
   --border-strong: #454545;
+  --surface-subtle: color-mix(in srgb, #ffffff 3%, var(--bg-side));
+  --color-danger: #f48771;
+  --overlay-backdrop: rgba(0, 0, 0, 0.48);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-dialog: 0 14px 36px rgba(0, 0, 0, 0.52), 0 2px 6px rgba(0, 0, 0, 0.32);
+  --menu-icon-create: #4ec970;
+  --menu-icon-edit: #4da6ff;
+  --menu-icon-danger: #f46a6a;
+  --menu-icon-open: #f0b840;
+  --menu-icon-format: #38c9bc;
+  --menu-icon-action: #b589ff;
+  --menu-icon-neutral: #9aa8b8;
 }
 
 /* VSCode Light+ 系パレット */
@@ -30,4 +54,16 @@
   --hover: #00000014;
   --border: #00000033;
   --border-strong: #c9c9c9;
+  --surface-subtle: color-mix(in srgb, var(--bg-editor) 65%, var(--bg-side));
+  --color-danger: #c62828;
+  --overlay-backdrop: rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.08);
+  --shadow-dialog: 0 14px 36px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.10);
+  --menu-icon-create: #1b8a3e;
+  --menu-icon-edit: #1565c0;
+  --menu-icon-danger: #d32f2f;
+  --menu-icon-open: #c27803;
+  --menu-icon-format: #00838f;
+  --menu-icon-action: #6a3fd1;
+  --menu-icon-neutral: #5c6670;
 }

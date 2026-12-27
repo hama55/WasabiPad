@@ -1,1622 +1,691 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { listen } from "@tauri-apps/api/event";
+import "katex/dist/katex.min.css";
+import { getCurrentWindow, listen } from "./platform";
 import {
   EVENT_NAMES,
-  openExternalUrl,
-  openInDefaultBrowser,
-  readSqlitePreview,
-  readGitHistory,
-  readGitFiles,
-  readGitDiff,
-  readGitBranches,
-  readGitWorktreeFiles,
-  readGitWorktreeDiff,
   takeViewerPayload,
-  readDiagramAsset,
-  readArchiveAsset,
+  type CommandOutputPreviewState,
+  type TextDiffResult,
   type ViewerFormat,
   type ViewerPayload,
-  type ViewerSelection,
 } from "./api";
-import { isArchiveFormat } from "./generated/Protocol";
-import { formatFontFamily } from "./format";
-import { basename } from "./path";
-import { isViewerFormat, viewerFormatSpec } from "./viewer-formats";
-import { getSetting, initSettings, isValidMarkdownLineHeight, setSetting } from "./settings";
-import { clampFontSize, promptFontFamily, promptFontSize as promptFontSizeDialog } from "./font-controls";
 import {
-  csvColumnAt,
-  csvSourceOffsetAtPosition,
-  csvSourcePositionAtOffset,
-} from "./csv-viewer";
-import { startCsvColumnResize as bindCsvColumnResize } from "./csv-column-resize";
+  isViewerFormat,
+  viewerFormatSpec,
+  type EnabledStandardPreviews,
+} from "./shared/viewer-formats";
+import { getSetting, initSettings } from "./settings/settings";
+import { THEME_STORAGE_KEY } from "./settings/theme";
+import { showError } from "./shared/dialogs";
+import { WindowControls } from "./settings/window-controls";
+import { reportWindowOperationError, runWindowOperation } from "./settings/window-operation";
 import {
-  isExternalMarkdownLink,
-  isLocalMarkdownLinkCandidate,
-  isSameDocumentMarkdownLink,
-  markdownFragmentOf,
-  resolveArchiveAssetEntry,
-  resolveAssetPath,
-} from "./viewer-assets";
-import { normalizeTheme, THEME_STORAGE_KEY } from "./theme";
-import { showError } from "./dialogs";
-import { WindowControls } from "./window-controls";
-import { reportWindowOperationError, runWindowOperation } from "./window-operation";
-import { imageExtensionOf, imageMimeType } from "./image-formats";
-import {
-  applyMarkdownHeadingUnderlinesMessage,
-  applyMarkdownHeadingUnderlinesToRoot,
-  scrollMarkdownFragment,
-  scrollMarkdownCaret,
-} from "./viewer-markdown";
-import { scrollViewerCaret, scrollViewerCell } from "./viewer-scroll";
-import {
-  createViewerBrowserMenuItem,
-  createViewerNewTabMenuItem,
-  createViewerChartMenuItem,
-  createViewerDelimiterMenuItem,
-} from "./viewer-context-menu";
-import {
-  DEFAULT_CSV_DELIMITER,
-} from "./viewer-delimiter";
-import { openViewerDelimiterDialog } from "./viewer-delimiter-dialog";
-import { INLINE_PREVIEW_MESSAGES, type PreviewStatus } from "./inline-preview-protocol";
-import { isViewerPayload } from "./viewer-payload";
+  decodeHostToViewerMessage,
+  INLINE_PREVIEW_MESSAGES,
+  type ExternalPreviewHeaderSourceKind,
+  type PreviewScrollMode,
+  type PreviewStatus,
+  type ViewerSelectionWithCaret,
+  type ViewerToHostMessage,
+} from "./shared/inline-preview-protocol";
+import { isViewerPayload } from "./shared/viewer-payload";
 import {
   createArchiveAssetSession,
-  imageUrlFromArchive,
-  imageUrlFromFile,
-  imageUrlFromPath,
-  imageUrlFromPathWithCacheBust,
-  imageUrlFromText,
+  createDefaultImageAssetSourcePorts,
   revokeImageUrl,
-} from "./viewer-image-source";
-import { scheduleMarkdownImageLoads } from "./viewer-markdown-images";
-import { composeDiagramPreview } from "./diagram-assets";
-import { createDiagramAssetReader, isDiagramSvgPath } from "./diagram-asset-reader";
+} from "./viewer/viewer-image-source";
+import { DEFAULT_IMAGE_ZOOM } from "./viewer/viewer-image";
 import {
-  bindImagePan,
-  createImagePreview,
-  DEFAULT_IMAGE_ZOOM,
-  markImageLoadFailure,
-  setImageZoom,
-  zoomImageByWheel,
-} from "./viewer-image";
-import { createPdfPreview, markPdfLoadFailure } from "./viewer-pdf";
-import { createVideoPreview } from "./viewer-video";
-import { createHtmlPreview } from "./viewer-html";
+  createViewerAssetRenderer,
+  waitForImageLayout,
+} from "./viewer/viewer-asset-renderer";
+import { createAsyncUnlisten } from "./shared/async-unlisten";
+import { createViewerFormatButtons, syncViewerActionButtons, syncViewerFormatButtons } from "./viewer/viewer-format-buttons";
+import { ViewerAssetTracker } from "./viewer/viewer-asset-tracker";
+import { createViewerChrome } from "./viewer/viewer-chrome";
+import { type WindowLayoutCoordinator, type WindowViewport } from "./settings/window-layout";
+import { createWindowLayoutRuntime, type WindowLayoutRuntime } from "./settings/window-layout-runtime";
 import {
-  bindExternalSourceNavigation,
-  bindExternalPreviewPreferences,
-  commitTrustedExternalHtmlPreview,
-  createTrustedExternalHtmlPreview,
-  resolveExternalOutputSource,
-} from "./viewer-external-output";
-import { createSqlitePreviewController, type SqlitePreviewController } from "./viewer-sqlite";
-import { createGitPreviewController } from "./viewer-git";
-import { createAsyncUnlisten } from "./async-unlisten";
-import { comparePos } from "./editor-math";
+  ViewerSessionManager,
+  type ViewerRenderState,
+  type ViewerSessionHost,
+} from "./viewer/viewer-controller";
+import { createViewerCsvController } from "./viewer/viewer-csv-controller";
+import { createViewerMarkdownController } from "./viewer/viewer-markdown-controller";
+import { queryViewerDom } from "./viewer/viewer-dom";
 import {
-  viewerSelectionFromDom,
-  type ViewerSelectionWithCaret,
-} from "./viewer-selection";
-import { createViewerFormatButtons, syncViewerActionButtons, syncViewerFormatButtons } from "./viewer-format-buttons";
-import { ViewerAssetTracker } from "./viewer-asset-tracker";
-import { isFindShortcut } from "./commands";
-import {
-  MAX_TABLE_COLUMNS,
-  MAX_TABLE_ROWS,
-  renderCsvTable,
-} from "./viewer-csv-table";
-import { ViewerChartController } from "./viewer-chart";
-import { MARKDOWN_IMAGE_SOURCE_ATTRIBUTE, renderMarkdownDocument } from "./viewer-markdown-renderer";
-import { type WindowLayoutCoordinator, type WindowViewport } from "./window-layout";
-import { createWindowLayoutRuntime, type WindowLayoutRuntime } from "./window-layout-runtime";
+  classificationSourceOf,
+  syncHtmlModeButton,
+  syncPreviewStatus,
+  viewerRenderStateOf,
+} from "./viewer/viewer-status-sync";
+import { createViewerRendererRegistry } from "./viewer/viewer-renderers";
+import { createViewerInlineMessageRouter } from "./viewer/viewer-inline-router";
+import { comparablePath } from "./shared/path";
 
-await initSettings((error) => showError("設定を読み込めませんでした", error));
+export async function bootstrapViewer(): Promise<void> {
+  await initSettings((error) => showError("設定を読み込めませんでした", error));
 
-const isInlineViewer = new URLSearchParams(window.location.search).get("inline") === "1";
-const win = isInlineViewer ? null : getCurrentWindow();
-const content = document.getElementById("viewer-content")!;
-const viewerMain = content.parentElement as HTMLElement;
-const title = document.getElementById("viewer-title-text")!;
-const formatButtons = document.getElementById("viewer-format")!;
-const actionButtons = document.getElementById("viewer-csv-actions")!;
-const fullscreenButton = document.getElementById("viewer-fullscreen") as HTMLButtonElement;
-const previewCloseButton = document.getElementById("viewer-close") as HTMLButtonElement;
-const previewRefreshButton = document.getElementById("viewer-refresh") as HTMLButtonElement;
-const outputFolderButton = document.getElementById("viewer-output-folder") as HTMLButtonElement;
-let outputFolderAvailable = false;
-const previewStatusBanner = document.getElementById("viewer-external-status")!;
-let previewStatus: PreviewStatus | null = null;
+  const isInlineViewer = new URLSearchParams(window.location.search).get("inline") === "1";
+  const win = isInlineViewer ? null : getCurrentWindow();
+  const dom = queryViewerDom(document);
+  const {
+    content,
+    viewerMain,
+    title,
+    formatButtons,
+    actionButtons,
+    fullscreenButton,
+    expandButton,
+    previewCloseButton,
+    previewRefreshButton,
+    htmlModeButton,
+    outputFolderButton,
+    externalSavedBadge,
+    externalSaveButton,
+    summary,
+    themeButton,
+    fontButton,
+    fontSizeButton,
+    contextMenu,
+    chartPanel,
+    chartTitle,
+    chartCanvas,
+    chartCloseButton,
+  } = dom;
 
-function syncPreviewStatus() {
-  const external = previewStatus ? previewStatus.kind !== "standard" : !!currentExternalOutputPath;
-  const kind = document.getElementById("viewer-preview-kind");
-  if (kind) kind.textContent = external ? "外部プレビュー" : "標準プレビュー";
-  previewStatusBanner.hidden = previewStatus === null;
-  previewStatusBanner.textContent = previewStatus?.message ?? "";
-  previewRefreshButton.disabled = previewStatus?.busy ?? false;
-  previewRefreshButton.hidden = !isInlineViewer || (!external && currentFormat !== "video" && currentFormat !== "git");
-  const refreshLabel = external ? "外部プレビューを更新" : currentFormat === "git" ? "Git履歴を更新" : "動画プレビューを更新";
-  previewRefreshButton.title = refreshLabel;
-  previewRefreshButton.setAttribute("aria-label", refreshLabel);
-  outputFolderButton.hidden = !isInlineViewer || !external;
-  outputFolderButton.disabled = !outputFolderAvailable;
-}
-const summary = document.getElementById("viewer-summary")!;
-const themeButton = document.getElementById("viewer-theme")!;
-const fontButton = document.getElementById("viewer-font")!;
-const fontSizeButton = document.getElementById("viewer-font-size")!;
-const contextMenu = document.getElementById("viewer-context-menu")!;
-const chartPanel = document.getElementById("chart-panel")!;
-const chartTitle = document.getElementById("chart-title")!;
-const chartCanvas = document.getElementById("chart-canvas") as HTMLCanvasElement;
-let delimiter = DEFAULT_CSV_DELIMITER;
+  let dynamicHtml = false;
+  let outputFolderAvailable = false;
+  let externalSourceKind: ExternalPreviewHeaderSourceKind | null = null;
+  let externalSaving = false;
+  let previewStatus: PreviewStatus | null = null;
 
-let currentFormat: ViewerFormat = "csv";
-let currentRows: string[][] = [];
-let currentText = "";
-let currentSelection: ViewerSelectionWithCaret | null = null;
-let currentSourcePath: string | null = null;
-let currentEffectiveExtension: string | null = null;
-let currentArchivePath: string | null = null;
-let currentArchiveEntry: string | null = null;
-let currentExternalOutputPath: string | null = null;
-let currentExternalRenderId: string | undefined;
-let externalSourceNavigationController: AbortController | null = null;
-let pendingMarkdownFragment: string | null = null;
-let markdownReadyForFragment = false;
-let renderGeneration = 0;
-let renderAbortController = new AbortController();
-let imageZoom = DEFAULT_IMAGE_ZOOM;
-let disposeImagePan: (() => void) | null = null;
-let disposeSqlitePreview: (() => void) | null = null;
-let gitPreview: ReturnType<typeof createGitPreviewController> | null = null;
-let videoPreview: ReturnType<typeof createVideoPreview> | null = null;
-let previewVisible = true;
-const archiveAssetTracker = new ViewerAssetTracker(revokeImageUrl);
-const archiveAssetSession = createArchiveAssetSession();
-let csvColumnWidths: number[] = [];
-let fontFamily = getSetting("fontFamily");
-let fontSize = getSetting("previewFontSize");
-let markdownSoftBreaks = getSetting("markdownSoftBreaks");
-let markdownLineHeight = getSetting("markdownLineHeight");
-let markdownHeadingUnderlines = getSetting("markdownHeadingUnderlines");
-const viewerUpdateListener = createAsyncUnlisten();
-const viewerDomListeners = new AbortController();
-let windowControls: WindowControls | null = null;
-let viewerLayoutCoordinator: WindowLayoutCoordinator | null = null;
-let viewerLayoutRuntime: WindowLayoutRuntime | null = null;
-let viewerDisposed = false;
+  let currentFormat: ViewerFormat = "csv";
+  let currentText = "";
+  let currentSelection: ViewerSelectionWithCaret | null = null;
+  let currentSourcePath: string | null = null;
+  let currentEffectiveExtension: string | null = null;
+  let currentArchivePath: string | null = null;
+  let currentArchiveEntry: string | null = null;
+  let currentExternalOutputPath: string | null = null;
+  let currentWindowTitle: string | null = null;
+  let currentCommandOutput: CommandOutputPreviewState | null = null;
+  let currentExternalRenderId: string | undefined;
+  let gitFileState: { sourcePath: string | null; available: boolean } = { sourcePath: null, available: false };
 
-interface ViewerRenderState {
-  renderId?: string;
-  format: ViewerFormat;
-  text: string;
-  selection: ViewerSelectionWithCaret | null;
-  sourcePath: string | null;
-  effectiveExtension: string | null;
-  archivePath: string | null;
-  archiveEntry: string | null;
-  externalOutputPath: string | null;
-}
-
-function archiveFormatExtension(extension: string | null, archiveEntry: string | null): boolean {
-  return !!archiveEntry && isArchiveFormat(extension);
-}
-
-function currentViewerRenderState(): ViewerRenderState {
-  return {
-    format: currentFormat,
-    text: currentText,
-    selection: currentSelection,
-    sourcePath: currentSourcePath,
-    effectiveExtension: currentEffectiveExtension,
-    archivePath: currentArchivePath,
-    archiveEntry: currentArchiveEntry,
-    externalOutputPath: currentExternalOutputPath,
-    renderId: currentExternalRenderId,
-  };
-}
-
-function viewerRenderStateOf(payload: ViewerPayload, renderId?: string): ViewerRenderState {
-  return {
-    format: payload.format,
-    text: payload.text,
-    selection: payload.selection as ViewerSelectionWithCaret | null,
-    sourcePath: payload.source_path,
-    effectiveExtension: payload.effective_extension,
-    archivePath: payload.archive_path,
-    archiveEntry: payload.archive_entry,
-    externalOutputPath: payload.external_output_path ?? null,
-    renderId,
-  };
-}
-
-function publishViewerRenderState(state: ViewerRenderState, nextImageZoom: number) {
-  currentFormat = state.format;
-  currentText = state.text;
-  currentSelection = state.selection;
-  currentSourcePath = state.sourcePath;
-  currentEffectiveExtension = state.effectiveExtension;
-  currentArchivePath = state.archivePath;
-  currentArchiveEntry = state.archiveEntry;
-  currentExternalOutputPath = state.externalOutputPath;
-  currentExternalRenderId = state.renderId;
-  if (!state.externalOutputPath) {
-    externalSourceNavigationController?.abort();
-    externalSourceNavigationController = null;
+  function gitFileAvailableFor(state: ViewerRenderState): boolean {
+    return state.sourcePath !== null
+      && state.archivePath === null
+      && state.archiveEntry === null
+      && gitFileState.sourcePath !== null
+      && comparablePath(state.sourcePath) === comparablePath(gitFileState.sourcePath)
+      && gitFileState.available;
   }
-  syncPreviewStatus();
-  imageZoom = nextImageZoom;
-  const classificationSource = state.effectiveExtension && !archiveFormatExtension(state.effectiveExtension, state.archiveEntry)
-    ? `${state.archiveEntry ?? state.sourcePath ?? "source"}.${state.effectiveExtension}`
-    : state.archiveEntry ?? state.sourcePath;
-  syncViewerFormatButtons(formatButtons, state.format, classificationSource, state.archivePath !== null || state.archiveEntry !== null);
-  syncViewerActionButtons(actionButtons, state.format);
-  const formatSpec = viewerFormatSpec(state.format);
-  title.textContent = formatSpec.title;
-  document.title = title.textContent;
-  if (!isInlineViewer) runViewerOperation("タイトルを更新できませんでした", () => win!.setTitle(title.textContent));
-  markdownReadyForFragment = state.format === "markdown" ? markdownReadyForFragment : false;
-  if (state.format !== "markdown") pendingMarkdownFragment = null;
-}
+  let renderGeneration = 0;
+  let renderAbortController = new AbortController();
+  let imageZoom = DEFAULT_IMAGE_ZOOM;
+  let enabledStandardPreviews: EnabledStandardPreviews = getSetting("enabledStandardPreviews");
+  let previewVisible = true;
+  let previewCacheDirectory = getSetting("previewCacheDirectory");
+  const viewerImageSourcePorts = createDefaultImageAssetSourcePorts(() => previewCacheDirectory);
+  const archiveAssetTracker = new ViewerAssetTracker(revokeImageUrl);
+  const archiveAssetSession = createArchiveAssetSession(viewerImageSourcePorts);
+  let fontFamily = getSetting("fontFamily");
+  let fontSize = getSetting("previewFontSize");
+  const viewerUpdateListener = createAsyncUnlisten();
+  const viewerFindListener = createAsyncUnlisten();
+  const viewerDomListeners = new AbortController();
+  let windowControls: WindowControls | null = null;
+  let viewerLayoutCoordinator: WindowLayoutCoordinator | null = null;
+  let viewerLayoutRuntime: WindowLayoutRuntime | null = null;
+  let viewerDisposed = false;
 
-function beginRender(): number {
-  renderAbortController.abort();
-  renderAbortController = new AbortController();
-  const generation = ++renderGeneration;
-  content.querySelectorAll<HTMLElement>(":scope > .viewer-pending").forEach((pending) => pending.remove());
-  content.classList.add("viewer-loading");
-  viewerMain.classList.add("viewer-loading");
-  content.setAttribute("aria-busy", "true");
-  return generation;
-}
+  const sessions = new ViewerSessionManager();
 
-function finishRender(generation: number) {
-  if (generation !== renderGeneration) return;
-  content.classList.remove("viewer-loading");
-  viewerMain.classList.remove("viewer-loading");
-  content.removeAttribute("aria-busy");
-}
-
-function postToParent(message: unknown) {
-  window.parent.postMessage(message, window.location.origin);
-}
-
-function scrollCsvRows(rows: HTMLElement[], selection: ViewerSelection | null) {
-  scrollViewerCaret(rows, selection, (_row, index) => ({ start: index, end: index + 1 }));
-  scrollViewerCell(rows, selection, (row, current) => {
-    const sourceLine = Number(row.dataset.sourceLine);
-    const sourceText = row.dataset.sourceCsv ?? "";
-    if (!Number.isFinite(sourceLine)) return null;
-    const rowStart = { line: sourceLine, col: 0 };
-    const rowEnd = csvSourcePositionAtOffset(sourceText, sourceLine, sourceText.length);
-    if (comparePos(current.end, rowStart) < 0 || comparePos(current.end, rowEnd) > 0) return null;
-    const sourceOffset = csvSourceOffsetAtPosition(sourceText, sourceLine, current.end);
-    const column = csvColumnAt(sourceText, sourceOffset, row.dataset.delimiter ?? delimiter);
-    return row.querySelector<HTMLElement>(`[data-source-column="${column}"]`);
-  });
-}
-
-function notifyParentOfSelection(target?: EventTarget | null) {
-  if (!isInlineViewer || content.classList.contains("viewer-loading")) return;
-  const selection = viewerSelectionFromDom(content, target);
-  if (!selection) return;
-  postToParent({
-    type: INLINE_PREVIEW_MESSAGES.SELECTION_CHANGE_MESSAGE,
-    selection,
-  });
-}
-
-function notifyMarkdownLink(event: MouseEvent) {
-  if (currentFormat !== "markdown" || content.classList.contains("viewer-loading")) return;
-  const target = event.target instanceof Element ? event.target : null;
-  const link = target?.closest<HTMLAnchorElement>("a");
-  const href = link?.getAttribute("href") ?? "";
-  if (!href) return;
-  const fragment = markdownFragmentOf(href);
-  if (fragment !== null && isSameDocumentMarkdownLink(currentSourcePath, href)) {
-    event.preventDefault();
-    const article = content.querySelector<HTMLElement>("article");
-    if (article) scrollMarkdownFragment(article, fragment);
-    return;
-  }
-  if (!event.ctrlKey && !event.metaKey) return;
-  const external = isExternalMarkdownLink(href);
-  if (!isInlineViewer) {
-    if (!external) return;
-    event.preventDefault();
-    runViewerOperation("既定のブラウザで開けませんでした", () => openExternalUrl(href));
-    return;
-  }
-  if (currentArchivePath && !external) return;
-  if (!external && !isLocalMarkdownLinkCandidate(href)) return;
-  event.preventDefault();
-  postToParent({
-    type: INLINE_PREVIEW_MESSAGES.MARKDOWN_LINK_MESSAGE,
-    href,
-    newTab: true,
-  });
-}
-
-function startCsvColumnResize(
-  event: PointerEvent,
-  table: HTMLTableElement,
-  columns: HTMLTableColElement[],
-  columnIndex: number,
-) {
-  if (event.button !== 0) return;
-  const handle = event.currentTarget as HTMLElement;
-  const header = handle.parentElement;
-  if (!header) return;
-  const startWidth = header.getBoundingClientRect().width;
-  const startX = event.clientX;
-  if (csvColumnWidths.length < columns.length) {
-    const cells = [...table.rows[0]?.cells ?? []];
-    csvColumnWidths = columns.map((_, index) => csvColumnWidths[index]
-      ?? cells[index + 1]?.getBoundingClientRect().width
-      ?? startWidth);
-  }
-  bindCsvColumnResize(event, {
-    startWidth,
-    startX,
-    update: (width) => {
-      table.style.tableLayout = "fixed";
-      table.style.width = "max-content";
-      if (!columns[columnIndex]) return;
-      columns[columnIndex].style.width = width + "px";
-      csvColumnWidths[columnIndex] = width;
-    },
-    setResizing: (active) => {
-      document.body.classList.toggle("viewer-resizing", active);
-    },
-    onError: (error) => reportWindowError("CSV列幅を変更できませんでした", error),
-  });
-}
-
-function applyFontFamily(family: string, persist = true) {
-  fontFamily = family;
-  document.documentElement.style.setProperty("--font-mono", family);
-  fontButton.textContent = formatFontFamily(family);
-  if (persist) {
-    if (isInlineViewer) {
-      postToParent({
-        type: INLINE_PREVIEW_MESSAGES.FONT_CHANGE_MESSAGE,
-        family,
-      });
-    } else {
-      setSetting("fontFamily", family);
-    }
-  }
-}
-
-function applyFontSize(size: number, persist = true) {
-  fontSize = size;
-  document.documentElement.style.setProperty("--viewer-font-size", `${size}px`);
-  fontSizeButton.textContent = `${size}px`;
-  if (persist) setSetting("previewFontSize", size);
-}
-
-function applyMarkdownLineHeight(value: number) {
-  markdownLineHeight = value;
-  document.documentElement.style.setProperty("--markdown-line-height", String(value));
-}
-
-function applyMarkdownHeadingUnderlines(enabled: boolean) {
-  markdownHeadingUnderlines = applyMarkdownHeadingUnderlinesToRoot(document.documentElement, enabled);
-}
-
-function applyFont(family: string, size: number, persist = true) {
-  applyFontFamily(family, persist);
-  applyFontSize(size, persist);
-}
-
-function setFullscreenButton(fullscreen: boolean) {
-  fullscreenButton.textContent = fullscreen ? "↙" : "⛶";
-  const label = fullscreen ? "元の表示に戻す" : "プレビューを全画面表示";
-  fullscreenButton.title = label;
-  fullscreenButton.setAttribute("aria-label", label);
-  fullscreenButton.setAttribute("aria-pressed", String(fullscreen));
-}
-
-function disposeViewer() {
-  gitPreview?.dispose();
-  gitPreview = null;
-  if (viewerDisposed) return;
-  viewerDisposed = true;
-  externalSourceNavigationController?.abort();
-  externalSourceNavigationController = null;
-  renderAbortController.abort();
-  renderGeneration += 1;
-  disposeImagePan?.();
-  disposeImagePan = null;
-  disposeSqlitePreview?.();
-  disposeSqlitePreview = null;
-  videoPreview?.dispose();
-  videoPreview = null;
-  content.classList.remove("viewer-loading");
-  viewerMain.classList.remove("viewer-loading");
-  content.removeAttribute("aria-busy");
-  viewerDomListeners.abort();
-  viewerLayoutRuntime?.dispose();
-  viewerLayoutRuntime = null;
-  viewerLayoutCoordinator = null;
-  try {
-    viewerUpdateListener.dispose();
-  } catch (error) {
-    console.error("ビュー更新の購読解除に失敗しました", error);
-  }
-  try {
-    windowControls?.dispose();
-  } catch (error) {
-    console.error("ウィンドウ操作の後始末に失敗しました", error);
-  } finally {
-    windowControls = null;
-  }
-  try {
-    revokeArchiveAssetUrls();
-  } catch (error) {
-    console.error("画像URLの後始末に失敗しました", error);
-  }
-  try {
-    archiveAssetSession.dispose();
-  } catch (error) {
-    console.error("アーカイブ資産の後始末に失敗しました", error);
-  }
-  try {
-    chartController.clear();
-  } catch (error) {
-    console.error("グラフの後始末に失敗しました", error);
-  }
-}
-
-async function promptFont() {
-  const family = await promptFontFamily(fontFamily);
-  if (family) applyFontFamily(family);
-}
-
-async function promptFontSize() {
-  const size = await promptFontSizeDialog(fontSize);
-  if (size !== null) applyFontSize(size);
-}
-
-function onViewerWheel(event: WheelEvent) {
-  if (!event.ctrlKey || content.classList.contains("viewer-loading")) return;
-  event.preventDefault();
-  if (currentFormat === "image") {
-    const image = content.querySelector<HTMLImageElement>(".viewer-image");
-    if (image && event.deltaY) {
-      imageZoom = zoomImageByWheel(image, imageZoom, event.deltaY);
-      const source = currentArchiveEntry ?? currentSourcePath ?? "image";
-      summary.textContent = `${basename(source)} ${Math.round(imageZoom * 100)}%`;
-    }
-    return;
-  }
-  if (event.deltaY) applyFontSize(clampFontSize(fontSize + (event.deltaY < 0 ? 1 : -1)));
-}
-
-function applyTheme(theme = localStorage.getItem(THEME_STORAGE_KEY)) {
-  const value = normalizeTheme(theme);
-  document.documentElement.dataset.theme = value;
-  themeButton.textContent = value === "dark" ? "ダーク" : "ライト";
-  localStorage.setItem(THEME_STORAGE_KEY, value);
-  chartController.refresh();
-}
-
-function reportWindowError(title: string, error: unknown) {
-  void reportWindowOperationError(showError, title, error);
-}
-
-function runViewerOperation(title: string, operation: () => void | Promise<unknown>) {
-  if (viewerDisposed) return;
-  runWindowOperation(showError, title, operation);
-}
-
-const chartController = new ViewerChartController({
-  panel: chartPanel,
-  title: chartTitle,
-  canvas: chartCanvas,
-  content,
-  run: (operation) => runViewerOperation("グラフを描画できませんでした", operation),
-  onClose: () => {
-    if (currentFormat === "csv") {
-      scrollCsvRows([...content.querySelectorAll<HTMLTableRowElement>(".viewer-grid tbody > tr")], currentSelection);
-    }
-  },
-});
-
-function refreshViewerLayout() {
-  if (currentFormat === "image") {
-    const image = content.querySelector<HTMLImageElement>(".viewer-image");
-    if (image) setImageZoom(image, imageZoom);
-  }
-  if (currentFormat === "csv") {
-    scrollCsvRows([...content.querySelectorAll<HTMLTableRowElement>(".viewer-grid tbody > tr")], currentSelection);
-  }
-  chartController.refresh();
-}
-
-viewerLayoutRuntime = createWindowLayoutRuntime(window, {
-  measure: (): WindowViewport => {
-    const rect = viewerMain.getBoundingClientRect();
-    return { width: rect.width, height: rect.height };
-  },
-  apply: () => runViewerOperation("ビューのレイアウトを更新できませんでした", refreshViewerLayout),
-});
-viewerLayoutCoordinator = viewerLayoutRuntime.coordinator;
-
-const delimiterActionButton = createViewerDelimiterMenuItem(() => {
-  runViewerOperation("区切り文字設定を開けませんでした", openDelimiterDialog);
-});
-const chartActionButton = createViewerChartMenuItem(() => {
-  runViewerOperation("グラフ設定を開けませんでした", () => chartController.openDialog());
-});
-actionButtons.replaceChildren(delimiterActionButton, chartActionButton);
-
-function bindViewerControls() {
-  document.addEventListener("keydown", (event) => {
-    if (isFindShortcut(event)) event.preventDefault();
-  }, { capture: true, signal: viewerDomListeners.signal });
-  setFullscreenButton(false);
-  fontButton.addEventListener("click", () => runViewerOperation("フォントを変更できませんでした", promptFont), {
-    signal: viewerDomListeners.signal,
-  });
-  fontSizeButton.addEventListener("click", () => runViewerOperation("文字サイズを変更できませんでした", promptFontSize), {
-    signal: viewerDomListeners.signal,
-  });
-  content.addEventListener("wheel", onViewerWheel, { passive: false, signal: viewerDomListeners.signal });
-  fullscreenButton.addEventListener("click", () => {
-    runViewerOperation("全画面表示を変更できませんでした", () => {
-      if (isInlineViewer) postToParent({ type: INLINE_PREVIEW_MESSAGES.FULLSCREEN_CHANGE_MESSAGE });
-    });
-  }, { signal: viewerDomListeners.signal });
-  previewCloseButton.addEventListener("click", () => {
-    if (isInlineViewer) postToParent({
-      type: INLINE_PREVIEW_MESSAGES.CLOSE_MESSAGE,
-      return_focus: previewCloseButton.matches(":focus-visible"),
-    });
-  }, { signal: viewerDomListeners.signal });
-  previewRefreshButton.addEventListener("click", () => {
-    if (isInlineViewer && !previewStatus?.busy && (previewStatus || currentExternalOutputPath || currentFormat === "video" || currentFormat === "git")) {
-      postToParent({ type: INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE });
-    }
-  }, { signal: viewerDomListeners.signal });
-  outputFolderButton.addEventListener("click", () => {
-    if (isInlineViewer && !outputFolderButton.hidden && !outputFolderButton.disabled) {
-      postToParent({ type: INLINE_PREVIEW_MESSAGES.REVEAL_OUTPUT_MESSAGE });
-    }
-  }, { signal: viewerDomListeners.signal });
-  const notifySelection = (event: Event) => runViewerOperation(
-    "プレビューの選択位置を通知できませんでした",
-    () => notifyParentOfSelection(event.target),
-  );
-  document.addEventListener("selectionchange", notifySelection, { signal: viewerDomListeners.signal });
-  content.addEventListener("mouseup", notifySelection, { signal: viewerDomListeners.signal });
-  content.addEventListener("keyup", notifySelection, { signal: viewerDomListeners.signal });
-  content.addEventListener("click", notifyMarkdownLink, { signal: viewerDomListeners.signal });
-}
-
-function renderTable(text: string, state: ViewerRenderState = currentViewerRenderState()): boolean {
-  const generation = beginRender();
-  const previousDisposeImagePan = disposeImagePan;
-  const sameSource = state.sourcePath === currentSourcePath
-    && state.effectiveExtension === currentEffectiveExtension
-    && state.archivePath === currentArchivePath
-    && state.archiveEntry === currentArchiveEntry;
-  try {
-    const rendered = renderCsvTable({
-      text,
-      delimiter,
-      selection: state.selection,
-      columnWidths: state.format === currentFormat && sameSource ? csvColumnWidths : [],
-      onColumnResize: (event, table, columns, columnIndex) => runViewerOperation(
-        "CSV列幅の変更を開始できませんでした",
-        () => startCsvColumnResize(event, table, columns, columnIndex),
-      ),
-    });
-    currentRows = rendered.values;
-    chartController.setRows(currentRows);
-    content.replaceChildren(rendered.table);
-    previousDisposeImagePan?.();
-    disposeImagePan = null;
-    revokeArchiveAssetUrls();
-    scrollCsvRows(rendered.rows, state.selection);
-
-    const truncated = currentRows.length > MAX_TABLE_ROWS || rendered.maxColumns > MAX_TABLE_COLUMNS;
-    summary.classList.toggle("warning", rendered.errors.length > 0);
-    summary.title = rendered.errors.map((error) => error.message).join("\n");
-    summary.textContent = `${currentRows.length.toLocaleString()}行 × ${rendered.maxColumns.toLocaleString()}列${
-      truncated ? "（表示上限を超えた部分は省略）" : ""
-    }`;
-    chartController.refresh();
-    return generation === renderGeneration;
-  } finally {
-    finishRender(generation);
-  }
-}
-
-function revokeArchiveAssetUrls() {
-  archiveAssetTracker.revokeAll();
-}
-
-function retainAssetUrl(url: string, generation: number): boolean {
-  return archiveAssetTracker.retain(url, generation, renderGeneration);
-}
-
-function releaseAssetUrl(url: string) {
-  archiveAssetTracker.release(url);
-}
-
-async function loadArchiveImages(
-  article: HTMLElement,
-  generation: number,
-  sourcePath: string | null,
-  archivePath: string | null,
-  archiveEntry: string | null,
-) {
-  const images = [...article.querySelectorAll<HTMLImageElement>("img")];
-  await scheduleMarkdownImageLoads(images, async (image) => {
-    let archiveUrl: string | null = null;
-    let keepArchiveUrl = false;
-    try {
-      if (generation !== renderGeneration) return;
-      const src = image.getAttribute(MARKDOWN_IMAGE_SOURCE_ATTRIBUTE)
-        ?? image.getAttribute("src")
-        ?? "";
-      if ((sourcePath || archivePath && archiveEntry) && isDiagramSvgPath(src)) {
-        const readImage = createDiagramAssetReader({ sourcePath: sourcePath ?? archivePath!, archivePath, archiveEntry }, { readLocal: readDiagramAsset, readArchive: readArchiveAsset });
-        const bytes = await readImage(src);
-        const preview = await composeDiagramPreview(new TextDecoder().decode(bytes), (relative) => readImage(relative, src));
-        if (!preview) throw new Error("図の編集情報がありません");
-        if (generation !== renderGeneration) return;
-        archiveUrl = imageUrlFromText(preview.svg, "image/svg+xml");
-        if (!retainAssetUrl(archiveUrl, generation)) { archiveUrl = null; return; }
-        image.src = archiveUrl;
-        if (preview.missing.length) image.title = "背景画像が見つからないか、読み込めません";
-        if (!await waitForImageLayout(image)) { if (generation === renderGeneration) markImageLoadFailure(image); return; }
-        keepArchiveUrl = true;
-        return;
-      }
-      const entry = resolveArchiveAssetEntry(archiveEntry, src);
-      if (archivePath && archiveEntry && entry) {
-        archiveUrl = await archiveAssetSession.imageUrlFromArchive(archivePath, entry, imageMimeType(src));
-        if (!retainAssetUrl(archiveUrl, generation)) {
-          archiveUrl = null;
-          return;
-        }
-        image.src = archiveUrl;
-        const ready = await waitForImageLayout(image);
-        if (!ready) {
-          if (generation === renderGeneration) markImageLoadFailure(image);
-          return;
-        }
-        keepArchiveUrl = true;
-        return;
-      }
-      const resolved = resolveAssetPath(sourcePath, src);
-      if (resolved && generation === renderGeneration) {
-        // 通常ファイル画像はWebViewのファイルURLで読み、IPCで全バイトを複製しない。
-        // 外部キャッシュはPDF/画像ビューとアーカイブ展開資産に限定する。
-        image.src = imageUrlFromPathWithCacheBust(resolved, generation);
-        if (!await waitForImageLayout(image) && generation === renderGeneration) {
-          markImageLoadFailure(image);
-        }
-      } else if (src && generation === renderGeneration) {
-        // data:/http(s): など、ローカル解決の対象外だったURLは既存のMarkdown挙動を保つ。
-        image.src = src;
-      }
-    } catch {
-      if (generation !== renderGeneration) return;
-      markImageLoadFailure(image);
-      // 壊れた1枚で、同じ文書内の後続画像まで止めない。
-    } finally {
-      if (archiveUrl && (!keepArchiveUrl || generation !== renderGeneration)) {
-        releaseAssetUrl(archiveUrl);
-      }
-    }
-  }, { isPriority: imageIsNearViewport });
-}
-
-function imageIsNearViewport(image: HTMLImageElement): boolean {
-  const rect = image.getBoundingClientRect();
-  const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
-  const margin = Math.max(viewportHeight, 800);
-  return rect.top <= viewportHeight + margin && rect.bottom >= -margin;
-}
-
-async function waitForImageLayout(image: HTMLImageElement): Promise<boolean> {
-  if (!image.getAttribute("src")) return false;
-  let loaded = image.complete && image.naturalWidth > 0;
-  if (!image.complete) {
-    loaded = await new Promise<boolean>((resolve) => {
-      let timeout: number | undefined;
-      const finish = (ready: boolean) => {
-        window.clearTimeout(timeout);
-        image.removeEventListener("load", onLoad);
-        image.removeEventListener("error", onError);
-        resolve(ready);
-      };
-      const onLoad = () => finish(true);
-      const onError = () => finish(false);
-      image.addEventListener("load", onLoad, { once: true });
-      image.addEventListener("error", onError, { once: true });
-      timeout = window.setTimeout(() => finish(false), 2000);
-      if (image.complete) finish(image.naturalWidth > 0);
-    });
-  }
-  try {
-    if (image.decode) {
-      await image.decode();
-      loaded = true;
-    }
-  } catch {
-    // 壊れた画像でも本文の中央スクロールは継続する。
-    loaded = false;
-  }
-  return loaded;
-}
-
-function waitForFrameLayout(frame: HTMLIFrameElement): Promise<boolean> {
-  return new Promise((resolve) => {
-    let timeout: number | undefined;
-    const finish = (ready: boolean) => {
-      window.clearTimeout(timeout);
-      frame.removeEventListener("load", onLoad);
-      frame.removeEventListener("error", onError);
-      resolve(ready);
-    };
-    const onLoad = () => finish(true);
-    const onError = () => finish(false);
-    frame.addEventListener("load", onLoad, { once: true });
-    frame.addEventListener("error", onError, { once: true });
-    timeout = window.setTimeout(() => finish(false), 2000);
-  });
-}
-
-function replaceWithViewerError(wrapper: HTMLElement, label: string) {
-  const message = document.createElement("p");
-  message.className = "viewer-error";
-  message.textContent = `${label}（読み込めません）`;
-  wrapper.replaceChildren(message);
-}
-
-interface AssetPreviewTarget {
-  wrapper: HTMLElement;
-  setSource: (url: string) => void;
-  waitForReady?: () => Promise<boolean | void>;
-  markFailure: () => void;
-  dispose?: () => void;
-  activate?: () => void;
-}
-
-async function renderAssetPreview(
-  name: string,
-  mimeType: string,
-  createTarget: () => AssetPreviewTarget,
-  sourceText?: string | (() => Promise<string>),
-  cacheBustFile = false,
-  state: ViewerRenderState = currentViewerRenderState(),
-  nextImageZoom = imageZoom,
-): Promise<boolean> {
-  const generation = beginRender();
-  const previousDisposeImagePan = disposeImagePan;
-  const sourcePath = state.sourcePath;
-  const archivePath = state.archivePath;
-  const archiveEntry = state.archiveEntry;
-  let target: AssetPreviewTarget | null = null;
-  let assetUrl: string | null = null;
-  let keepAssetUrl = false;
-  let committed = false;
-  try {
-    target = createTarget();
-    target.wrapper.classList.add("viewer-pending");
-    content.appendChild(target.wrapper);
-    const discardTarget = () => {
-      target?.dispose?.();
-      target?.wrapper.remove();
-    };
-    const commitTarget = (activate = true) => {
-      if (!target) return;
-      currentRows = [];
-      chartController.clear();
-      target.wrapper.classList.remove("viewer-pending");
-      content.replaceChildren(target.wrapper);
-      previousDisposeImagePan?.();
-      disposeImagePan = null;
-      if (activate) target.activate?.();
-      else target.dispose?.();
-      archiveAssetTracker.revokeStale(generation);
-      summary.classList.remove("warning");
-      summary.title = "";
-      summary.textContent = state.format === "image" ? `${name} ${Math.round(nextImageZoom * 100)}%` : name;
-      committed = true;
-    };
-
-    const preparedSourceText = typeof sourceText === "function" ? await sourceText() : sourceText;
-    if (preparedSourceText !== undefined) {
-      assetUrl = imageUrlFromText(preparedSourceText, mimeType);
-      if (!retainAssetUrl(assetUrl, generation)) {
-        assetUrl = null;
-        discardTarget();
-        return false;
-      }
-      target.setSource(assetUrl);
-    } else if (archivePath && archiveEntry) {
-      assetUrl = state.format === "image"
-        ? await archiveAssetSession.imageUrlFromArchive(archivePath, archiveEntry, mimeType)
-        : await imageUrlFromArchive(archivePath, archiveEntry, mimeType);
-      if (!retainAssetUrl(assetUrl, generation)) {
-        assetUrl = null;
-        discardTarget();
-        return false;
-      }
-      target.setSource(assetUrl);
-    } else if (sourcePath && state.effectiveExtension) {
-      assetUrl = await imageUrlFromFile(sourcePath, mimeType);
-      if (!retainAssetUrl(assetUrl, generation)) {
-        assetUrl = null;
-        discardTarget();
-        return false;
-      }
-      target.setSource(assetUrl);
-    } else if (sourcePath && generation === renderGeneration) {
-      target.setSource(cacheBustFile
-        ? imageUrlFromPathWithCacheBust(sourcePath, generation)
-        : imageUrlFromPath(sourcePath));
-    } else {
-      target.markFailure();
-      if (generation === renderGeneration) commitTarget(false);
-      else discardTarget();
-      return committed;
-    }
-    const ready = await target.waitForReady?.();
-    if (ready === false) target.markFailure();
-    if (generation !== renderGeneration) {
-      discardTarget();
-      return false;
-    }
-    commitTarget(ready !== false);
-    keepAssetUrl = ready !== false;
-    return committed;
-  } catch (error) {
-    if (generation !== renderGeneration) {
-      target?.dispose?.();
-      target?.wrapper.remove();
-      return false;
-    }
-    if (!target || committed) throw error;
-    target.markFailure();
-    target.wrapper.classList.remove("viewer-pending");
-    content.replaceChildren(target.wrapper);
-    previousDisposeImagePan?.();
-    disposeImagePan = null;
-    currentRows = [];
-    chartController.clear();
-    target.dispose?.();
-    archiveAssetTracker.revokeStale(generation);
-    summary.classList.remove("warning");
-    summary.title = "";
-    summary.textContent = name;
-    committed = true;
-    return true;
-  } finally {
-    if (assetUrl && (!keepAssetUrl || generation !== renderGeneration)) {
-      releaseAssetUrl(assetUrl);
-    }
-    finishRender(generation);
-  }
-}
-
-async function renderImage(
-  text: string,
-  state: ViewerRenderState = currentViewerRenderState(),
-  nextImageZoom = imageZoom,
-): Promise<boolean> {
-  const source = state.archiveEntry ?? state.sourcePath ?? "image";
-  const name = basename(source);
-  const classificationSource = state.effectiveExtension
-    ? `${source}.${state.effectiveExtension}`
-    : source;
-  const mimeType = imageMimeType(classificationSource);
-  const editedSvg = imageExtensionOf(classificationSource) === "svg" ? text : undefined;
-  const previewSvg = editedSvg && isDiagramSvgPath(source) ? async () => {
-    const readDiagramImage = createDiagramAssetReader(
-      { sourcePath: state.sourcePath ?? state.archivePath ?? source, archivePath: state.archivePath, archiveEntry: state.archiveEntry },
-      { readLocal: readDiagramAsset, readArchive: readArchiveAsset },
-    );
-    const preview = await composeDiagramPreview(editedSvg, (relative) => readDiagramImage(relative));
-    return preview?.svg ?? editedSvg;
-  } : editedSvg;
-  return renderAssetPreview(name, mimeType, () => {
-    const { wrapper, image } = createImagePreview(name);
-    const dispose = bindImagePan(image, content);
+  function currentViewerRenderState(): ViewerRenderState {
     return {
-      wrapper,
-      setSource: (url) => { image.src = url; },
-      waitForReady: async () => {
-        const ready = await waitForImageLayout(image);
-        if (ready) setImageZoom(image, nextImageZoom);
-        return ready;
-      },
-      markFailure: () => markImageLoadFailure(image, name),
-      dispose,
-      activate: () => { disposeImagePan = dispose; },
+      format: currentFormat,
+      text: currentText,
+      selection: currentSelection,
+      sourcePath: currentSourcePath,
+      effectiveExtension: currentEffectiveExtension,
+      archivePath: currentArchivePath,
+      archiveEntry: currentArchiveEntry,
+      externalOutputPath: currentExternalOutputPath,
+      windowTitle: currentWindowTitle,
+      commandOutput: currentCommandOutput,
+      renderId: currentExternalRenderId,
+      dynamicHtml,
     };
-  }, previewSvg, true, state, nextImageZoom);
-}
-
-async function renderPdf(
-  _text: string,
-  state: ViewerRenderState = currentViewerRenderState(),
-): Promise<boolean> {
-  const name = basename(state.archiveEntry ?? state.sourcePath ?? "document.pdf");
-  return renderAssetPreview(name, "application/pdf", () => {
-    const { wrapper, frame } = createPdfPreview(name);
-    return {
-      wrapper,
-      setSource: (url) => { frame.src = url; },
-      waitForReady: () => waitForFrameLayout(frame),
-      markFailure: () => {
-        markPdfLoadFailure(frame, name);
-        replaceWithViewerError(wrapper, name);
-      },
-      dispose: () => frame.remove(),
-    };
-  }, undefined, false, state);
-}
-
-function htmlBaseUrl(sourcePath: string | null): string | null {
-  if (!sourcePath) return null;
-  try {
-    return new URL(".", imageUrlFromPath(sourcePath)).toString();
-  } catch {
-    return null;
   }
-}
 
-async function renderHtml(
-  text: string,
-  state: ViewerRenderState = currentViewerRenderState(),
-): Promise<boolean> {
-  const generation = beginRender();
-  const previousDisposeImagePan = disposeImagePan;
-  try {
-    const sourcePath = state.sourcePath;
-    const name = basename(sourcePath ?? state.archiveEntry ?? "document.html");
-    const { wrapper } = createHtmlPreview({
-      name,
-      html: text,
-      baseUrl: htmlBaseUrl(sourcePath),
-      onContextMenu: (x, y) => {
-        if (generation !== renderGeneration || !sourcePath) return;
-        runViewerOperation("既定のブラウザで開けませんでした", () => showContextMenu(x, y));
-      },
-    });
-    const frame = wrapper.querySelector<HTMLIFrameElement>(".viewer-html");
-    wrapper.classList.add("viewer-pending");
-    content.appendChild(wrapper);
-    const ready = frame ? await waitForFrameLayout(frame) : true;
-    if (!ready) replaceWithViewerError(wrapper, name);
-    if (generation !== renderGeneration) {
-      wrapper.remove();
-      return false;
-    }
-    wrapper.classList.remove("viewer-pending");
-    content.replaceChildren(wrapper);
-    previousDisposeImagePan?.();
-    disposeImagePan = null;
-    currentRows = [];
-    chartController.clear();
-    revokeArchiveAssetUrls();
-    summary.classList.remove("warning");
-    summary.title = "";
-    summary.textContent = name;
-    return true;
-  } finally {
-    finishRender(generation);
-  }
-}
-
-async function renderExternalOutput(
-  state: ViewerRenderState,
-  requireLoadedOutput = false,
-): Promise<boolean> {
-  const outputPath = state.externalOutputPath;
-  if (!outputPath) return false;
-  const generation = beginRender();
-  const renderSignal = renderAbortController.signal;
-  const previousDisposeImagePan = disposeImagePan;
-  let wrapper: HTMLElement | null = null;
-  let dispose: (() => void) | undefined;
-  try {
-    const source = resolveExternalOutputSource(outputPath);
-    if (source.format === "html") {
-      const preview = createTrustedExternalHtmlPreview(outputPath);
-      wrapper = preview.wrapper;
-      if (!await commitTrustedExternalHtmlPreview(
-        content,
-        wrapper,
-        preview.frame,
-        () => generation === renderGeneration,
-        renderSignal,
-      )) return false;
-      externalSourceNavigationController?.abort();
-      externalSourceNavigationController = new AbortController();
-      if (isInlineViewer && state.renderId) {
-        bindExternalSourceNavigation(preview.frame, state.renderId,
-          postToParent, externalSourceNavigationController.signal);
-        bindExternalPreviewPreferences(preview.frame, state.renderId,
-          postToParent, externalSourceNavigationController.signal);
-      }
-    } else {
-      const preview = createImagePreview(basename(outputPath));
-      wrapper = preview.wrapper;
-      dispose = bindImagePan(preview.image, content);
-      wrapper.classList.add("viewer-pending");
-      content.appendChild(wrapper);
-      preview.image.src = source.url;
-      const ready = await waitForImageLayout(preview.image);
-      if (!ready && requireLoadedOutput) {
-        dispose?.();
-        wrapper.remove();
-        return false;
-      }
-      if (!ready) markImageLoadFailure(preview.image, basename(outputPath));
-      if (generation !== renderGeneration) {
-        dispose?.();
-        wrapper.remove();
-        return false;
-      }
-      wrapper.classList.remove("viewer-pending");
-      content.replaceChildren(wrapper);
-      disposeImagePan = dispose;
-    }
-    currentRows = [];
-    chartController.clear();
-    previousDisposeImagePan?.();
-    if (source.format === "html") disposeImagePan = null;
-    revokeArchiveAssetUrls();
-    summary.classList.remove("warning");
-    summary.title = "";
-    summary.textContent = basename(outputPath);
-    return true;
-  } catch (error) {
-    if (generation !== renderGeneration) {
-      dispose?.();
-      wrapper?.remove();
-      return false;
-    }
-    if (requireLoadedOutput) {
-      dispose?.();
-      wrapper?.remove();
-      return false;
-    }
-    if (wrapper) {
-      wrapper.classList.remove("viewer-pending");
-      replaceWithViewerError(wrapper, basename(outputPath));
-      content.replaceChildren(wrapper);
-      previousDisposeImagePan?.();
-      disposeImagePan = null;
-      summary.classList.add("warning");
-      summary.textContent = String(error);
-      return true;
-    }
-    throw error;
-  } finally {
-    finishRender(generation);
-  }
-}
-
-async function renderMarkdown(
-  text: string,
-  state: ViewerRenderState = currentViewerRenderState(),
-): Promise<boolean> {
-  const generation = beginRender();
-  const previousDisposeImagePan = disposeImagePan;
-  const previousMarkdownReadyForFragment = markdownReadyForFragment;
-  const previousPendingMarkdownFragment = pendingMarkdownFragment;
-  let committed = false;
-  try {
-    const sourcePath = state.sourcePath;
-    const archivePath = state.archivePath;
-    const archiveEntry = state.archiveEntry;
-    const selection = state.selection;
-    markdownReadyForFragment = false;
-    const initialFragment = pendingMarkdownFragment;
-    pendingMarkdownFragment = null;
-    const { article, highlightTargets } = renderMarkdownDocument(text, selection, {
-      sourcePath,
-      archivePath,
-      breaks: markdownSoftBreaks,
-    });
-    if (generation !== renderGeneration) {
-      article.remove();
-      return false;
-    }
-    article.classList.remove("viewer-pending");
-    content.replaceChildren(article);
-    previousDisposeImagePan?.();
-    disposeImagePan = null;
-    currentRows = [];
-    chartController.clear();
-    archiveAssetTracker.revokeStale(generation);
-    summary.classList.remove("warning");
-    summary.title = "";
-    summary.textContent = `${text.length.toLocaleString()}文字`;
-    scrollMarkdownCaret(highlightTargets, selection);
-    const fragment = pendingMarkdownFragment ?? initialFragment;
-    if (fragment !== null) {
-      scrollMarkdownFragment(article, fragment);
-      pendingMarkdownFragment = null;
-    }
-    markdownReadyForFragment = true;
-    committed = true;
-    void loadArchiveImages(article, generation, sourcePath, archivePath, archiveEntry)
-      .catch((error) => {
-        if (generation === renderGeneration) {
-          console.error("Markdown画像の読み込みに失敗しました", error);
-        }
-      });
-    return true;
-  } finally {
-    if (!committed && generation === renderGeneration) {
-      markdownReadyForFragment = previousMarkdownReadyForFragment;
-      pendingMarkdownFragment = previousPendingMarkdownFragment;
-    }
-    finishRender(generation);
-  }
-}
-
-async function renderSqlite(
-  _text: string,
-  state: ViewerRenderState,
-): Promise<boolean> {
-  const generation = beginRender();
-  disposeSqlitePreview?.();
-  disposeSqlitePreview = null;
-  disposeImagePan?.();
-  disposeImagePan = null;
-  currentRows = [];
-  chartController.clear();
-  revokeArchiveAssetUrls();
-  let controller: SqlitePreviewController | null = null;
-  try {
-    if (!state.sourcePath || state.archivePath !== null || state.archiveEntry !== null) {
-      replaceWithViewerError(content, "SQLiteプレビューには実ファイルのパスが必要です");
-      summary.classList.add("warning");
-      summary.textContent = "SQLiteを読み込めません";
-      return true;
-    }
-    controller = createSqlitePreviewController(content, summary, state.sourcePath, {
-      read: readSqlitePreview,
-      getRowLimit: () => getSetting("sqlitePreviewRows"),
-    });
-    disposeSqlitePreview = controller.dispose;
-    return await controller.load();
-  } finally {
-    if (generation !== renderGeneration) controller?.dispose();
-    finishRender(generation);
-  }
-}
-
-function renderVideo(_text: string, state: ViewerRenderState): boolean {
-  const generation = beginRender();
-  disposeImagePan?.();
-  disposeImagePan = null;
-  currentRows = [];
-  chartController.clear();
-  revokeArchiveAssetUrls();
-  try {
-    if (!state.sourcePath || state.archivePath !== null || state.archiveEntry !== null) {
-      replaceWithViewerError(content, "動画プレビューには通常ファイルのパスが必要です");
-      return true;
-    }
-    const name = basename(state.sourcePath);
-    videoPreview = createVideoPreview(name, imageUrlFromPathWithCacheBust(state.sourcePath, generation));
-    if (!previewVisible) videoPreview.stop();
-    content.replaceChildren(videoPreview.wrapper);
-    summary.classList.remove("warning");
-    summary.title = "";
-    summary.textContent = name;
-    return true;
-  } finally {
-    finishRender(generation);
-  }
-}
-
-async function renderGit(text: string, state: ViewerRenderState): Promise<boolean> {
-  const generation = beginRender();
-  gitPreview?.dispose();
-  disposeImagePan?.();
-  disposeImagePan = null;
-  chartController.clear();
-  currentRows = [];
-  revokeArchiveAssetUrls();
-  let controller: ReturnType<typeof createGitPreviewController> | null = null;
-  try {
-    if (!state.sourcePath || state.archivePath !== null || state.archiveEntry !== null) throw new Error("Git履歴には実 .git 項目が必要です");
-    const input = JSON.parse(text);
-    if (typeof input.token !== "string") throw new Error("Git履歴の表示データが不正です");
-    controller = createGitPreviewController(content, summary, state.sourcePath, {
-      history: readGitHistory, files: readGitFiles, diff: readGitDiff,
-      branches: readGitBranches, worktreeFiles: readGitWorktreeFiles, worktreeDiff: readGitWorktreeDiff,
-      getRatio: () => getSetting("gitPreviewRatio"),
-      saveRatio: ratio => setSetting("gitPreviewRatio", ratio),
-    });
-    gitPreview = controller;
-    summary.classList.remove("warning");
-    summary.textContent = "Git履歴";
-    return await controller.load();
-  } catch (error) {
-    if (generation === renderGeneration) replaceWithViewerError(content, String(error));
-    return generation === renderGeneration;
-  } finally {
-    if (generation !== renderGeneration) controller?.dispose();
-    finishRender(generation);
-  }
-}
-
-type ViewerStateRenderer = (
-  text: string,
-  state: ViewerRenderState,
-  nextImageZoom: number,
-) => boolean | Promise<boolean>;
-
-const VIEWER_RENDERERS: Record<ViewerFormat, ViewerStateRenderer> = {
-  csv: renderTable,
-  markdown: renderMarkdown,
-  image: renderImage,
-  pdf: renderPdf,
-  html: renderHtml,
-  sqlite: renderSqlite,
-  video: renderVideo,
-  git: renderGit,
-};
-
-async function renderViewerState(
-  state: ViewerRenderState,
-  nextImageZoom: number,
-  requireLoadedOutput = false,
-): Promise<boolean> {
-  if (viewerDisposed) return false;
-  videoPreview?.dispose();
-  videoPreview = null;
-  if (state.externalOutputPath) return renderExternalOutput(state, requireLoadedOutput);
-  return VIEWER_RENDERERS[state.format](state.text, state, nextImageZoom);
-}
-
-function renderCurrentViewer(): Promise<boolean> {
-  if (viewerDisposed) return Promise.resolve(false);
-  const state = currentViewerRenderState();
-  return renderViewerState(state, imageZoom);
-}
-
-async function renderPayload(payload: ViewerPayload, requireLoadedOutput = false, renderId?: string): Promise<boolean> {
-  if (!isViewerPayload(payload)) throw new Error("ビューのデータが不正です");
-  const previousState = currentViewerRenderState();
-  const nextState = viewerRenderStateOf(payload, renderId);
-  const sourceChanged = nextState.sourcePath !== previousState.sourcePath
-    || nextState.effectiveExtension !== previousState.effectiveExtension
-    || nextState.archivePath !== previousState.archivePath
-    || nextState.archiveEntry !== previousState.archiveEntry
-    || nextState.externalOutputPath !== previousState.externalOutputPath;
-  const formatChanged = nextState.format !== previousState.format;
-  if (nextState.format !== "git") { gitPreview?.dispose(); gitPreview = null; }
-  const nextImageZoom = sourceChanged ? DEFAULT_IMAGE_ZOOM : imageZoom;
-  if (sourceChanged) archiveAssetSession.clearCachedAssets();
-  if (nextState.format !== "sqlite") {
-    disposeSqlitePreview?.();
-    disposeSqlitePreview = null;
-  }
-  const committed = await renderViewerState(nextState, nextImageZoom, requireLoadedOutput);
-  if (viewerDisposed || !committed) return false;
-  if (formatChanged || sourceChanged) csvColumnWidths = [];
-  publishViewerRenderState(nextState, nextImageZoom);
-  return true;
-}
-
-function openDelimiterDialog() {
-  openViewerDelimiterDialog({
-    value: delimiter,
-    onApply: (value) => {
-      applyDelimiter(value);
-    },
-  });
-}
-
-function applyDelimiter(value: string) {
-  delimiter = value;
-  if (isInlineViewer) {
-    postToParent({
-      type: INLINE_PREVIEW_MESSAGES.DELIMITER_CHANGE_MESSAGE,
-      delimiter: value,
+  function refreshPreviewStatus() {
+    syncPreviewStatus(dom, {
+      isInlineViewer,
+      currentFormat,
+      currentExternalOutputPath,
+      currentCommandOutput,
+      dynamicHtml,
+      outputFolderAvailable,
+      externalSourceKind,
+      externalSaving,
+      previewStatus,
     });
   }
-  runViewerOperation("ビューを再描画できませんでした", renderCurrentViewer);
-}
 
-function showContextMenu(x: number, y: number, gitFile?: HTMLButtonElement) {
-  contextMenu.replaceChildren();
-  if (gitFile && currentFormat === "git" && currentSourcePath && !gitFile.closest("[inert]")) {
-    const { file, commit } = gitFile.dataset;
-    const path = currentSourcePath;
-    const token = JSON.parse(currentText).token;
-    contextMenu.append(createViewerNewTabMenuItem(() => {
-      contextMenu.hidden = true;
-      if (gitFile.isConnected && !gitFile.closest("[inert]")) postToParent({ type: INLINE_PREVIEW_MESSAGES.GIT_OPEN_FILE_MESSAGE, token, path, commit, file });
-    }));
+  function beginRender(): number {
+    renderAbortController.abort();
+    renderAbortController = new AbortController();
+    const generation = ++renderGeneration;
+    content.querySelectorAll<HTMLElement>(":scope > .viewer-pending").forEach((pending) => pending.remove());
+    content.classList.add("viewer-loading");
+    viewerMain.classList.add("viewer-loading");
+    content.setAttribute("aria-busy", "true");
+    return generation;
   }
-  const formatSpec = viewerFormatSpec(currentFormat);
-  if (formatSpec.supportsDelimiter) {
-    contextMenu.appendChild(createViewerDelimiterMenuItem(() => {
-      contextMenu.hidden = true;
-      runViewerOperation("区切り文字設定を開けませんでした", openDelimiterDialog);
-    }));
-  }
-  if (formatSpec.supportsChart) {
-    contextMenu.appendChild(createViewerChartMenuItem(() => {
-      contextMenu.hidden = true;
-      runViewerOperation("グラフ設定を開けませんでした", () => chartController.openDialog());
-    }));
-  }
-  if (formatSpec.supportsDefaultBrowser && currentSourcePath && !currentExternalOutputPath) {
-    const path = currentSourcePath;
-    contextMenu.appendChild(createViewerBrowserMenuItem(() => {
-      contextMenu.hidden = true;
-      runViewerOperation(
-        "既定のブラウザで開けませんでした",
-        () => openInDefaultBrowser(path, currentEffectiveExtension),
-      );
-    }));
-  }
-  if (!contextMenu.childElementCount) {
-    contextMenu.hidden = true;
-    return;
-  }
-  contextMenu.hidden = false;
-  contextMenu.style.left = "0";
-  contextMenu.style.top = "0";
-  const rect = contextMenu.getBoundingClientRect();
-  contextMenu.style.left = `${Math.min(x, window.innerWidth - rect.width - 4)}px`;
-  contextMenu.style.top = `${Math.min(y, window.innerHeight - rect.height - 4)}px`;
-}
 
-async function start() {
-  try {
-    if (isInlineViewer) document.body.classList.add("inline-viewer");
-    applyTheme();
-    if (!isInlineViewer) {
-      windowControls = new WindowControls(document.body, win!, title, {
-        onError: reportWindowError,
-        onGeometryChange: () => viewerLayoutCoordinator?.request(),
-        onStateChange: (state) => {
-          if (state !== "minimized") viewerLayoutCoordinator?.request();
-        },
-      });
-    }
-    const notifyFormatChange = (format: ViewerFormat) => {
-      runViewerOperation("表示形式を変更できませんでした", () => {
-        if (!isInlineViewer || !isViewerFormat(format)) return;
-        postToParent({
-          type: INLINE_PREVIEW_MESSAGES.FORMAT_CHANGE_MESSAGE,
-          format,
-        });
-      });
-    };
-    createViewerFormatButtons(formatButtons, notifyFormatChange, viewerDomListeners.signal);
-    bindViewerControls();
-    applyFont(fontFamily, fontSize, false);
-    applyMarkdownLineHeight(markdownLineHeight);
-    applyMarkdownHeadingUnderlines(markdownHeadingUnderlines);
-    themeButton.addEventListener("click", () => {
-      runViewerOperation("配色を変更できませんでした", () => {
-        applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
-      });
-    }, { signal: viewerDomListeners.signal });
-    document.getElementById("chart-close")!.addEventListener("click", () => {
-      runViewerOperation("グラフを閉じられませんでした", () => chartController.close());
-    }, { signal: viewerDomListeners.signal });
-    content.addEventListener("contextmenu", (event) => {
-      if (content.classList.contains("viewer-loading")) return;
-      const target = event.target as Element;
-      const gitFile = target.closest<HTMLButtonElement>("button[data-file][data-commit]");
-      if (currentFormat === "git" && gitFile) {
-        event.preventDefault();
-        showContextMenu(event.clientX, event.clientY, gitFile);
-      } else if (viewerFormatSpec(currentFormat).supportsChart && target.closest(".viewer-grid")) {
-        event.preventDefault();
-        runViewerOperation("グラフメニューを表示できませんでした", () => showContextMenu(event.clientX, event.clientY));
-      } else if (viewerFormatSpec(currentFormat).supportsDefaultBrowser
-        && currentSourcePath && !currentExternalOutputPath && target.closest(".viewer-html-wrap")) {
-        event.preventDefault();
-        runViewerOperation("HTMLメニューを表示できませんでした", () => showContextMenu(event.clientX, event.clientY));
-      }
-    }, { signal: viewerDomListeners.signal });
-    document.addEventListener("mousedown", (event) => {
-      if (!contextMenu.contains(event.target as Node)) contextMenu.hidden = true;
-    }, { signal: viewerDomListeners.signal });
-    // PDF/画像の資産取得を待つ間も、空のビューア（読込み中…）を先に表示する。
-    if (!isInlineViewer) await win!.show();
-    if (isInlineViewer) {
-      window.addEventListener("message", (event) => {
-        if (event.source !== window.parent || event.origin !== window.location.origin) return;
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.OUTPUT_FOLDER_STATE_MESSAGE) {
-          if (typeof event.data.available !== "boolean") return;
-          outputFolderAvailable = event.data.available;
-          syncPreviewStatus();
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.PREVIEW_STATUS_MESSAGE) {
-          const status = event.data.status;
-          if (status !== null && (typeof status?.message !== "string" || typeof status?.busy !== "boolean"
-            || (status.kind !== undefined && status.kind !== "standard" && status.kind !== "external"))) return;
-          previewStatus = status;
-          syncPreviewStatus();
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.VISIBILITY_MESSAGE) {
-          if (typeof event.data.visible !== "boolean" || typeof event.data.reset !== "boolean") return;
-          previewVisible = event.data.visible;
-          gitPreview?.setVisible(previewVisible);
-          if (!previewVisible) videoPreview?.stop(event.data.reset);
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.REFRESH_MESSAGE) {
-          if (currentFormat === "git") runViewerOperation("Git履歴を更新できませんでした", () => gitPreview?.refresh());
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.PAYLOAD_MESSAGE) {
-          if (!isViewerPayload(event.data.payload)) return;
-          const renderId = event.data.render_id;
-          if (typeof renderId === "string") {
-            runViewerOperation("ビューを更新できませんでした", async () => {
-              try {
-                const rendered = await renderPayload(event.data.payload, true, renderId);
-                postToParent({
-                  type: rendered
-                    ? INLINE_PREVIEW_MESSAGES.DISPLAY_COMMITTED_MESSAGE
-                    : INLINE_PREVIEW_MESSAGES.DISPLAY_FAILED_MESSAGE,
-                  render_id: renderId,
-                });
-              } catch (error) {
-                postToParent({
-                  type: INLINE_PREVIEW_MESSAGES.DISPLAY_FAILED_MESSAGE,
-                  render_id: renderId,
-                });
-                throw error;
-              }
-            });
-            return;
-          }
-          runViewerOperation("ビューを更新できませんでした", () => renderPayload(event.data.payload));
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.CLEAR_MESSAGE) {
-          if (typeof event.data.render_id !== "string") return;
-          const generation = beginRender();
-          externalSourceNavigationController?.abort();
-          externalSourceNavigationController = null;
-          gitPreview?.dispose();
-          gitPreview = null;
-          disposeSqlitePreview?.();
-          disposeSqlitePreview = null;
-          videoPreview?.dispose();
-          videoPreview = null;
-          disposeImagePan?.();
-          disposeImagePan = null;
-          chartController.clear();
-          currentRows = [];
-          content.replaceChildren();
-          previewRefreshButton.hidden = true;
-          summary.classList.remove("warning");
-          summary.textContent = "";
-          finishRender(generation);
-          postToParent({
-            type: INLINE_PREVIEW_MESSAGES.CLEARED_MESSAGE,
-            render_id: event.data.render_id,
-          });
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_FRAGMENT_MESSAGE) {
-          if (typeof event.data.fragment !== "string") return;
-          const fragment = event.data.fragment;
-          pendingMarkdownFragment = fragment;
-          if (!content.classList.contains("viewer-loading")
-            && currentFormat === "markdown" && markdownReadyForFragment) {
-            const article = content.querySelector<HTMLElement>("article");
-            if (article) {
-              scrollMarkdownFragment(article, fragment);
-              pendingMarkdownFragment = null;
-            }
-          }
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_SOFT_BREAKS_MESSAGE) {
-          if (typeof event.data.enabled !== "boolean") return;
-          if (markdownSoftBreaks === event.data.enabled) return;
-          markdownSoftBreaks = event.data.enabled;
-          if (currentFormat === "markdown") {
-            runViewerOperation("ビューを更新できませんでした", renderCurrentViewer);
-          }
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_LINE_HEIGHT_MESSAGE) {
-          const lineHeight = event.data.lineHeight;
-          if (!isValidMarkdownLineHeight(lineHeight)) return;
-          if (markdownLineHeight === lineHeight) return;
-          applyMarkdownLineHeight(lineHeight);
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.MARKDOWN_HEADING_UNDERLINES_MESSAGE) {
-          markdownHeadingUnderlines = applyMarkdownHeadingUnderlinesMessage(
-            document.documentElement,
-            markdownHeadingUnderlines,
-            event.data,
-          );
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.DELIMITER_MESSAGE) {
-          if (typeof event.data.delimiter !== "string") return;
-          delimiter = event.data.delimiter;
-          if (!delimiter || !viewerFormatSpec(currentFormat).supportsDelimiter) return;
-          runViewerOperation("ビューを再描画できませんでした", renderCurrentViewer);
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.FONT_MESSAGE) {
-          if (typeof event.data.family !== "string") return;
-          applyFontFamily(event.data.family, false);
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.FONT_SIZE_MESSAGE) {
-          if (typeof event.data.size !== "number") return;
-          applyFontSize(event.data.size, false);
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.FULLSCREEN_STATE_MESSAGE) {
-          if (typeof event.data.fullscreen !== "boolean") return;
-          setFullscreenButton(event.data.fullscreen);
-          return;
-        }
-        if (event.data?.type === INLINE_PREVIEW_MESSAGES.FOCUS_CLOSE_MESSAGE) {
-          previewCloseButton.focus();
-          return;
-        }
-      }, { signal: viewerDomListeners.signal });
-      postToParent({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });
-    } else {
-      viewerUpdateListener.set(await listen<ViewerPayload>(EVENT_NAMES.viewerUpdate, (event) => {
-        runViewerOperation("ビューを更新できませんでした", () => renderPayload(event.payload));
-      }));
-      await renderPayload(await takeViewerPayload(win!.label));
-    }
-    viewerLayoutCoordinator?.refresh();
-    viewerLayoutCoordinator?.request();
-  } catch (error) {
-    disposeViewer();
-    title.textContent = "表示できませんでした";
+  function finishRender(generation: number) {
+    if (generation !== renderGeneration) return;
+    content.classList.remove("viewer-loading");
+    viewerMain.classList.remove("viewer-loading");
+    content.removeAttribute("aria-busy");
+  }
+
+  function postToParent(message: ViewerToHostMessage) {
+    window.parent.postMessage(message, window.location.origin);
+  }
+
+  function reportWindowError(titleText: string, error: unknown) {
+    void reportWindowOperationError(showError, titleText, error);
+  }
+
+  function runViewerOperation(titleText: string, operation: () => void | Promise<unknown>) {
+    if (viewerDisposed) return;
+    runWindowOperation(showError, titleText, operation);
+  }
+
+  function revokeArchiveAssetUrls() {
+    archiveAssetTracker.revokeAll();
+  }
+
+  function retainAssetUrl(url: string, generation: number): boolean {
+    return archiveAssetTracker.retain(url, generation, renderGeneration);
+  }
+
+  function releaseAssetUrl(url: string) {
+    archiveAssetTracker.release(url);
+  }
+
+  function replaceWithViewerError(wrapper: HTMLElement, label: string) {
     const message = document.createElement("p");
     message.className = "viewer-error";
-    message.textContent = String(error);
-    content.replaceChildren(message);
-    if (!isInlineViewer) {
-      try {
-        await win!.show();
-      } catch (showError) {
-        reportWindowError("ビューを表示できませんでした", showError);
+    message.textContent = `${label}（読み込めません）`;
+    wrapper.replaceChildren(message);
+  }
+
+  const sessionHost: ViewerSessionHost = {
+    content,
+    summary,
+    sessions,
+    beginRender,
+    finishRender,
+    getRenderGeneration: () => renderGeneration,
+    getPreviewVisible: () => previewVisible,
+    getPreviewCacheDirectory: () => previewCacheDirectory,
+    replaceWithError: (message) => replaceWithViewerError(content, message),
+    revokeArchiveAssetUrls,
+  };
+
+  const csvController = createViewerCsvController({
+    ...sessionHost,
+    isInlineViewer,
+    actionButtons,
+    chartPanel,
+    chartTitle,
+    chartCanvas,
+    chartCloseButton,
+    domSignal: viewerDomListeners.signal,
+    getCurrentState: currentViewerRenderState,
+    postToParent: (message) => postToParent(message as ViewerToHostMessage),
+    runOperation: runViewerOperation,
+    reportError: reportWindowError,
+    renderCurrentViewer: () => renderCurrentViewer(),
+  });
+
+  const markdownController = createViewerMarkdownController({
+    ...sessionHost,
+    isInlineViewer,
+    contextMenu,
+    domSignal: viewerDomListeners.signal,
+    archiveAssetSession,
+    getCurrentState: currentViewerRenderState,
+    setCurrentSelection: (selection) => { currentSelection = selection; },
+    postToParent: (message) => postToParent(message as ViewerToHostMessage),
+    runOperation: runViewerOperation,
+    renderCurrentViewer: () => renderCurrentViewer(),
+    retainAssetUrl,
+    releaseAssetUrl,
+    revokeStaleArchiveAssets: (generation) => archiveAssetTracker.revokeStale(generation),
+    waitForImageLayout,
+  });
+
+  function publishViewerRenderState(state: ViewerRenderState, nextImageZoom: number) {
+    dynamicHtml = state.dynamicHtml;
+    currentFormat = state.format;
+    currentText = state.text;
+    currentSelection = state.selection;
+    currentSourcePath = state.sourcePath;
+    currentEffectiveExtension = state.effectiveExtension;
+    currentArchivePath = state.archivePath;
+    currentArchiveEntry = state.archiveEntry;
+    currentExternalOutputPath = state.externalOutputPath;
+    currentWindowTitle = state.windowTitle ?? null;
+    currentCommandOutput = state.commandOutput ?? null;
+    currentExternalRenderId = state.renderId;
+    refreshPreviewStatus();
+    imageZoom = nextImageZoom;
+    syncViewerFormatButtons(
+      formatButtons,
+      state.format,
+      classificationSourceOf(state),
+      state.archivePath !== null || state.archiveEntry !== null,
+      enabledStandardPreviews,
+      gitFileAvailableFor(state),
+    );
+    syncHtmlModeButton(dom, currentFormat, currentExternalOutputPath, dynamicHtml);
+    syncViewerActionButtons(actionButtons, state.format);
+    csvController.onPublished(state, false);
+    const formatSpec = viewerFormatSpec(state.format);
+    title.textContent = state.windowTitle?.trim() || formatSpec.title;
+    document.title = title.textContent;
+    if (!isInlineViewer) runViewerOperation("タイトルを更新できませんでした", () => win!.setTitle(title.textContent));
+    markdownController.onPublished(state);
+  }
+
+  htmlModeButton?.addEventListener("click", () => {
+    const nextState: ViewerRenderState = { ...currentViewerRenderState(), dynamicHtml: !dynamicHtml };
+    runViewerOperation("HTML の表示を切り替えられませんでした", async () => {
+      const committed = await renderViewerState(nextState, imageZoom);
+      if (viewerDisposed || !committed) return;
+      publishViewerRenderState(nextState, imageZoom);
+      if (isInlineViewer) {
+        postToParent({ type: INLINE_PREVIEW_MESSAGES.HTML_MODE_CHANGE_MESSAGE, dynamic: nextState.dynamicHtml });
+      }
+    });
+  }, { signal: viewerDomListeners.signal });
+
+  externalSaveButton.addEventListener("click", () => {
+    if (!isInlineViewer || externalSaveButton.hidden || externalSaveButton.disabled) return;
+    postToParent({ type: INLINE_PREVIEW_MESSAGES.SAVE_EXTERNAL_PREVIEW_MESSAGE });
+  }, { signal: viewerDomListeners.signal });
+
+  function disposeViewer() {
+    if (viewerDisposed) return;
+    viewerDisposed = true;
+    renderAbortController.abort();
+    renderGeneration += 1;
+    sessions.disposeActive();
+    content.classList.remove("viewer-loading");
+    viewerMain.classList.remove("viewer-loading");
+    content.removeAttribute("aria-busy");
+    viewerDomListeners.abort();
+    viewerLayoutRuntime?.dispose();
+    viewerLayoutRuntime = null;
+    viewerLayoutCoordinator = null;
+    try {
+      viewerUpdateListener.dispose();
+      viewerFindListener.dispose();
+    } catch (error) {
+      console.error("ビュー更新の購読解除に失敗しました", error);
+    }
+    try {
+      windowControls?.dispose();
+    } catch (error) {
+      console.error("ウィンドウ操作の後始末に失敗しました", error);
+    } finally {
+      windowControls = null;
+    }
+    try {
+      revokeArchiveAssetUrls();
+    } catch (error) {
+      console.error("画像URLの後始末に失敗しました", error);
+    }
+    try {
+      archiveAssetSession.dispose();
+    } catch (error) {
+      console.error("アーカイブ資産の後始末に失敗しました", error);
+    }
+    csvController.dispose();
+  }
+
+  const viewerChrome = createViewerChrome({
+    content,
+    contextMenu,
+    fontButton,
+    fontSizeButton,
+    fullscreenButton,
+    expandButton,
+    themeButton,
+    previewCloseButton,
+    previewRefreshButton,
+    outputFolderButton,
+    isInlineViewer,
+    domSignal: viewerDomListeners.signal,
+    sessions,
+    getFontFamily: () => fontFamily,
+    setFontFamily: (family) => { fontFamily = family; },
+    getFontSize: () => fontSize,
+    setFontSize: (size) => { fontSize = size; },
+    getCurrentState: () => ({
+      format: currentFormat,
+      text: currentText,
+      sourcePath: currentSourcePath,
+      effectiveExtension: currentEffectiveExtension,
+      externalOutputPath: currentExternalOutputPath,
+      previewStatus,
+    }),
+    refreshChart: () => csvController.refreshChart(),
+    openDelimiterDialog: () => csvController.openDelimiterDialog(),
+    openChartDialog: () => csvController.openChartDialog(),
+    postToParent: (message) => postToParent(message as ViewerToHostMessage),
+    runViewerOperation,
+  });
+
+  const {
+    applyFontFamily,
+    applyFontSize,
+    applyFont,
+    setFullscreenButton,
+    applyTheme,
+    bindViewerControls,
+    showContextMenu,
+  } = viewerChrome;
+
+  viewerLayoutRuntime = createWindowLayoutRuntime(window, {
+    measure: (): WindowViewport => {
+      const rect = viewerMain.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    },
+    apply: () => runViewerOperation("ビューのレイアウトを更新できませんでした", () => {
+      sessions.current()?.refreshLayout?.();
+    }),
+  });
+  viewerLayoutCoordinator = viewerLayoutRuntime.coordinator;
+
+  const assetRenderer = createViewerAssetRenderer({
+    content,
+    summary,
+    isInlineViewer,
+    commitSession: (session) => sessions.commit(session),
+    archiveAssetSession,
+    archiveAssetTracker,
+    viewerImageSourcePorts,
+    beginRender,
+    finishRender,
+    getRenderGeneration: () => renderGeneration,
+    getRenderAbortSignal: () => renderAbortController.signal,
+    retainAssetUrl,
+    releaseAssetUrl,
+    revokeArchiveAssetUrls,
+    getImageZoom: () => imageZoom,
+    setImageZoom: (zoom) => { imageZoom = zoom; },
+    getActiveImageSource: () => currentArchiveEntry ?? currentSourcePath ?? "image",
+    postToParent: (message) => postToParent(message as ViewerToHostMessage),
+    runViewerOperation,
+    showContextMenu,
+    replaceWithViewerError,
+  });
+
+  const rendererRegistry = createViewerRendererRegistry({
+    sessionHost,
+    sessions,
+    isDisposed: () => viewerDisposed,
+    renderCsv: (text, state) => csvController.render(text, state),
+    renderMarkdown: (text, state) => markdownController.render(text, state),
+    renderImage: (text, state, nextImageZoom) => assetRenderer.renderImage(text, state, nextImageZoom),
+    renderPdf: (state) => assetRenderer.renderPdf(state),
+    renderHtml: (text, state) => assetRenderer.renderHtml(text, state),
+    renderExternalOutput: (state, requireLoadedOutput) => assetRenderer.renderExternalOutput(state, requireLoadedOutput),
+    showContextMenu,
+  });
+
+  function renderViewerState(
+    state: ViewerRenderState,
+    nextImageZoom: number,
+    requireLoadedOutput = false,
+  ): Promise<boolean> {
+    return rendererRegistry.renderState(state, nextImageZoom, requireLoadedOutput);
+  }
+
+  function renderCurrentViewer(): Promise<boolean> {
+    if (viewerDisposed) return Promise.resolve(false);
+    return renderViewerState(currentViewerRenderState(), imageZoom);
+  }
+
+  async function renderPayload(
+    payload: ViewerPayload,
+    requireLoadedOutput = false,
+    renderId?: string,
+    inlineHtmlMode?: boolean,
+    nextCsvEditToken?: number,
+    diffTargetPath?: string | null,
+    diffDocError?: TextDiffResult | null,
+    nextMarkdownEditToken?: number,
+    nextMarkdownEditable?: boolean,
+    scrollMode?: PreviewScrollMode,
+  ): Promise<boolean> {
+    if (!isViewerPayload(payload)) throw new Error("ビューのデータが不正です");
+    const previousState = currentViewerRenderState();
+    const sourceChanged = payload.source_path !== previousState.sourcePath
+      || payload.effective_extension !== previousState.effectiveExtension
+      || payload.archive_path !== previousState.archivePath
+      || payload.archive_entry !== previousState.archiveEntry
+      || (payload.external_output_path ?? null) !== previousState.externalOutputPath;
+    const nextDynamicHtml = inlineHtmlMode !== undefined
+      ? inlineHtmlMode
+      : sourceChanged
+        ? false
+        : previousState.dynamicHtml;
+    const nextState = viewerRenderStateOf(payload, renderId, nextDynamicHtml, diffTargetPath, diffDocError, scrollMode);
+    const formatChanged = nextState.format !== previousState.format;
+    const markdownPrep = markdownController.prepareForPayload(
+      nextState,
+      previousState,
+      formatChanged,
+      sourceChanged,
+      nextMarkdownEditToken,
+      nextMarkdownEditable,
+    );
+    if (markdownPrep.handledIncrementally) {
+      publishViewerRenderState(nextState, imageZoom);
+      return true;
+    }
+    sessions.disposeIfDifferentFormat(nextState.format, sourceChanged);
+    const nextImageZoom = sourceChanged ? DEFAULT_IMAGE_ZOOM : imageZoom;
+    if (sourceChanged) archiveAssetSession.clearCachedAssets();
+    const committed = await renderViewerState(nextState, nextImageZoom, requireLoadedOutput);
+    if (viewerDisposed || !committed) {
+      return false;
+    }
+    csvController.onPublished(nextState, formatChanged || sourceChanged, nextCsvEditToken);
+    publishViewerRenderState(nextState, nextImageZoom);
+    return true;
+  }
+
+  const handleInlineMessage = createViewerInlineMessageRouter({
+    content,
+    summary,
+    formatButtons,
+    previewCloseButton,
+    previewRefreshButton,
+    externalSavedBadge,
+    externalSaveButton,
+    sessions,
+    beginRender,
+    finishRender,
+    revokeArchiveAssetUrls,
+    clearCachedAssets: () => archiveAssetSession.clearCachedAssets(),
+    onResetState: () => {
+      currentText = "";
+      currentSelection = null;
+      currentSourcePath = null;
+      currentEffectiveExtension = null;
+      currentArchivePath = null;
+      currentArchiveEntry = null;
+      currentExternalOutputPath = null;
+      currentWindowTitle = null;
+      currentCommandOutput = null;
+      currentExternalRenderId = undefined;
+      gitFileState = { sourcePath: null, available: false };
+    },
+    onCsvClear: () => csvController.onClear(),
+    onMarkdownClear: () => markdownController.onClear(),
+    onMarkdownMessage: (message) => markdownController.onMessage(message),
+    onCsvMessage: (message) => csvController.onMessage(message),
+    setOutputFolderAvailable: (available) => { outputFolderAvailable = available; },
+    setExternalSaveState: (sourceKind, saving) => {
+      externalSourceKind = sourceKind;
+      externalSaving = saving;
+    },
+    setPreviewStatus: (status) => { previewStatus = status; },
+    setPreviewVisible: (visible) => { previewVisible = visible; },
+    setPreviewCacheDirectory: (directory) => { previewCacheDirectory = directory; },
+    setEnabledStandardPreviews: (enabled) => { enabledStandardPreviews = enabled; },
+    setGitFileState: (next) => {
+      gitFileState = next;
+      const state = currentViewerRenderState();
+      syncViewerFormatButtons(
+        formatButtons,
+        state.format,
+        classificationSourceOf(state),
+        state.archivePath !== null || state.archiveEntry !== null,
+        enabledStandardPreviews,
+        gitFileAvailableFor(state),
+      );
+    },
+    isGitFileAvailable: () => gitFileAvailableFor(currentViewerRenderState()),
+    getCurrentState: currentViewerRenderState,
+    syncPreviewStatus: refreshPreviewStatus,
+    applyFontFamily,
+    applyFontSize,
+    setFullscreenButton,
+    renderPayload,
+    postToParent,
+    runViewerOperation,
+  });
+
+  async function start() {
+    try {
+      if (isInlineViewer) {
+        document.body.classList.add("inline-viewer");
+        let lastActivitySentAt = -Infinity;
+        const notifyActivity = () => {
+          const now = Date.now();
+          if (now - lastActivitySentAt < 1000) return;
+          lastActivitySentAt = now;
+          postToParent({ type: INLINE_PREVIEW_MESSAGES.USER_ACTIVITY_MESSAGE });
+        };
+        const activityOptions: AddEventListenerOptions = {
+          capture: true,
+          passive: true,
+          signal: viewerDomListeners.signal,
+        };
+        for (const eventName of ["keydown", "mousedown", "pointerdown", "wheel", "scroll"] as const) {
+          window.addEventListener(eventName, notifyActivity, activityOptions);
+        }
+      }
+      applyTheme();
+      if (!isInlineViewer) {
+        windowControls = new WindowControls(document.body, win!, title, {
+          onError: reportWindowError,
+          onGeometryChange: () => viewerLayoutCoordinator?.request(),
+          onStateChange: (state) => {
+            if (state !== "minimized") viewerLayoutCoordinator?.request();
+          },
+        });
+      }
+      const notifyFormatChange = (format: ViewerFormat) => {
+        runViewerOperation("表示形式を変更できませんでした", () => {
+          if (!isInlineViewer || !isViewerFormat(format)) return;
+          postToParent({
+            type: INLINE_PREVIEW_MESSAGES.FORMAT_CHANGE_MESSAGE,
+            format,
+          });
+        });
+      };
+      createViewerFormatButtons(formatButtons, notifyFormatChange, viewerDomListeners.signal);
+      bindViewerControls();
+      applyFont(fontFamily, fontSize, false);
+      markdownController.initializeStyles();
+      themeButton.addEventListener("click", () => {
+        runViewerOperation("配色を変更できませんでした", () => {
+          applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+        });
+      }, { signal: viewerDomListeners.signal });
+      content.addEventListener("contextmenu", (event) => {
+        if (content.classList.contains("viewer-loading")) return;
+        const target = event.target as Element;
+        if (sessions.current()?.handleContextMenu?.(event, target)) return;
+        if (viewerFormatSpec(currentFormat).supportsChart && target.closest(".viewer-grid")) {
+          event.preventDefault();
+          runViewerOperation("グラフメニューを表示できませんでした", () => showContextMenu(event.clientX, event.clientY));
+        } else if (viewerFormatSpec(currentFormat).supportsDefaultBrowser
+          && currentSourcePath && !currentExternalOutputPath && target.closest(".viewer-html-wrap")) {
+          event.preventDefault();
+          runViewerOperation("HTMLメニューを表示できませんでした", () => showContextMenu(event.clientX, event.clientY));
+        }
+      }, { signal: viewerDomListeners.signal });
+      document.addEventListener("mousedown", (event) => {
+        if (!contextMenu.contains(event.target as Node)) contextMenu.hidden = true;
+      }, { signal: viewerDomListeners.signal });
+      // PDF/画像の資産取得を待つ間も、空のビューア（読込み中…）を先に表示する。
+      if (!isInlineViewer) await win!.show();
+      if (isInlineViewer) {
+        window.addEventListener("message", (event) => {
+          if (event.source !== window.parent || event.origin !== window.location.origin) return;
+          const message = decodeHostToViewerMessage(event.data);
+          if (message) {
+            handleInlineMessage(message);
+          }
+        }, { signal: viewerDomListeners.signal });
+        postToParent({ type: INLINE_PREVIEW_MESSAGES.READY_MESSAGE });
+      } else {
+        viewerUpdateListener.set(await listen<ViewerPayload>(EVENT_NAMES.viewerUpdate, (event) => {
+          runViewerOperation("ビューを更新できませんでした", () => renderPayload(event.payload));
+        }));
+        viewerFindListener.set(await listen(EVENT_NAMES.viewerFind, () => {
+          sessions.current()?.openFind?.();
+        }));
+        await renderPayload(await takeViewerPayload(win!.label));
+      }
+      viewerLayoutCoordinator?.refresh();
+      viewerLayoutCoordinator?.request();
+    } catch (error) {
+      disposeViewer();
+      title.textContent = "表示できませんでした";
+      const message = document.createElement("p");
+      message.className = "viewer-error";
+      message.textContent = String(error);
+      content.replaceChildren(message);
+      if (!isInlineViewer) {
+        try {
+          await win!.show();
+        } catch (showError) {
+          reportWindowError("ビューを表示できませんでした", showError);
+        }
       }
     }
   }
+
+  window.addEventListener("beforeunload", disposeViewer, { once: true, signal: viewerDomListeners.signal });
+  window.addEventListener("storage", (event) => {
+    if (event.key === THEME_STORAGE_KEY) {
+      runViewerOperation("配色を同期できませんでした", () => applyTheme(event.newValue));
+    }
+  }, { signal: viewerDomListeners.signal });
+
+  await start().catch((error) => {
+    console.error("ビューの起動処理に失敗しました", error);
+  });
 }
 
-window.addEventListener("beforeunload", disposeViewer, { once: true, signal: viewerDomListeners.signal });
-window.addEventListener("storage", (event) => {
-  if (event.key === THEME_STORAGE_KEY) {
-    runViewerOperation("配色を同期できませんでした", () => applyTheme(event.newValue));
-  }
-}, { signal: viewerDomListeners.signal });
-
-void start().catch((error) => {
-  console.error("ビューの起動処理に失敗しました", error);
-});
+void bootstrapViewer();

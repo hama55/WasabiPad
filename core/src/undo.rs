@@ -22,7 +22,11 @@ pub struct UndoStack {
 
 impl UndoStack {
     pub fn new() -> Self {
-        UndoStack { undo: Vec::new(), redo: Vec::new(), coalescing: false }
+        UndoStack {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            coalescing: false,
+        }
     }
 
     pub fn clear(&mut self) {
@@ -37,7 +41,11 @@ impl UndoStack {
             if let (Some(last), [Edit::Insert { pos, text }]) =
                 (self.undo.last_mut(), &entry.edits[..])
             {
-                if let [Edit::Insert { pos: lpos, text: ltext }] = &mut last.edits[..] {
+                if let [Edit::Insert {
+                    pos: lpos,
+                    text: ltext,
+                }] = &mut last.edits[..]
+                {
                     // 直前挿入の直後への1文字挿入のみ結合
                     if TextBuffer::end_of_insert(*lpos, ltext) == *pos && !text.contains('\n') {
                         ltext.push_str(text);
@@ -57,7 +65,11 @@ impl UndoStack {
     }
 
     pub(crate) fn image_references(&self) -> HashSet<String> {
-        self.undo.iter().chain(&self.redo).flat_map(|entry| entry.image_references.iter().cloned()).collect()
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .flat_map(|entry| entry.image_references.iter().cloned())
+            .collect()
     }
 
     pub fn undo(&mut self, buf: &mut TextBuffer) -> Option<(Pos, Vec<usize>)> {
@@ -109,7 +121,10 @@ mod tests {
 
     fn insert_entry(pos: Pos, text: &str, caret_after: Pos) -> UndoEntry {
         UndoEntry {
-            edits: vec![Edit::Insert { pos, text: text.to_string() }],
+            edits: vec![Edit::Insert {
+                pos,
+                text: text.to_string(),
+            }],
             caret_before: pos,
             caret_after,
             image_references: HashSet::new(),

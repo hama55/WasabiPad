@@ -6,7 +6,13 @@ use std::path::{Path, PathBuf};
 pub fn next_available_path(dir: &Path, stem: &str, extension: &str) -> io::Result<PathBuf> {
     let stem = stem.trim();
     let ext = extension.trim_start_matches('.');
-    let with_ext = |base: &str| if ext.is_empty() { base.to_string() } else { format!("{base}.{ext}") };
+    let with_ext = |base: &str| {
+        if ext.is_empty() {
+            base.to_string()
+        } else {
+            format!("{base}.{ext}")
+        }
+    };
     validate_windows_file_name(&with_ext(stem))?;
     let plain = dir.join(with_ext(stem));
     if !plain.exists() {
@@ -25,14 +31,35 @@ pub fn validate_windows_file_name(name: &str) -> io::Result<()> {
     let invalid = name.is_empty()
         || name == "."
         || name == ".."
-        || name.chars().any(|c| c <= '\u{1f}' || r#"<>:"/\|?*"#.contains(c))
+        || name
+            .chars()
+            .any(|c| c <= '\u{1f}' || r#"<>:"/\|?*"#.contains(c))
         || name.ends_with([' ', '.']);
     let base = name.split('.').next().unwrap_or_default();
     let reserved = matches!(
         base.to_ascii_uppercase().as_str(),
-        "CON" | "PRN" | "AUX" | "NUL"
-            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     );
     if invalid || reserved {
         return Err(io::Error::new(
@@ -58,7 +85,9 @@ mod tests {
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
                 "wasabipad_next_path_{}_{}_{}",
-                std::process::id(), unique, label
+                std::process::id(),
+                unique,
+                label
             ));
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
@@ -91,9 +120,15 @@ mod tests {
     fn numbers_start_at_one_after_the_plain_name_is_taken() {
         let dir = TempDir::new("numbers");
         std::fs::write(dir.path().join("memo.txt"), "").unwrap();
-        assert_eq!(next_available_path(dir.path(), "memo", ".txt").unwrap(), dir.path().join("memo1.txt"));
+        assert_eq!(
+            next_available_path(dir.path(), "memo", ".txt").unwrap(),
+            dir.path().join("memo1.txt")
+        );
         std::fs::write(dir.path().join("memo1.txt"), "").unwrap();
-        assert_eq!(next_available_path(dir.path(), "memo", "txt").unwrap(), dir.path().join("memo2.txt"));
+        assert_eq!(
+            next_available_path(dir.path(), "memo", "txt").unwrap(),
+            dir.path().join("memo2.txt")
+        );
     }
 
     // Feature: 新規メモの拡張子変更
@@ -106,17 +141,28 @@ mod tests {
         let dir = TempDir::new("extension");
         std::fs::write(dir.path().join("memo.txt"), "").unwrap();
         std::fs::write(dir.path().join("memo1.txt"), "").unwrap();
-        assert_eq!(next_available_path(dir.path(), "memo", "md").unwrap(), dir.path().join("memo.md"));
+        assert_eq!(
+            next_available_path(dir.path(), "memo", "md").unwrap(),
+            dir.path().join("memo.md")
+        );
         std::fs::write(dir.path().join("memo.md"), "").unwrap();
         std::fs::write(dir.path().join("memo1.md"), "").unwrap();
-        assert_eq!(next_available_path(dir.path(), "memo", "md").unwrap(), dir.path().join("memo2.md"));
-        assert_eq!(next_available_path(dir.path(), "memo", "").unwrap(), dir.path().join("memo"));
+        assert_eq!(
+            next_available_path(dir.path(), "memo", "md").unwrap(),
+            dir.path().join("memo2.md")
+        );
+        assert_eq!(
+            next_available_path(dir.path(), "memo", "").unwrap(),
+            dir.path().join("memo")
+        );
         assert!(next_available_path(dir.path(), "CON", "txt").is_err());
     }
 
     #[test]
     fn rejects_windows_invalid_names() {
-        for name in ["", ".", "..", "a?.txt", "a/b.txt", "memo.", "memo ", "CON", "con.txt", "LPT9.log"] {
+        for name in [
+            "", ".", "..", "a?.txt", "a/b.txt", "memo.", "memo ", "CON", "con.txt", "LPT9.log",
+        ] {
             assert!(validate_windows_file_name(name).is_err(), "{name}");
         }
     }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "WasabiPad",
-  "version": "1.9.2",
+  "version": "2.0.0",
   "identifier": "app.wasabipad.editor",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -24,9 +24,7 @@
     "security": {
       "assetProtocol": {
         "enable": true,
-        "scope": [
-          "**"
-        ]
+        "scope": []
       },
       "csp": {
         "default-src": "'self' customprotocol: asset:",
@@ -34,8 +32,8 @@
         "connect-src": "ipc: http://ipc.localhost",
         "worker-src": "'self'",
         "media-src": "'self' customprotocol: asset: http://asset.localhost",
-        "img-src": "'self' asset: http://asset.localhost blob: data:",
-        "frame-src": "'self' asset: http://asset.localhost blob: file:",
+        "img-src": "'self' asset: http://asset.localhost wasabi-ext: http://wasabi-ext.localhost blob: data:",
+        "frame-src": "'self' wasabi-html: http://wasabi-html.localhost wasabi-ext: http://wasabi-ext.localhost wasabi-pdf: http://wasabi-pdf.localhost blob:",
         "style-src": "'self' 'unsafe-inline'"
       },
       "devCsp": {
@@ -44,8 +42,8 @@
         "connect-src": "ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173",
         "worker-src": "'self'",
         "media-src": "'self' http://localhost:5173 asset: http://asset.localhost",
-        "img-src": "'self' asset: http://asset.localhost blob: data:",
-        "frame-src": "'self' asset: http://asset.localhost blob: file:",
+        "img-src": "'self' asset: http://asset.localhost wasabi-ext: http://wasabi-ext.localhost blob: data:",
+        "frame-src": "'self' wasabi-html: http://wasabi-html.localhost wasabi-ext: http://wasabi-ext.localhost wasabi-pdf: http://wasabi-pdf.localhost blob:",
         "style-src": "'self' 'unsafe-inline'"
       }
     }

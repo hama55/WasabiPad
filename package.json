@@ -1,21 +1,22 @@
 {
   "name": "wasabipad-ui",
   "private": true,
-  "version": "1.9.2",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "check:deps": "node scripts/check-ui-deps.mjs",
     "check:ipc": "node scripts/check-ipc-contract.mjs",
     "sync:ipc": "node scripts/sync-ipc.mjs",
     "sync:protocol": "node scripts/sync-protocol.mjs",
-    "check:generated": "npm run sync:ipc && npm run sync:protocol && node scripts/check-generated.mjs",
+    "check:generated": "npm run check:config && npm run sync:ipc && npm run sync:protocol && node scripts/check-generated.mjs",
     "sync:config": "node scripts/sync-app-config.mjs",
     "check:config": "node scripts/check-config.mjs",
     "check:release-version": "node scripts/check-release-version.mjs",
     "sync:version": "node scripts/sync-version.mjs",
     "release": "node scripts/release.mjs",
-    "test": "vitest run --exclude addins/** --maxWorkers=4",
-    "build": "npm test && npm run sync:config && npm run check:config && npm run sync:ipc && npm run sync:protocol && npm run check:ipc && tsc --noEmit && vite build",
+    "test": "vitest run --maxWorkers=4",
+    "build": "npm test && npm run check:deps && npm run sync:config && npm run check:config && npm run sync:ipc && npm run sync:protocol && npm run check:ipc && tsc --noEmit && vite build",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -23,6 +24,7 @@
     "@tauri-apps/plugin-clipboard-manager": "^2.3.2",
     "@tauri-apps/plugin-dialog": "^2",
     "chart.js": "^4.5.1",
+    "katex": "^0.16.22",
     "micromark-util-decode-string": "^2.0.1",
     "papaparse": "^5.5.4",
     "rehype-raw": "^7.0.0",
@@ -34,6 +36,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "@types/katex": "^0.16.7",
     "@types/papaparse": "^5.5.2",
     "jsdom": "^29.1.1",
     "typescript": "^5",

@@ -1,6 +1,9 @@
-# リリースEXEとWindowsインストーラーをreleaseフォルダへ生成する。
+﻿# リリースEXEとWindowsインストーラーをreleaseフォルダへ生成する。
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+
+cargo fmt --all
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 npm ci
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

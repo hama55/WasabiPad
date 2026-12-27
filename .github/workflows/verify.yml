@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: windows-latest
@@ -29,7 +32,7 @@ jobs:
           components: rustfmt, clippy
       - run: npm ci
       - run: npm run check:generated
+      - run: cargo fmt --all -- --check
       - run: npm run build
       - run: cargo test --workspace --locked
-      - run: cargo clippy --workspace --all-targets --locked
-      - run: cargo check --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
