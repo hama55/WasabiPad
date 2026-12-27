@@ -1313,7 +1313,10 @@ fn zero_oid_for_repo(dir: &Path, head: Option<&str>) -> String {
 }
 
 fn resolve_real_index_path(ctx: &WorktreeContext) -> Result<PathBuf, String> {
-    let (bytes, _) = ctx.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"], MAX_OUTPUT)?;
+    let (bytes, _) = ctx.run(
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        MAX_OUTPUT,
+    )?;
     let text = String::from_utf8(bytes).map_err(|_| "インデックスパスを読み込めません")?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -1502,9 +1505,11 @@ pub fn commit_git_files(
                     let link_target = std::fs::read_link(&target).map_err(|e| e.to_string())?;
                     let link_bytes = link_target.to_string_lossy().as_bytes().to_vec();
                     let mut hash_cmd = ctx.command();
-                    hash_cmd
-                        .env_remove("GIT_OPTIONAL_LOCKS")
-                        .args(["hash-object", "-w", "--stdin"]);
+                    hash_cmd.env_remove("GIT_OPTIONAL_LOCKS").args([
+                        "hash-object",
+                        "-w",
+                        "--stdin",
+                    ]);
                     let (out, _) =
                         run_command_with_input(&mut hash_cmd, Some(&link_bytes), MAX_OUTPUT)?;
                     let blob_oid = oid(String::from_utf8_lossy(&out).trim())?.to_owned();
@@ -1582,9 +1587,7 @@ pub fn commit_git_files(
         .collect();
     let put_input: Vec<u8> = puts
         .iter()
-        .flat_map(|p| {
-            format!("{} {}\t{}\0", p.mode, p.blob_oid, p.rel_path).into_bytes()
-        })
+        .flat_map(|p| format!("{} {}\t{}\0", p.mode, p.blob_oid, p.rel_path).into_bytes())
         .collect();
 
     if !removals.is_empty() {
@@ -1637,14 +1640,18 @@ pub fn commit_git_files(
         commit_cmd.args(["-p", h]);
     }
     commit_cmd.args(["-F", "-"]);
-    let (commit_bytes, _) =
-        run_command_with_input(&mut commit_cmd, Some(normalized_message.as_bytes()), MAX_OUTPUT)?;
+    let (commit_bytes, _) = run_command_with_input(
+        &mut commit_cmd,
+        Some(normalized_message.as_bytes()),
+        MAX_OUTPUT,
+    )?;
     let commit_oid = oid(String::from_utf8_lossy(&commit_bytes).trim())?.to_owned();
 
     // Re-verify HEAD still points to the same symbolic ref before CAS update.
-    let (recheck_ref_bytes, _) =
-        run(&ctx.dir, &["symbolic-ref", "--quiet", "HEAD"], MAX_OUTPUT)?;
-    let recheck_ref = String::from_utf8_lossy(&recheck_ref_bytes).trim().to_owned();
+    let (recheck_ref_bytes, _) = run(&ctx.dir, &["symbolic-ref", "--quiet", "HEAD"], MAX_OUTPUT)?;
+    let recheck_ref = String::from_utf8_lossy(&recheck_ref_bytes)
+        .trim()
+        .to_owned();
     if recheck_ref != target_ref {
         return Err("コミット中に作業ブランチが変更されたため中断しました".into());
     }
@@ -1762,7 +1769,14 @@ pub fn resolve_git_file_target(path: &str) -> Result<Option<GitFileTarget>, Stri
     let mut cmd = command(&resolved_dir);
     cmd.env_remove("GIT_LITERAL_PATHSPECS")
         .current_dir(&canonical_root)
-        .args(["--work-tree", &root_str, "check-ignore", "-q", "--", &rel_path]);
+        .args([
+            "--work-tree",
+            &root_str,
+            "check-ignore",
+            "-q",
+            "--",
+            &rel_path,
+        ]);
     let (status, _out, stderr, _) = run_command_status(&mut cmd, None, 0)?;
     match status.code() {
         Some(0) => Ok(None),
@@ -2266,7 +2280,10 @@ mod tests {
 
         let res = commit_git_files(&repo.git_dir_str(), &["a.txt".into()], "initial a").unwrap();
         assert_eq!(res.branch, "main");
-        assert_eq!(repo.git(&["show", &format!("{}:a.txt", res.oid)]), "hello\n");
+        assert_eq!(
+            repo.git(&["show", &format!("{}:a.txt", res.oid)]),
+            "hello\n"
+        );
         assert_eq!(repo.status_porcelain(), "A  b.txt\n");
     }
 
@@ -2327,8 +2344,11 @@ mod tests {
         let marker_str = marker.to_string_lossy().replace('\\', "/");
         for hook in ["pre-commit", "commit-msg", "post-commit"] {
             let p = repo.dir.join(".git").join("hooks").join(hook);
-            std::fs::write(&p, format!("#!/bin/sh\necho ran > \"{marker_str}\"\nexit 1\n"))
-                .unwrap();
+            std::fs::write(
+                &p,
+                format!("#!/bin/sh\necho ran > \"{marker_str}\"\nexit 1\n"),
+            )
+            .unwrap();
         }
         repo.git(&["config", "commit.gpgsign", "true"]);
         repo.git(&["config", "gpg.program", "nonexistent-gpg-binary"]);
