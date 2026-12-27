@@ -69,4 +69,22 @@ describe("Feature: viewer viewport layout", () => {
     expect(style).toMatch(/#statusbar button\s*\{[^}]*color:\s*inherit;[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s);
   });
 
+  // Feature: ビューアの Apple HIG Layout 統一トークン適用
+  // Scenario: ビューアのメニュー・ポップオーバー・ダイアログが共通トークンを使い視覚効果抑止に対応する
+  // Given: viewer.css を読み込む
+  // When: コンテキストメニュー・ダイアログ・出力ログ・prefers-reduced-motion を検査する
+  // Then: theme.css の角丸・影・オーバーレイ変数を利用し、未定義変数(--bg2)が残らない
+  it("Scenario: ビューアのメニュー・ダイアログ・出力ログが共通レイアウトトークンに揃っている", () => {
+    expect(style).toMatch(/#viewer-context-menu\s*\{[^}]*border-radius:\s*var\(--radius-md\);[^}]*box-shadow:\s*var\(--shadow-popover\);/s);
+    expect(style).toMatch(/\.viewer-dialog-overlay\s*\{[^}]*background:\s*var\(--overlay-backdrop\);[^}]*backdrop-filter:\s*blur\(2px\);/s);
+    expect(style).toMatch(/\.viewer-dialog\s*\{[^}]*border-radius:\s*var\(--radius-lg\);[^}]*box-shadow:\s*var\(--shadow-dialog\);/s);
+    expect(style).toMatch(/\.viewer-delimiter-choices\s*\{[^}]*border:\s*1px solid var\(--border\);[^}]*background:\s*var\(--surface-subtle\);/s);
+    expect(style).toMatch(/\.viewer-dialog select,\s*\.viewer-dialog input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\)/s);
+    expect(style).toMatch(/\.viewer-dialog-error\s*\{[^}]*color:\s*var\(--color-danger\);/s);
+    expect(style).toMatch(/\.viewer-error\s*\{[^}]*color:\s*var\(--color-danger\);/s);
+    expect(style).toMatch(/\.viewer-dialog-buttons\s*\{[^}]*border-top:\s*1px solid var\(--border\);/s);
+    expect(style).not.toContain("var(--bg2)");
+    expect(style).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*scroll-behavior:\s*auto !important;/s);
+  });
+
 });

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { MENU_ICON } from "./shared/menu-icons";
 
 const style = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+const promptStyle = readFileSync(new URL("./prompt.css", import.meta.url), "utf8");
 const menuIconsStyle = readFileSync(new URL("./menu-icons.css", import.meta.url), "utf8");
 const themeStyle = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -357,5 +358,61 @@ describe("Feature: 右クリックメニューアイコンのカテゴリ別カ�
     expect(style).not.toContain(".dd-menu .fav-icon-directory");
     expect(style).not.toContain(".dd-menu .fav-icon-file");
     expect(style).not.toContain(".dd-menu .fav-icon-group");
+  });
+});
+
+describe("Feature: Apple HIG Layout に基づく空間トークン・階層・グループ化", () => {
+  // Scenario: 共通の余白・角丸・影トークンを両テーマで定義する
+  // Given: theme.css を読み込む
+  // When: 空間・角丸・コントロール寸法およびダーク/ライトのサーフェス・影トークンを検査する
+  // Then: 4px基準の余白、入れ子角丸(xs/sm/md/lg)、両テーマの影・オーバーレイ変数が揃っている
+  it("Scenario: theme.css に共通の余白・角丸・サーフェス・影トークンを定義する", () => {
+    for (const token of [
+      "--space-1",
+      "--space-2",
+      "--space-3",
+      "--space-4",
+      "--space-5",
+      "--radius-xs",
+      "--radius-sm",
+      "--radius-md",
+      "--radius-lg",
+      "--control-height",
+      "--focus-ring",
+    ]) {
+      expect(themeStyle, token).toContain(`${token}:`);
+    }
+    const darkBlock = themeStyle.match(/:root,\s*:root\[data-theme="dark"\]\s*\{([^}]*)\}/s)?.[1] ?? "";
+    const lightBlock = themeStyle.match(/:root\[data-theme="light"\]\s*\{([^}]*)\}/s)?.[1] ?? "";
+    for (const token of ["--surface-subtle", "--color-danger", "--overlay-backdrop", "--shadow-popover", "--shadow-dialog"]) {
+      expect(darkBlock, `dark ${token}`).toContain(`${token}:`);
+      expect(lightBlock, `light ${token}`).toContain(`${token}:`);
+    }
+    const darkDanger = darkBlock.match(/--color-danger:\s*([^;]+);/)?.[1];
+    const lightDanger = lightBlock.match(/--color-danger:\s*([^;]+);/)?.[1];
+    expect(darkDanger).not.toBe(lightDanger);
+  });
+
+  // Scenario: トップバーの機能グループ余白・アクティブタブ強調・ダイアログ階層と視覚効果抑止を保つ
+  // Given: style.css と prompt.css を読み込む
+  // When: トップバーのグループ余白、アクティブタブのインジケータ、ダイアログの入れ子角丸とフッター区切り、prefers-reduced-motion を検査する
+  // Then: DOM順を変えずにCSSでグループ化し、階層と視覚効果抑止が維持されている
+  it("Scenario: トップバーのグループ化・ダイアログ階層・prefers-reduced-motion を維持する", () => {
+    expect(style).toMatch(/#topbar\s*\{[^}]*min-width:\s*0;\s*overflow:\s*hidden;/s);
+    expect(style).toMatch(/#addressbar-fav,[^}]*color:\s*var\(--fg\);/s);
+    expect(style).toMatch(/#addressbar-open\s*\{\s*margin-inline-start:\s*var\(--space-2\);\s*\}/);
+    expect(style).toMatch(/#addressbar-settings\s*\{\s*margin-inline-start:\s*var\(--space-1\);\s*\}/);
+    expect(style).toMatch(/\.ws-search\s*\{[^}]*top:\s*27px;/s);
+    expect(style).toMatch(/\.doc-tab\.active\s*\{[^}]*box-shadow:\s*inset 0 2px 0 var\(--accent\);/s);
+    expect(style).toMatch(/\.doc-tab\.active\.doc-tab-drop-before\s*\{[^}]*inset 0 2px 0 var\(--accent\),\s*inset 2px 0 var\(--accent\)/s);
+    expect(style).toMatch(/\.dd-menu\s*\{[^}]*border-radius:\s*var\(--radius-md\);[^}]*box-shadow:\s*var\(--shadow-popover\);/s);
+    expect(style).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*scroll-behavior:\s*auto !important;/s);
+
+    expect(promptStyle).toMatch(/\.pf-overlay\s*\{[^}]*background:\s*var\(--overlay-backdrop\);[^}]*backdrop-filter:\s*blur\(2px\);/s);
+    expect(promptStyle).toMatch(/\.pf-box\s*\{[^}]*border-radius:\s*var\(--radius-lg\);[^}]*box-shadow:\s*var\(--shadow-dialog\);[^}]*width:\s*min\(380px,\s*calc\(100vw - 24px\)\);/s);
+    expect(promptStyle).toMatch(/\.pf-title\s*\{[^}]*font-weight:\s*600;/s);
+    expect(promptStyle).toMatch(/\.pf-error\s*\{[^}]*color:\s*var\(--color-danger\);/s);
+    expect(promptStyle).toMatch(/\.pf-btns\s*\{[^}]*border-top:\s*1px solid var\(--border\);/s);
+    expect(promptStyle).toMatch(/\.settings-section\s*\{[^}]*border-radius:\s*var\(--radius-md\);/s);
   });
 });
